@@ -1,0 +1,32 @@
+import type { GuardData, GuardStore, GuardTransaction, ImagePolicy } from '../imageAiBudget'
+import type { ImageExecution } from '../imageAiExecution'
+
+export const testImagePolicy = (): ImagePolicy => ({ version: 2, enabled: true,
+  execution: { maximumMs: 60000, verified: true },
+  scopes: { production: { enabled: true, allowedUids: ['alice', 'bob', 'charlie'] },
+    staging: { enabled: true, allowedUids: ['alice', 'bob', 'charlie'] } },
+  limits: { uidDaily: 20, globalDaily: 100, globalMonthly: 1000, stagingDaily: 10,
+    stagingUidDaily: 4, uidConcurrent: 1, globalConcurrent: 2, stagingConcurrent: 1 },
+})
+export class MemoryGuardStore implements GuardStore {
+  docs = new Map<string, GuardData>()
+  now = Date.now()
+  reads = 0; writes = 0
+  private queue = Promise.resolve()
+  transact<T>(work: (tx: GuardTransaction) => Promise<T>): Promise<T> {
+    const result = this.queue.then(async () => {
+      const pending = new Map<string, GuardData>()
+      const value = await work({
+        get: async (path) => { this.reads++; return { data: structuredClone(this.docs.get(path)), time: this.now } },
+        set: (path, data) => { pending.set(path, structuredClone(data)) },
+      })
+      pending.forEach((data, path) => { this.docs.set(path, data); this.writes++ })
+      return value
+    })
+    this.queue = result.then(() => undefined, () => undefined)
+    return result
+  }
+}
+export const unitImageExecution: ImageExecution = {
+  attempt: (_model, call, timeoutMs = 15000) => call({ signal: new AbortController().signal, timeoutMs }),
+}

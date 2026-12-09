@@ -1,3 +1,4 @@
+import { mayFallback, type ImageExecution } from './imageAiExecution'
 import { normalizeFitnessExtractionResponse, type FitnessExtractionResponse } from '../src/domain/fitnessScreenshot'
 import { createGeminiFitnessProvider } from './geminiFitnessProvider'
 import { createReceiptOcrRuntime } from './receiptOcrRuntime'
@@ -15,14 +16,15 @@ export function createFitnessOcrRuntime(): ReceiptOcrDependencies<FitnessExtract
   const fitnessPrimaryModel = 'gemini-3.1-flash-lite'
   return {
     verifyToken: receiptRuntime.verifyToken,
+    getBudget: receiptRuntime.getBudget,
     isConfigured: () => receiptRuntime.isConfigured() && provider !== null,
-    async extract(input: ReceiptExtractionInput) {
+    async extract(input: ReceiptExtractionInput, execution: ImageExecution) {
       if (!provider) throw new Error('Fitness extraction is not configured')
       let providerFailed = false
       // Receipt's working primary remains a bounded fallback for Fitness.
       for (const [role, model] of [['primary', fitnessPrimaryModel], ['fallback', models.primary]] as const) {
         try {
-          const result = normalizeFitnessExtractionResponse(await provider(input, model))
+          const result = normalizeFitnessExtractionResponse(await execution.attempt(model, (options) => provider(input, model, options), 12000))
           if (result) {
             if (result.discardedFields.length) {
               console.warn('Fitness extraction discarded ambiguous fields',
@@ -32,6 +34,7 @@ export function createFitnessOcrRuntime(): ReceiptOcrDependencies<FitnessExtract
           }
           console.warn('Fitness extraction response unusable', { role })
         } catch (error) {
+          if (!mayFallback(error)) throw error
           providerFailed = true
           const status = error && typeof error === 'object' && 'status' in error &&
             typeof error.status === 'number' ? error.status : undefined

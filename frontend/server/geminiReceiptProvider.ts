@@ -1,3 +1,4 @@
+import type { ModelCallOptions } from './imageAiExecution'
 import { GoogleGenAI, Type } from '@google/genai'
 import type { ReceiptExtractionInput, ReceiptExtractionProvider } from './receiptExtraction'
 
@@ -23,14 +24,15 @@ const schema = {
 export function createGeminiReceiptProvider(apiKey: string): ReceiptExtractionProvider {
   const client = new GoogleGenAI({ apiKey })
   return {
-    async extract(input: ReceiptExtractionInput, model: string): Promise<unknown> {
+    async extract(input: ReceiptExtractionInput, model: string, options?: ModelCallOptions): Promise<unknown> {
       const response = await client.models.generateContent({
         model,
         contents: [
           { inlineData: { mimeType: input.mimeType, data: Buffer.from(input.image).toString('base64') } },
           { text: instruction },
         ],
-        config: { responseMimeType: 'application/json', responseJsonSchema: schema },
+        config: { responseMimeType: 'application/json', responseJsonSchema: schema,
+          abortSignal: options?.signal, httpOptions: { timeout: options?.timeoutMs ?? 15000, retryOptions: { attempts: 1 } } },
       })
       try {
         return response.text ? JSON.parse(response.text) as unknown : null

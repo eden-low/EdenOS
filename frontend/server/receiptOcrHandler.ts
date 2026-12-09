@@ -1,70 +1,78 @@
+import { randomUUID } from 'node:crypto'
 import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptExtraction'
+import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageScope, type Reservation } from './imageAiBudget'
+import { createImageExecution, until, type ImageExecution } from './imageAiExecution'
+import type { ImageIdentity } from './imageAiRuntime'
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024
-const responseHeaders = {
-  'Cache-Control': 'no-store',
-  'Content-Type': 'application/json; charset=utf-8',
-  'X-Content-Type-Options': 'nosniff',
-}
-
+const responseHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }
 export interface ReceiptOcrDependencies<T = ReceiptExtractionResult> {
-  verifyToken: (token: string) => Promise<boolean>
+  verifyToken: (token: string) => Promise<ImageIdentity | null>
   isConfigured: () => boolean
-  extract: (input: ReceiptExtractionInput) => Promise<T>
+  getBudget: () => { budget: ImageAiBudget; scope: ImageScope }
+  extract: (input: ReceiptExtractionInput, execution: ImageExecution) => Promise<T>
 }
-
-function json<T>(status: number, value: T | { code: string }): Response {
-  return new Response(JSON.stringify(value), { status, headers: responseHeaders })
+function json<T>(status: number, value: T | { code: string }, retryAfter?: number): Response {
+  return new Response(JSON.stringify(value), { status,
+    headers: { ...responseHeaders, ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}) } })
 }
-
-function imageType(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+function imageType(bytes: Uint8Array): ReceiptExtractionInput['mimeType'] | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
   if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte)) return 'image/png'
-  if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' &&
-      String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') return 'image/webp'
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') return 'image/webp'
   return null
 }
-
-export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencies: ReceiptOcrDependencies<T>) {
+export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencies: ReceiptOcrDependencies<T>, operation: ImageOperation = 'receipt-ocr') {
   return async (request: Request): Promise<Response> => {
-    if (request.method !== 'POST') return json(405, { code: 'method' })
-
-    const match = request.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)
-    if (!match) return json(401, { code: 'auth' })
-    try {
-      if (!await dependencies.verifyToken(match[1])) return json(401, { code: 'auth' })
-    } catch {
-      return json(401, { code: 'auth' })
+    const started = Date.now(), deadline = started + 45000, preflight = started + 8000, correlation = randomUUID()
+    let handle: Reservation | undefined, budget: ImageAiBudget | undefined, outcome: 'done' | 'failed' = 'failed'
+    async function work() {
+      const result = await (async () => {
+        if (request.method !== 'POST') return json(405, { code: 'method' })
+        const token = request.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]
+        if (!token) return json(401, { code: 'auth' })
+        let identity: ImageIdentity | null
+        try { identity = await until(dependencies.verifyToken(token), preflight) }
+        catch (error) { if (error instanceof ImageAiError) throw error; return json(401, { code: 'auth' }) }
+        if (!identity) return json(401, { code: 'auth' })
+        if (!identity.google) return json(403, { code: 'ai-forbidden' })
+        if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
+        const key = request.headers.get('Idempotency-Key') ?? ''
+        if (!/^\d{13}\.[0-9a-f-]{36}$/i.test(key)) return json(400, { code: 'request-key' })
+        if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('multipart/form-data')) return json(415, { code: 'unsupported' })
+        const length = Number(request.headers.get('Content-Length'))
+        if (Number.isFinite(length) && length > MAX_IMAGE_BYTES + 8192) return json(413, { code: 'too-large' })
+        let image: FormDataEntryValue | null
+        try { image = (await until(request.formData(), preflight)).get('image') }
+        catch (error) { if (error instanceof ImageAiError) throw error; return json(400, { code: 'invalid' }) }
+        if (!(image instanceof Blob) || !image.size) return json(400, { code: 'invalid' })
+        if (image.size > MAX_IMAGE_BYTES) return json(413, { code: 'too-large' })
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type)) return json(415, { code: 'unsupported' })
+        const bytes = new Uint8Array(await until(image.arrayBuffer(), preflight)), mimeType = imageType(bytes)
+        if (!mimeType || mimeType !== image.type) return json(400, { code: 'invalid' })
+        const context = dependencies.getBudget(); budget = context.budget
+        handle = await until(budget.reserve({ uid: identity.uid, scope: context.scope, operation, key,
+          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), remainingMs: deadline - Date.now(), correlation }), preflight)
+        if (Date.now() >= preflight) throw new ImageAiError('ai-timeout', 504)
+        const modelDeadline = Math.min(started + 38000, Date.now() + 30000)
+        const result = await until(dependencies.extract({ image: bytes, mimeType }, createImageExecution(budget, handle, modelDeadline)), modelDeadline)
+        outcome = 'done'
+        return json(200, result)
+      })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
+      // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。
+      if (handle && budget) {
+        try { await until(budget.finish(handle, outcome), deadline) }
+        catch { throw new ImageAiError('budget-unavailable') }
+      }
+      if (!result.ok) throw result.error
+      return result.response
     }
-    if (!dependencies.isConfigured()) return json(503, { code: 'not-configured' })
-
-    if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('multipart/form-data')) {
-      return json(415, { code: 'unsupported' })
-    }
-    const contentLength = Number(request.headers.get('Content-Length'))
-    if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES + 8192) {
-      return json(413, { code: 'too-large' })
-    }
-
-    let image: FormDataEntryValue | null
-    try {
-      image = (await request.formData()).get('image')
-    } catch {
-      return json(400, { code: 'invalid' })
-    }
-    if (!(image instanceof Blob) || image.size === 0) return json(400, { code: 'invalid' })
-    if (image.size > MAX_IMAGE_BYTES) return json(413, { code: 'too-large' })
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type)) {
-      return json(415, { code: 'unsupported' })
-    }
-
-    const bytes = new Uint8Array(await image.arrayBuffer())
-    if (imageType(bytes) !== image.type) return json(400, { code: 'invalid' })
-
-    try {
-      return json(200, await dependencies.extract({ image: bytes, mimeType: image.type as ReceiptExtractionInput['mimeType'] }))
-    } catch {
-      return json(503, { code: 'provider' })
+    try { return await until(work(), deadline) }
+    catch (error) {
+      const safe = error instanceof ImageAiError ? error : new ImageAiError('provider')
+      console.warn('Image AI request stopped', { correlation, operation, code: safe.code, status: safe.status,
+        ...(handle ? { requestId: handle.requestId } : {}) })
+      return json(safe.status, { code: safe.code }, safe.status === 429 ? safe.retryAfter : undefined)
     }
   }
 }

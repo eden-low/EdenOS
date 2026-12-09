@@ -162,7 +162,7 @@ Receipt extraction suggests an existing Expense category from the merchant and d
 
 For the intended Netlify deploy context, an operator must set these **Functions** environment variables:
 
-1. `EDENOS_GOOGLE_SERVICE_ACCOUNT_JSON`: the Firebase project's server service-account JSON, with `project_id`, `client_email`, and `private_key`, for Firebase Admin ID-token verification only.
+1. `EDENOS_GOOGLE_SERVICE_ACCOUNT_JSON`: the Firebase project's server service-account JSON, with `project_id`, `client_email`, and `private_key`, for Firebase Admin ID-token verification and private image-AI budget transactions (verify existing Firestore IAM separately before enabling).
 2. `GEMINI_API_KEY`: server-side Gemini API key for receipt extraction.
 3. Optionally set `RECEIPT_AI_PROVIDER=gemini`, `RECEIPT_GEMINI_PRIMARY_MODEL=gemini-3.6-flash`, and `RECEIPT_GEMINI_FALLBACK_MODEL=gemini-2.5-flash`. These are the pinned code defaults; no latest-model alias is used. Model changes require a separate regression evaluation.
 
@@ -359,3 +359,11 @@ New anonymous users begin with empty Firestore expense and exercise collections.
 Calendar and Schedule, Tasks, and Playlist are approved backlog modules, but they come after the core finance workflow.
 
 Firestore offline synchronization remains future work. The current PWA caches only the application shell and static assets.
+
+## Image AI cost protection (Phase 02A)
+
+Receipt, Fitness screenshot and transaction screenshot extraction now require a verified Google identity, a server-only UID allowlist and atomic Firestore budget reservations. Guest sign-in/linking and manual records remain available. Missing policy, disabled configuration or unavailable budget storage rejects paid extraction before Gemini. Cosmos retains its existing authorization.
+
+Functions require `IMAGE_AI_ENABLED` and `IMAGE_AI_SCOPE` (production/staging) matching the trusted build context; never use `VITE_` for these settings. Builds outside the approved Netlify branches are disabled. Policy v2 additionally requires a verified server execution-window attestation. Expired execution leases can retire only after that window, a 30-second safety margin and a further five-minute cooldown; unknown charges remain spent and original requests are never replayed. No real policy, IAM, TTL or environment change is part of this local implementation. See [Image AI operations and recovery](docs/security-image-ai-operations.md) for the policy template, Kuching calendar windows, idempotency, conservative quarantine, operation costs and separately approved rollout.
+
+For isolated budget tests, start the local Firestore Emulator with project `demo-edenos-rules`, set `FIRESTORE_EMULATOR_HOST=127.0.0.1:8185`, then run `npm run test:image-ai-emulator` from `frontend`. Never point this command at a live project. Existing `test:rules` adds negative access checks for the private budget namespace.
