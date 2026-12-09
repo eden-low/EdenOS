@@ -42,16 +42,24 @@ describe('fitness extraction server runtime', () => {
     expect(mocked.extract.mock.calls.map((call) => call[1])).toEqual(['gemini-3.1-flash-lite', 'gemini-3.6-flash'])
   })
 
-  it('uses the Receipt primary as fallback after a fitness primary 503', async () => {
+  it('uses the Receipt primary as fallback after an explicit fitness model 404', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    mocked.extract.mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce(valid)
+    mocked.extract.mockRejectedValueOnce({ status: 404, message: JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: 'synthetic' } }) }).mockResolvedValueOnce(valid)
     try {
       expect(await createFitnessOcrRuntime().extract(input, unitImageExecution)).toEqual(valid)
       expect(mocked.extract.mock.calls.map((call) => call[1])).toEqual([
         'gemini-3.1-flash-lite', 'gemini-3.6-flash',
       ])
     } finally { warning.mockRestore() }
+  })
+
+  it.each([500, 502, 503, 504])('does not fallback after uncertain provider/gateway status %s', async (status) => {
+    vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
+    const error = { status }
+    mocked.extract.mockRejectedValueOnce(error).mockResolvedValueOnce(valid)
+    await expect(createFitnessOcrRuntime().extract(input, unitImageExecution)).rejects.toBe(error)
+    expect(mocked.extract).toHaveBeenCalledOnce()
   })
 
   it('keeps readable fields when Gemini returns a relative date', async () => {

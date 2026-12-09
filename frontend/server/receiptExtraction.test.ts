@@ -23,7 +23,7 @@ function provider(...responses: Array<unknown | Error>) {
 }
 
 function apiError(status: number): Error {
-  return Object.assign(new Error('provider failure'), { status })
+  return Object.assign(new Error(JSON.stringify({ error: { code: status, status: status === 404 ? 'NOT_FOUND' : 'UNAVAILABLE', message: 'synthetic' } })), { status })
 }
 
 describe('receipt structured validation', () => {
@@ -100,14 +100,15 @@ describe('two-model receipt router', () => {
     expect(source.extract).toHaveBeenCalledWith(input, 'gemini-3.6-flash')
   })
 
-  it.each([500, 502, 503, 404])('falls back for recoverable provider status %s', async (status) => {
+  it.each([404])('falls back for explicit model-not-found status %s', async (status) => {
     const source = provider(apiError(status), receipt)
     expect(await extractReceipt(source, input, models)).toMatchObject({ amountSen: 1270, fallbackUsed: true })
     expect(source.extract).toHaveBeenCalledTimes(2)
     expect(source.extract).toHaveBeenLastCalledWith(input, 'gemini-2.5-flash')
   })
 
-  it.each([Object.assign(new Error('quota'), { code: 'RESOURCE_EXHAUSTED' }), new TypeError('fetch failed'), apiError(429), apiError(504)])('never falls back after quota, timeout or unknown network outcome', async (error) => {
+  it.each([Object.assign(new Error('quota'), { code: 'RESOURCE_EXHAUSTED' }), new TypeError('fetch failed'),
+    ...[408, 429, 500, 502, 503, 504, 520].map(apiError)])('never falls back after quota, timeout or unknown network outcome', async (error) => {
     const source = provider(error, receipt)
     await expect(extractReceipt(source, input, models)).rejects.toBe(error)
     expect(source.extract).toHaveBeenCalledOnce()

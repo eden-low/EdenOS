@@ -70,8 +70,9 @@ describe('persistent image AI accounting', () => {
     if (kind === 'global') { await reserve('bob'); await expect(reserve('charlie')).rejects.toMatchObject({ code: 'ai-busy' }) }
   })
   it('does not reset concurrency at midnight or allow an expired owner to start', async () => {
+    store.now = Date.parse('2026-12-31T15:59:59.900Z')
     const b = createImageAiBudget(store), r = await reserve()
-    store.now += 86400_000
+    store.now += 200
     await expect(reserve()).rejects.toMatchObject({ code: 'ai-busy' })
     await expect(b.start(r, 'primary')).rejects.toMatchObject({ code: 'ai-timeout' })
   })

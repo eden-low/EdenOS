@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { createBrowserSession } from './browserSession.mjs'
+import { createBrowserSession, delay } from './browserSession.mjs'
 
 const frontend = fileURLToPath(new URL('..', import.meta.url))
 const output = path.resolve(process.argv[2] ?? 'D:/Codex/EdenOS-Security/20261209-phase02a/browser')
@@ -19,7 +19,7 @@ assert(output.startsWith(path.resolve('D:/Codex/EdenOS-Security') + path.sep))
 await mkdir(path.join(output, 'tmp'), { recursive: true })
 process.env.TEMP = process.env.TMP = path.join(output, 'tmp')
 const harness = `
-import React from 'react'
+import React,{useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import '/src/index.css'
 import {ReceiptCaptureForm} from '/src/components/capture/ReceiptCaptureForm'
@@ -28,11 +28,19 @@ import {BatchScreenshotInput} from '/src/components/finance/BatchScreenshotInput
 import {PwaUpdatePrompt} from '/src/pwa/PwaUpdatePrompt'
 import {PwaContext} from '/src/pwa/pwaContextDefinition'
 import {RecordsContext} from '/src/state/recordsContextDefinition'
+import {CaptureSheet} from '/src/components/capture/CaptureSheet'
+import {BatchImportDialog} from '/src/components/finance/BatchImportDialog'
 const root=createRoot(document.getElementById('root'))
 window.imageAiTest={calls:[],code:'ai-forbidden',manual:0}
 window.fetch=async (url,options)=>{
  if(!String(url).startsWith('/.netlify/functions/')) throw Error('Synthetic harness forbids external fetch')
  window.imageAiTest.calls.push({key:options.headers['Idempotency-Key'],operation:String(url).split('/').pop()})
+ if(window.imageAiTest.code==='success'){
+  const receipt={merchant:'Synthetic Cafe',amountSen:1270,currency:'MYR',receiptDate:'2026-12-10',category:'food',amountIssue:null,fallbackUsed:false}
+  const fitness={activity:'Running',durationSeconds:1800,distanceMetres:5000,workoutDate:'2026-12-10',workoutTime:'10:00',reportedActiveCaloriesKcal:300,reportedTotalCaloriesKcal:null,reportedAverageHeartRateBpm:null,reportedSteps:null,stepsScope:'none',metricsSource:'Apple Fitness',multipleWorkouts:false,uncertain:false}
+  const batch={rows:[{date:'2026-12-10',time:'10:00',description:'Synthetic Lunch',amountSen:1400,amountSign:'negative',currency:'MYR',sourceText:'-RM14.00',transactionKind:'payment',dateInferred:false,uncertain:false,issues:[]}],totalVisibleRows:1,partial:false,issues:[]}
+  return new Response(JSON.stringify(String(url).endsWith('receipt-ocr')?receipt:String(url).endsWith('fitness-screenshot')?fitness:batch),{status:200,headers:{'Content-Type':'application/json'}})
+ }
  const status=window.imageAiTest.code==='request-key'?400:window.imageAiTest.code==='ai-forbidden'?403:window.imageAiTest.code==='ai-quota'?429:503
  return new Response(JSON.stringify({code:window.imageAiTest.code}),{status,headers:{'Content-Type':'application/json'}})
 }
@@ -46,6 +54,16 @@ window.showImageOperation=(operation,code)=>{
  root.render(React.createElement(PwaContext.Provider,{value:{updateAvailable:true,applyUpdate:async()=>{window.imageAiTest.updates++},dismissUpdate:()=>{}}},React.createElement(RecordsContext.Provider,{value:{drafts:[]}},content,prompt)))
 }
 window.showImageOperation('receipt-ocr','ai-forbidden')
+function SuccessFlow({operation}){
+ const [drafts,setDrafts]=useState([])
+ const forbidden=()=>{throw Error('Synthetic harness forbids real record confirmation')}
+ const create=(kind,data)=>{const id=crypto.randomUUID();setDrafts(current=>[...current,{id,kind,status:'draft',data,createdAt:data.occurredAt,updatedAt:data.occurredAt}]);return id}
+ const update=(id,data)=>setDrafts(current=>current.map(draft=>draft.id===id?{...draft,data}:draft))
+ const records={drafts,expenses:[],incomes:[],exerciseRecords:[],expenseStatus:'loaded',incomeStatus:'loaded',exerciseStatus:'loaded',createExpenseDraft:data=>create('expense',data),createExerciseDraft:data=>create('exercise',data),updateExpenseDraft:update,updateExerciseDraft:update,discardDraft:id=>setDrafts(current=>current.filter(draft=>draft.id!==id)),confirmExpenseDraft:forbidden,confirmExerciseDraft:forbidden,createExpense:forbidden,createIncome:forbidden}
+ const flow=operation==='batch-transactions-screenshot'?React.createElement(BatchImportDialog,{open:true,onClose:()=>{}}):React.createElement(CaptureSheet,null,React.createElement('button',{id:'start-capture'},'Capture'))
+ return React.createElement(RecordsContext.Provider,{value:records},flow)
+}
+window.showSuccessOperation=operation=>{window.imageAiTest={calls:[],code:'success'};root.render(React.createElement(SuccessFlow,{key:operation,operation}))}
 `
 const server = await createServer({
   configFile: false, root: frontend, cacheDir: path.join(output, '.vite'),
@@ -109,9 +127,48 @@ try {
         results.push({ width, operation, code, sameRetryKey: !legacy, legacyKeyAbsent: legacy, explicitUpdateOnly: legacy, manualExit: true, noOverflow: true })
       }
     }
+    if (!legacy) for (const operation of ['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot']) {
+      await session.evaluate(`window.showSuccessOperation(${JSON.stringify(operation)})`)
+      if (operation === 'batch-transactions-screenshot') {
+        await session.waitFor('Array.from(document.querySelectorAll("button")).some(button=>button.textContent==="Upload Screenshot")', 'batch screenshot mode')
+        await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Upload Screenshot').click()`)
+      } else {
+        await session.waitFor('document.querySelector("#start-capture")', 'capture trigger')
+        await session.click('#start-capture')
+        const label = operation === 'receipt-ocr' ? 'Expense Receipt' : 'Exercise Fitness Screenshot'
+        await session.waitFor(`document.querySelector('[aria-label="${label}"]')`, 'original capture menu')
+        await session.click(`[aria-label="${label}"]`)
+      }
+      await session.waitFor('document.querySelector("input[type=file]")', 'success image input')
+      await session.evaluate(`new Promise(resolve=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=80;canvas.getContext('2d').fillRect(0,0,200,80);canvas.toBlob(blob=>{const transfer=new DataTransfer();transfer.items.add(new File([blob],'synthetic.png',{type:'image/png'}));const input=document.querySelector('input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));resolve()})})`)
+      await session.waitFor('document.querySelector("img")', 'success preview')
+      await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>['Continue','Extract Transactions'].includes(button.textContent)&&!button.disabled).click()`)
+      if (operation === 'receipt-ocr') {
+        await session.waitFor('Array.from(document.querySelectorAll("button")).some(button=>button.textContent==="Review")', 'receipt editable candidate')
+        await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Review').click()`)
+      }
+      const confirm = operation === 'receipt-ocr' ? 'Confirm expense' : operation === 'fitness-screenshot' ? 'Confirm exercise' : 'Confirm Transactions'
+      await session.waitFor(`Array.from(document.querySelectorAll('button')).some(button=>button.textContent.startsWith(${JSON.stringify(confirm)}))`, 'original OCR review screen: ' + operation)
+      assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
+      await delay(350)
+      const layout = await session.evaluate(`(()=>{const dialog=document.querySelector('[role=dialog]');const r=dialog.getBoundingClientRect(),s=getComputedStyle(dialog);return{bounds:{x:r.x,y:r.y,width:r.width,height:r.height},width:innerWidth,height:innerHeight,scrollX,scrollY,translate:s.translate,transform:s.transform,top:s.top,left:s.left,animation:s.animationName}})()`)
+      assert(layout.bounds.x >= -1 && layout.bounds.y >= -1)
+      assert(layout.bounds.x + layout.bounds.width <= width + 1 && layout.bounds.y + layout.bounds.height <= layout.height + 1)
+      const expected = operation === 'receipt-ocr' ? 'Synthetic Cafe' : operation === 'fitness-screenshot' ? 'Running' : 'Synthetic Lunch'
+      assert(await session.evaluate(`document.body.innerText.includes(${JSON.stringify(expected)})||Array.from(document.querySelectorAll('input,textarea')).some(input=>input.value.includes(${JSON.stringify(expected)}))`))
+      // 固定对话框使用视口截图；整页截图会临时扩展viewport并重新触发其入场动画。
+      await session.shot(path.join(output, `${width}-${operation}-review.png`))
+      results.push({ width, operation, code: 'success', originalReviewReached: true, reviewWithinViewport: true, noRecordConfirmation: true, layout })
+    }
   }
   assert.deepEqual(session.errors, [])
   assert(session.requests.every((url) => url.startsWith(origin) || url.startsWith('data:') || url.startsWith('blob:')))
   await writeFile(path.join(output, 'results.json'), JSON.stringify({ success: true, syntheticOnly: true, legacyBaseline: legacy ? baseline : null, results, runtimeErrors: session.errors }, null, 2))
   console.log(JSON.stringify({ success: true, cases: results.length, legacy, widths: [390, 1440], realAuth: false, realProvider: false }))
+} catch (error) {
+  if (session) {
+    await session.shot(path.join(output, 'failure.png'), true)
+    console.error(JSON.stringify({ message: error.message, syntheticBody: await session.evaluate('document.body.innerText.slice(0,1800)'), errors: session.errors }))
+  }
+  throw error
 } finally { await session?.close(); await server.close() }

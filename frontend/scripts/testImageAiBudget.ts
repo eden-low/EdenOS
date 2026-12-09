@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { initializeApp, deleteApp } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from '../server/firestoreImageAiStore'
-import { createImageAiBudget, digest, guardPath, type GuardStore, type GuardTransaction, type ImageOperation, type ImagePolicy } from '../server/imageAiBudget'
+import { createImageAiBudget, digest, guardPath, leaseCooldownMs, type GuardStore, type GuardTransaction, type ImageOperation, type ImagePolicy, type Reservation } from '../server/imageAiBudget'
 import { createImageExecution } from '../server/imageAiExecution'
 import { testImagePolicy } from '../server/testSupport/imageAi'
 
@@ -30,6 +30,17 @@ async function request(uid: string, operation: ImageOperation = 'receipt-ocr', k
   const b = createImageAiBudget(store)
   const r = await b.reserve({ uid, operation, scope: 'production', key, bodyHash: digest('synthetic'), remainingMs: 45000 })
   return { b, r }
+}
+async function simulateElapsedLease(handles: Reservation[], cooled: boolean) {
+  // 只回拨 demo 夹具的时间字段；线上没有此入口，不能用它代替实际等待/窗口核实。
+  const doc = db.doc(guardPath('leases')), data = (await doc.get()).data()!
+  const until = Date.now() - (cooled ? leaseCooldownMs + 1000 : 1000)
+  for (const handle of handles) {
+    const slot = data.slots.find((item: { owner: string }) => item.owner === handle.owner)
+    slot.until = until
+    await db.doc(guardPath(`req_${handle.requestId}`)).update({ leaseUntil: until, deadline: until - 45000 })
+  }
+  await doc.set(data)
 }
 try {
   await reset()
@@ -116,6 +127,7 @@ try {
   await db.doc(guardPath('policy')).update({ enabled: false })
   const lease = (await db.doc(guardPath('leases')).get()).data()!
   lease.slots[0].until = Date.now() - 1000
+  await db.doc(guardPath(`req_${owned.r.requestId}`)).update({ leaseUntil: lease.slots[0].until, deadline: lease.slots[0].until - 45000 })
   await db.doc(guardPath('leases')).set(lease)
   await assert.rejects(owned.b.recover(owned.r, 'isolated_incident', false))
   await owned.b.recover(owned.r, 'isolated_incident', true)
@@ -150,5 +162,42 @@ try {
   assert.equal((await db.doc(guardPath(`req_${startedRequest.r.requestId}`)).get()).data()?.state, 'unknown')
   assert.equal((await db.doc(guardPath(`day_${startedRequest.r.day}`)).get()).data()?.spent, 1)
   events.push({ test: 'lost-start-acknowledgement', providerCalls: dispatched, spent: 1, state: 'unknown' })
+
+  await reset()
+  const stale = await request('alice')
+  await stale.b.start(stale.r, 'mock-unknown'); await stale.b.finish(stale.r, 'failed')
+  await simulateElapsedLease([stale.r], false)
+  await assert.rejects(request('alice'))
+  await simulateElapsedLease([stale.r], true)
+  const competing = await Promise.allSettled(Array.from({ length: 12 }, () => request('alice')))
+  const winners = competing.filter((result) => result.status === 'fulfilled')
+  assert.equal(winners.length, 1)
+  const replacement = winners[0].value
+  const audit = await db.collection('_imageAiGuard').where('spentUnchanged', '==', true).get()
+  assert.equal(audit.size, 1)
+  assert.equal(audit.docs[0].data().providerOutcome, 'unknown')
+  await assert.rejects(stale.b.start(stale.r, 'late'))
+  await assert.rejects(stale.b.completed(stale.r))
+  await stale.b.finish(stale.r, 'done')
+  const active = (await db.doc(guardPath('leases')).get()).data()!.slots
+  assert.equal(active.length, 1); assert.equal(active[0].owner, replacement.r.owner)
+  await replacement.b.start(replacement.r, 'new-only'); await replacement.b.completed(replacement.r); await replacement.b.finish(replacement.r, 'done')
+  assert.equal((await db.doc(guardPath(`day_${replacement.r.day}`)).get()).data()!.spent, 2)
+  assert.equal((await db.doc(guardPath(`req_${stale.r.requestId}`)).get()).data()!.state, 'unknown')
+  events.push({ test: 'real-transaction-cooldown-retirement-race', contenders: 12, owners: winners.length, auditCount: 1, oldOutcome: 'unknown', spent: 2 })
+
+  await reset()
+  const stalePair = await Promise.all([request('alice'), request('bob')])
+  for (const old of stalePair) await old.b.start(old.r, 'mock-unknown') // 保留未开始 fallback 预留，模拟崩溃。
+  await simulateElapsedLease(stalePair.map((x) => x.r), true)
+  const restored = await request('alice', 'fitness-screenshot')
+  await restored.b.start(restored.r, 'new-only'); await restored.b.completed(restored.r); await restored.b.finish(restored.r, 'done')
+  const count = (await db.doc(guardPath(`day_${restored.r.day}`)).get()).data()!
+  assert.equal(count.spent, 3); assert.equal(count.reserved, 0)
+  assert.deepEqual((await db.doc(guardPath('leases')).get()).data()!.slots, [])
+  const retired = await db.collection('_imageAiGuard').where('spentUnchanged', '==', true).get()
+  assert.equal(retired.size, 2)
+  assert.ok(retired.docs.every((doc) => doc.data().reclaimedReserved === 1 && doc.data().providerOutcome === 'unknown'))
+  events.push({ test: 'two-crashed-workers-retired-no-spent-refund', retired: 2, unusedReturned: 2, spent: 3 })
   process.stdout.write(JSON.stringify({ success: true, project: 'demo-edenos-rules', events }) + '\n')
 } finally { await db.terminate(); await deleteApp(app) }

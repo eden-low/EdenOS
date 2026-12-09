@@ -1,7 +1,8 @@
 import type { GuardData, GuardStore, GuardTransaction, ImagePolicy } from '../imageAiBudget'
 import type { ImageExecution } from '../imageAiExecution'
 
-export const testImagePolicy = (): ImagePolicy => ({ version: 1, enabled: true,
+export const testImagePolicy = (): ImagePolicy => ({ version: 2, enabled: true,
+  execution: { maximumMs: 60000, verified: true },
   scopes: { production: { enabled: true, allowedUids: ['alice', 'bob', 'charlie'] },
     staging: { enabled: true, allowedUids: ['alice', 'bob', 'charlie'] } },
   limits: { uidDaily: 20, globalDaily: 100, globalMonthly: 1000, stagingDaily: 10,

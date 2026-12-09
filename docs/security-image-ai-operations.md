@@ -1,39 +1,28 @@
-# 图片 AI 费用保护：配置、隔离验证和异常恢复
+# 图片 AI 费用保护、执行租约及 staging 验收
 
-本文件只描述 receipt-ocr、fitness-screenshot、batch-transactions-screenshot。不是生产启用许可；不覆盖 Cosmos、其他项目或尚未采用 guard 的旧部署，也不保证供应商账单金额上限。
+2026-12-10，Phase 02A 最终可用性加固。三个已有OCR（Receipt、Fitness、Batch Transaction）必须保留识别及原有审阅流程。长期关闭不算最终验收通过；默认关闭仅用于尚未完成配置的过渡状态或应急停用。本文件不授予线上配置、合并、部署、真实调用或数据写入权限。
 
-启用前还须阅读[PR审查及部署前约束](security-phase02a-preflight.md)：真实供应商终态证据的局限、旧PWA通用错误、CI覆盖、最新只读部署状态及旧版本回滚风险均列于该文。
+## 授权、预算及环境
 
-## 机制
+- Firebase Admin verifyIdToken(token,true)取得可信UID，检查Google provider/identity及私有policy中该scope的UID allowlist。Guest保留登录、绑定和手动功能；Cosmos授权不变。
+- 三接口共享UID 20次模型尝试/自然日、全站100/日及1000/月；staging 10/日、4/UID/日包含在外层预算。Asia/Kuching窗口由Firestore readTime计算；跨午夜不能从旧预留开始新模型尝试。
+- 有效执行租约并发UID 1、全站2、staging 1，跨实例事务控制。它不保证供应商实际在途任务始终不超过2。
+- IMAGE_AI_ENABLED与IMAGE_AI_SCOPE仅Functions服务端设置，并匹配可信构建scope。production仅main/production；staging仅staging/branch-deploy。Preview/普通本地build关闭。不读取客户端Origin或参数作为环境依据。
+- policy缺失/无效、身份或权限失败、预算/事务/退役不确定均fail-closed。没有自动开放或内存Map预算替代。
+- 请求最多预留2次。每次先原子将1次reserved转spent，再在事务外调用provider。已登记尝试不退款；主与fallback分别计数，SDK attempts=1。
+- handler总45秒，前置8秒、模型阶段最多30秒，单次最多15秒（Fitness12秒）；浏览器50秒含Token、上传及响应。远端取消或账单上限不由这些本地计时保证。
 
-- Firebase Admin `verifyIdToken(token, true)` 验证 UID、撤销/禁用状态；必须有 Google provider 与 Google identity，再由 server-only policy 中该环境的 UID allowlist 授权。不按 email、客户端 UID 或 isAnonymous 判断。
-- `IMAGE_AI_ENABLED=true`、`IMAGE_AI_SCOPE` 必须匹配构建时可信 Netlify 环境。production 仅 main 的 production build，staging 仅 staging 的 branch-deploy；Preview、未知或普通本地 build 都关闭。构建脚本仅写入非秘密的 scope，不把 policy 或 allowlist 交给前端。
-- `_imageAiGuard` 同一顶层集合中的日/月/UID 计数和独立并发文档，在 Firestore 原子事务中检查并预留；默认 20/UID/日、100/全站/日、1000/月，staging 10/日与4/UID/日包含在总额内。并发 UID 1、全站 2、staging 1。以服务端 Firestore readTime 和 `Asia/Kuching` 计算自然日/月。
-- 请求接纳时最多预留 2 个模型尝试，余额只有 1 时只允许主调用。每次发出前重新检查开关/授权/deadline并原子登记 1 次；模型始终在事务外。已登记尝试不自动退款。成功后仅归还确定未用的预留。
-- 若在预留后跨过Kuching自然日或月末，旧预留不再发起新模型尝试，正常归还未用额度；已开始的尝试仍归开始所在日/月。午夜时段可能需要手动输入或明确新选图，不能借前一日余额扩大新一天额度。
-- SDK 显式 `attempts=1`；主模型和 fallback 分别计数。429、408/504、未知网络和超时不 fallback。可确认的可恢复错误或 Fitness/Batch 既有不可用输出最多再试一次。
-- handler 总时限 45 秒（含认证/解析/预算/模型/结算），前置阶段最多8秒、模型阶段总计最多30秒、主/fallback最多15秒，Fitness保留单次12秒。浏览器50秒时限覆盖Token获取、上传和读取响应；取消不会生成新请求或证明供应商停止。
-- `Idempotency-Key` 是毫秒创建时间 + UUIDv4；服务端绑定 UID、固定操作、图片/MIME摘要。一次选图的重试复用 key，换账户/操作不共享。旧客户端缺 key 明确拒绝；PWA正常更新，不强刷。
-- 幂等元数据不存图片、OCR文本/结果或Token；终态重复请求不重新计算。响应丢失只能手动输入，或明确重新选图创建新请求并可能再次消耗额度。
-- 第一次接纳只允许过去24小时至未来5分钟的 key；既有账本优先处理重复。记录删除后，过旧 key 仍被拒绝，不能重放成新请求。
+## Policy v2与执行窗口确认
 
-## 本地配置模板（不能直接初始化共享 Firebase）
+本候选首次启用使用version=2；没有真实policy迁移/初始化。本地旧v1策略或缺字段明确拒绝，不能假定旧租约具有新安全起点。
 
-两个新增变量仅属于 Netlify Functions 服务端：
-
-```dotenv
-IMAGE_AI_ENABLED=false
-IMAGE_AI_SCOPE=
-```
-
-scope 的允许值为 production/staging，必须和构建 scope 一致。保持现有 Gemini/Firebase 凭据名称和模型配置；没有新增凭据或切换共享 Firebase 的要求。`IMAGE_AI_ENABLED` 缺失或非 true 即关闭。
-
-`_imageAiGuard/policy` 的候选初始数据如下。只在 demo Emulator 建夹具；真实创建/编辑需单独批准并填入批准的UID。不要把真实UID写入Git、日志、前端或本模板。
+候选模板（无真实UID）：
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "enabled": false,
+  "execution": { "maximumMs": 60000, "verified": false },
   "scopes": {
     "production": { "enabled": false, "allowedUids": [] },
     "staging": { "enabled": false, "allowedUids": [] }
@@ -51,47 +40,62 @@ scope 的允许值为 production/staging，必须和构建 scope 一致。保持
 }
 ```
 
-policy 缺失/不合法或存储不可达均 fail-closed；不自动新建 policy。额度为正整数，并发最多20用于约束单文档状态大小；停用应设置enabled=false，不靠破坏policy格式。调低策略在下一次尝试前检查，已有调用无法追回。
+execution.maximumMs是已经核实的我方Function最大执行窗口，必须覆盖三个接口及启用scope的最大值；支持45000至120000整数毫秒。模板60000不是本站已核实事实。execution.verified=false时，即使其他开关误开也拒绝收费。
 
-Firestore 客户端 Rules 的现有 catch-all 拒绝新集合；Emulator 验证 Google/Guest/未登录等客户端均不能读、列举、写、删这些路径。Rules 没有修改。Admin SDK 绕过 Rules，必须在启用前核实服务账号实际 IAM；不能假装某条 Rules 能将 Admin 权限限制到一个集合，也不得为使测试通过擅自增加 IAM。
+启用前由获权操作员取得本站实际执行上限证据（运行配置、平台明确确认或另获准的非付费mock诊断），记录证据及SHA，再另获批准设置maximumMs与verified=true。不能仅凭site API的null、45秒handler或通用文档就填true；平台窗口调整前先暂停policy并重新核实。旧slot自身的安全到期时间不会被后续调低策略追溯缩短。
 
-## 异常并发槽的恢复
+## 方案B：安全到期、完整冷却与原子退役
 
-槽位包含 requestId、随机 owner fencing token、UID摘要、scope、until、inFlight、quarantined。`until` 有界，但**到期不是供应商已停止的证明**。正常响应后会释放；没有收到确定终态的请求仍占位，不因冷启动、午夜或新部署而归零。
+接纳时保存：
+- leaseUntil = Firestore可信接纳时间 + 已核实maximumMs + 30000ms安全余量。
+- 可退役时点 = leaseUntil + 300000ms；五分钟从安全到期后算，不从浏览器报错/15秒provider超时算。
+- 例如模拟60秒执行窗：安全到期90秒，退役至少在接纳390秒后。线上执行窗未核实，收费仍禁止启用。
 
-1. 通过脱敏日志的 correlation/operation/code 发现异常，并取得该次恢复的所有者明确授权。日志不包含UID、Token、图片、policy或供应商原始错误。私有账本由获权操作员核对，不交给浏览器读取。
-2. 在明确的配置写入授权下暂停图片AI policy总开关。它会阻止新预留和后续尝试，但不能取消已经发出的调用。不要轮换共享Gemini key以绕过额度或影响Cosmos。
-3. 核对请求账本、槽位的 requestId/owner/UID摘要/scope，以及原日/月计数。等待until过去，确认没有遗留执行者。已开始的调用必须通过供应商/执行日志等取得确实结束的证据；仅HTTP超时、租约到期、Function结束或没有响应均不足够。若无法确认，保持隔离并升级人工调查；手动记账/运动仍可用，不锁定整个账户。
-4. 恢复函数是 `createImageAiBudget(store).recover(handle, incident, providerConfirmedStopped)`，位于服务器模块；没有HTTP路由、后台定时器或一键生产CLI。操作员在另行获准的受控运维入口构造store/handle，incident对应审批/调查编号，不填写私人数据。函数要求policy暂停、精确所有权、槽位到期；若inFlight仍为true，还必须显式确认供应商停止。真实调用本函数也是云数据写入，**本次没有授权或执行**。
-5. 恢复事务仅释放属于原owner的槽位及确定未用的预留，不退已登记尝试；写入recovered终态与独立recovery审计文档。旧worker无法再开始/结算该请求或释放新owner。Emulator已验证这些判断和计数不退款。
-6. 复核恢复后的日/月/UID计数、槽位和审计，再另行授权恢复开关。恢复失败不要手工删leases/改spent为0。若没有结束证据，不能承诺自动恢复AI可用性，更不能盲目释放仍可能运行的请求。
+下一次**用户明确发起的新OCR请求**才触发懒退役，整个新接纳事务内同时：
+1. 校验新身份、scope、名单、policy及幂等键。
+2. 读取过期slot、原账本和需要的旧日/月/UID计数；核对requestId、owner、UID摘要、scope、leaseUntil一致。
+3. 对满足安全到期+完整冷却的旧slot，只归还原账本reserved；started/spent不减。
+4. 有已开始未知尝试的账本仍保持unknown/inFlight=true，不添加“供应商已结束”声明，也不写终态清理时间。未开始或已确认不在途的旧请求写failed，不能重新开始。
+5. 保存leaseRetiredAt和独立retirement审计，只移除匹配的旧执行租约；再按最新额度/并发接纳新请求。旧窗口和当前窗口重合时复用计数对象，避免相互覆盖。
+6. 所有读取先于写入；任何校验/存储/提交确认失败都不发送provider。额度或并发不满足则整个事务不提交。
 
-进程在start事务提交后、真正发请求前消失，可能保守占用一次额度。分布式系统没有供应商的exactly-once收费承诺，不能把没有结果解释成没有费用。
+多实例竞争由Firestore事务解决；审计键绑定旧requestId+owner，一次退役只有一份审计。旧worker的start/completed/finish不能修改替代请求或释放新owner。已进入start但提交确认丢失也照计；新预留确认丢失不发provider，留下的孤立预留以后仍按同一规则处理。
 
-45秒是handler返回响应的应用层截止时间，不是远端操作取消保证。Firestore事务或provider在本地超时后仍可能晚提交/结束；代码不会在迟到的start确认后再发送模型请求，也不据此退款。预留确认丢失时，日志correlation仍可对应私有账本；已提交但无handle的孤立预留也须按上述暂停、到期、精确所有权流程恢复。
+没有后台重发、自动恢复原请求或供应商结束假设。租约退役只是我方执行占位生命周期转换，供应商旧任务可能仍处理；新尝试继续消耗原有额度。任何时候预算不可用都拒绝。
 
-## 保留期限与额外费用
+仍保留受控recover模块作为“已有可靠供应商终态证据”时的人工操作：总policy须暂停、精确owner匹配且安全租约已到期；它不是方案B的自动路径，也没有HTTP管理路由。真实调用仍需单次云端写入批准，不可捏造providerConfirmedStopped。
 
-终态幂等元数据保留35天；日/UID计数35天、月计数90天。`retainUntilMs` 是服务器元数据而非已启用的Firestore TTL timestamp。active/unknown账本不写该清理时间；recovered状态从恢复时间再保留35天。没有开启TTL、计划清理或真实删除。
+## 错误分类、幂等及用户体验
 
-未来维护必须先核对未结算/隔离请求对旧计数的引用，恢复审计也不能随意删除。Firestore TTL有延迟、删除计费且不能用作锁；需要单独设计/批准Timestamp、索引与策略迁移，不能直接对本集合开一个TTL就认为安全。[官方TTL](https://firebase.google.com/docs/firestore/ttl)
+- 所有5xx（包括500/502/503/504及未知网关状态）、408、超时、未知网络/传输结果均作为provider-unknown或ai-timeout；spent不退款，不能触发fallback。
+- 只有可识别的标准Google非超时4xx JSON拒绝才按终态处理；裸状态码或网关HTML不视为证明，只有明确NOT_FOUND模型404可进入一次另计费fallback。Fitness/Batch保留既有“已收到但不可用的模型输出”fallback。429不重试。
+- 同UID/操作/Idempotency-Key绑定内容摘要，一次图片重试复用key。原unknown/failed/done请求不再进入provider；不同key的新请求也必须经过全部检查。
+- key首次接纳过去24小时至未来5分钟；旧账本优先识别重放。过期记录删除后旧key仍因时间无效拒绝。不在localStorage保存图片、结果、Token或policy。
+- 返回未知或冷却错误时说明旧尝试不会重发，可等待租约及五分钟冷却后明确新选图，或手动输入。没有新增复杂UI或改变Capture/审阅步骤。
+- 真正旧PWA不认识request-key，可能只显示旧通用错误；通过原有全局更新提示正常升级，禁止强刷或放宽服务端幂等。
 
-Emulator单主调用的观测为4个事务回调、19次文档读、17次set调用；额外一次fallback多一次start及completed阶段，正常无重试约27读/24写。重复终态只读policy+request两文档，非法key不读账本，未授权UID只读policy，不读计数。已验证Google身份前不访问预算。
+## 私有数据、保留与操作成本
 
-这些是SDK操作观测，不是账单；冲突重试、重复/拒绝流量会增加读，写入尝试未必提交；Netlify/Auth也有独立成本。大量拒绝请求的费用不能由模型次数配额彻底限制。[官方Firestore计费](https://firebase.google.com/docs/firestore/pricing)
+现有线上与仓库Rules的catch-all拒绝私有_imageAiGuard集合；新增retirement路径也有客户端拒绝Emulator回归。Admin绕过Rules，不能把它当作Admin集合级IAM限制。实际Netlify运行身份及所属项目仍需独立核对。
 
-若月内1000次模型尝试全部为单模型成功请求，正常无冲突路径约19,000读/17,000写；若为500个主模型加fallback的请求，约13,500读/12,000写。两者均不含拒绝、恢复、事务冲突、存储、索引及未来清理成本，不能当作费用上限。实际币种金额需按共享项目所在区域、版本、免费额度及计费状态另外核实，本次不启用计费。
+账本/审计不存图片、OCR文字/结果、原始UID或Token。终态幂等35天、日/UID35天、月90天均仅retainUntilMs元数据；unknown及其退役审计保留供核对，没有TTL、计费、线上清理或自动删除授权。
 
-## 隔离验收与后续发布顺序
+正常无竞争路径仍为单主调用19读/17次set，主加fallback27读/24次set。退役通常每旧slot增加1个账本读、2个账本/审计写；若归还旧窗口未用预留，还需读取/更新对应计数（重合路径会复用）。冲突、拒绝、Auth、Functions、存储及以后清理另有成本；不是账单或费用上限。UID耗尽新请求仍可能产生认证及3预算读，后续外层减负不在本轮开发。
 
-只运行本地127.0.0.1 demo Emulator与mock provider。`npm run test:image-ai-emulator`入口拒绝非本地Firestore Emulator host，固定demo-edenos-rules项目；不从真实项目复制用户/图片/业务数据。另运行现有`test:rules`、完整Vitest、TypeScript、Lint、Build与Netlify官方本地打包。
+## 隔离验证与具体staging步骤
 
-`node scripts/testImageAiBrowser.mjs [D:/Codex/EdenOS-Security/指定证据目录]` 使用既有Chrome和Vite，创建独立合成Profile并在结束时关闭自身进程。测试用Firebase模块被内存身份替代，三个接口只返回本地mock错误；390/1440像素宽度验证友好提示、同图重试key和手动退出。它不验证真实Google登录、iPhone Safari或已安装PWA。
+本地：固定demo-edenos-rules、127.0.0.1 Emulator，运行test:rules与test:image-ai-emulator；完整Vitest、TypeScript、Lint、Build、当前/旧客户端浏览器回归及5个Functions本地打包。Emulator通过回拨合成租约/账本模拟等待，不修改真实记录，也不把夹具回拨当作线上运维方法。
 
-之后仍需独立审查/批准：
+后续须分别获准：
+1. 复核PR36新head/CI及staging/main，按授权处理[skip netlify]并执行本次staging合并/发布；确认新Deploy ID、Ready与准确SHA。旧staging曾因内容无变化取消构建，不等于OCR编译失败。
+2. 只读确认共享Firebase、Admin目标/权限、线上Rules及真实执行窗口。Storage bucket偏差与备份/PITR情况仅进入Phase02C待办，不在本轮修改。
+3. 获批后配置Functions-only IMAGE_AI_SCOPE=staging、IMAGE_AI_ENABLED=false；现有Gemini/Admin凭据只核对，不复制/输出/轮换。获批初始化policy v2且总开关、两个scope关闭、名单空。
+4. 由所有者安全确认Google UID，在受控管理流程填staging名单；填入有证据的执行窗口并另获准设置verified=true。不得把UID名单或凭据写Git/前端/公开日志。
+5. 另获准开启staging变量与policy总/staging开关，production scope仍关闭。真实预算写入和有限付费验收必须包含在明确授权内。
+6. 未登录401、Guest403、非名单Google403，确认没有provider调用；授权所有者用三张合成图片分别完成Receipt/Fitness/Batch识别并进入原有审阅界面。不得以关闭接口/只有手动输入作为通过。
+7. staging每UID每日4次模型尝试：三次主调用占3次；fallback另计。额度不足则跨Kuching自然日完成，不临时加额、退款或清零。不自动确认业务写入。
+8. 所有者完成桌面、iPhone Safari、已安装PWA、Google会话恢复、Guest绑定/冲突保护、Genesis、深层链接、手动入口验收；用mock验证双未知槽、冷却、旧worker隔离、存储故障和应急停用。
+9. Production只有三项正向验收通过后另行批准发布并正常向授权所有者开放。旧Production与Cosmos不在本预算保证内；共享预算尚未覆盖两环境全部旧部署。
+10. 应急停用保持guard版本关闭policy/环境开关，不清零预算。回滚旧Ready代码会移除保护，旧代码不认识新开关；必须另行批准阻断收费路由或选已验证guard版本后才考虑回滚。
 
-1. 复核当前GitHub候选、PR、CI与新代码；每次staging合并单独授权。
-2. 只读核实两个环境的Web配置、Admin所属项目、Firestore IAM、线上Rules与真实Function执行窗口；现阶段这些云端事实未核实。Netlify文档列同步上限60秒，但不能当作已验证的站点设置。[官方Functions配置](https://docs.netlify.com/build/functions/configuration/)
-3. 获准后以默认关闭状态进入staging；policy创建、IAM、两个服务端变量与开关分别授权。staging子额度仍消耗共享外层预算；不得拆Firebase或改业务数据。
-4. 本轮没有真实付费验收授权。真实调用、真实预算文档写入和所有者账号操作，必须先获得另行明确授权；不能因staging存在就当作沙盒。
-5. Production是后续独立批准；旧Production没有guard时，共享预算尚未覆盖它的三个接口。未把Cosmos纳入本阶段额度，也不能据此声称所有Gemini消费都受控。
+PR36保持Draft、提交与标题保留[skip netlify]。现有GitHub Capture检查覆盖完整Vitest/TS/Lint/Build，不覆盖独立Emulator、Chrome及Functions打包，后者是本地证据。没有新增依赖或服务。

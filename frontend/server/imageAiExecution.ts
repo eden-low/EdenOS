@@ -13,10 +13,23 @@ export function until<T>(promise: Promise<T>, deadline: number): Promise<T> {
 export function knownProviderResponse(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('status' in error)) return false
   const status = error.status
-  return typeof status === 'number' && status >= 400 && status <= 599 && status !== 408 && status !== 504
+  // SDK 会把网关 HTML 也包装为 ApiError。只有标准 Google 4xx 错误体才作为明确拒绝，
+  // 裸 status、网关文本、408 和所有 5xx 一律保持未知，不盲目进入 fallback。
+  const terminal: Record<number, readonly string[]> = {
+    400: ['INVALID_ARGUMENT', 'FAILED_PRECONDITION'], 401: ['UNAUTHENTICATED'],
+    403: ['PERMISSION_DENIED'], 404: ['NOT_FOUND'], 429: ['RESOURCE_EXHAUSTED'],
+  }
+  if (typeof status !== 'number' || !terminal[status] || !('message' in error) ||
+    typeof error.message !== 'string' || error.message.length > 16384) return false
+  try {
+    const body: unknown = JSON.parse(error.message)
+    if (!body || typeof body !== 'object' || !('error' in body) || !body.error || typeof body.error !== 'object') return false
+    return 'code' in body.error && body.error.code === status && 'status' in body.error &&
+      typeof body.error.status === 'string' && terminal[status].includes(body.error.status)
+  } catch { return false }
 }
 export function mayFallback(error: unknown): boolean {
-  return knownProviderResponse(error) && [404, 500, 502, 503].includes((error as { status: number }).status)
+  return knownProviderResponse(error) && (error as { status: number }).status === 404
 }
 export function createImageExecution(budget: ImageAiBudget, handle: Reservation, deadline: number): ImageExecution {
   return {
