@@ -1,0 +1,117 @@
+// Local synthetic UI/transport only; no Auth SDK initialization or real provider calls.
+import assert from 'node:assert/strict'
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
+import { createServer } from 'vite'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+import { createBrowserSession } from './browserSession.mjs'
+
+const frontend = fileURLToPath(new URL('..', import.meta.url))
+const output = path.resolve(process.argv[2] ?? 'D:/Codex/EdenOS-Security/20261209-phase02a/browser')
+const legacy = process.argv.includes('--legacy')
+const baseline = '9dbe42ff5c4abdb2943465cb69d9ca37c3c34878'
+const legacyPaths = ['components/capture/ReceiptCaptureForm.tsx', 'components/capture/FitnessScreenshotCaptureForm.tsx',
+  'components/finance/BatchScreenshotInput.tsx', 'services/receiptOcrService.ts', 'services/fitnessScreenshotService.ts', 'services/batchScreenshotService.ts']
+assert(output.startsWith(path.resolve('D:/Codex/EdenOS-Security') + path.sep))
+await mkdir(path.join(output, 'tmp'), { recursive: true })
+process.env.TEMP = process.env.TMP = path.join(output, 'tmp')
+const harness = `
+import React from 'react'
+import {createRoot} from 'react-dom/client'
+import '/src/index.css'
+import {ReceiptCaptureForm} from '/src/components/capture/ReceiptCaptureForm'
+import {FitnessScreenshotCaptureForm} from '/src/components/capture/FitnessScreenshotCaptureForm'
+import {BatchScreenshotInput} from '/src/components/finance/BatchScreenshotInput'
+import {PwaUpdatePrompt} from '/src/pwa/PwaUpdatePrompt'
+import {PwaContext} from '/src/pwa/pwaContextDefinition'
+import {RecordsContext} from '/src/state/recordsContextDefinition'
+const root=createRoot(document.getElementById('root'))
+window.imageAiTest={calls:[],code:'ai-forbidden',manual:0}
+window.fetch=async (url,options)=>{
+ if(!String(url).startsWith('/.netlify/functions/')) throw Error('Synthetic harness forbids external fetch')
+ window.imageAiTest.calls.push({key:options.headers['Idempotency-Key'],operation:String(url).split('/').pop()})
+ const status=window.imageAiTest.code==='request-key'?400:window.imageAiTest.code==='ai-forbidden'?403:window.imageAiTest.code==='ai-quota'?429:503
+ return new Response(JSON.stringify({code:window.imageAiTest.code}),{status,headers:{'Content-Type':'application/json'}})
+}
+window.showImageOperation=(operation,code)=>{
+ window.imageAiTest={calls:[],code,manual:0,updates:0}
+ const manual=()=>{window.imageAiTest.manual++}
+ const props={onContinue:()=>{throw Error('Unexpected synthetic recognition')},onCancel:manual,onManual:manual,onDirtyChange:()=>{}}
+ const Component=operation==='receipt-ocr'?ReceiptCaptureForm:operation==='fitness-screenshot'?FitnessScreenshotCaptureForm:BatchScreenshotInput
+ const content=React.createElement('main',{style:{maxWidth:700,padding:24,margin:'auto'}},React.createElement(Component,{key:operation+code,...props}))
+ const prompt=${legacy}?React.createElement(PwaUpdatePrompt,{key:operation+code}):null
+ root.render(React.createElement(PwaContext.Provider,{value:{updateAvailable:true,applyUpdate:async()=>{window.imageAiTest.updates++},dismissUpdate:()=>{}}},React.createElement(RecordsContext.Provider,{value:{drafts:[]}},content,prompt)))
+}
+window.showImageOperation('receipt-ocr','ai-forbidden')
+`
+const server = await createServer({
+  configFile: false, root: frontend, cacheDir: path.join(output, '.vite'),
+  plugins: [react(), tailwindcss(), {
+    name: 'isolated-image-ai-browser', enforce: 'pre',
+    resolveId(id) { if (id === '/__image-ai-harness.tsx') return '\0image-ai-harness.tsx' },
+    load(id) {
+      if (id === '\0image-ai-harness.tsx') return harness
+      const normalized = id.replaceAll('\\', '/')
+      const oldPath = legacyPaths.find((file) => normalized.endsWith('/src/' + file))
+      if (legacy && oldPath) return execFileSync('git', ['show', baseline + ':frontend/src/' + oldPath], { cwd: frontend, encoding: 'utf8' })
+      if (id.replaceAll('\\', '/').endsWith('/src/lib/firebase.ts')) return `export const firebaseInitialization={status:'ready',services:{auth:{currentUser:{uid:'synthetic-browser-only',getIdToken:async()=>'synthetic-not-a-token'}}}}`
+    },
+    configureServer(vite) { vite.middlewares.use('/__image-ai-check', async (_req, res, next) => {
+      try {
+      res.setHeader('Content-Type', 'text/html')
+      res.end(await vite.transformIndexHtml('/__image-ai-check', '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__image-ai-harness.tsx"></script></body></html>'))
+      } catch (error) { next(error) }
+    }) },
+  }],
+  optimizeDeps: { entries: [] },
+  server: { host: '127.0.0.1', port: 0, strictPort: true },
+})
+let session
+const results = []
+try {
+  await server.listen()
+  session = await createBrowserSession()
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`
+  await session.send('Page.navigate', { url: origin + '/__image-ai-check' })
+  await session.waitFor('window.showImageOperation', 'local synthetic harness')
+  for (const width of [390, 1440]) {
+    await session.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 })
+    for (const operation of ['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot']) {
+      const cases = legacy ? [['request-key', 'temporarily unavailable']] : [['ai-forbidden', 'approved Google accounts'], ['ai-quota', 'allowance is currently unavailable'], ['provider-unknown', 'uncertain outcome'], ['request-key', 'Update EdenOS']]
+      for (const [code, message] of cases) {
+        await session.evaluate(`window.showImageOperation(${JSON.stringify(operation)},${JSON.stringify(code)})`)
+        await session.waitFor('document.querySelector("input[type=file]") && !document.querySelector("img")', 'fresh image form')
+        await session.evaluate(`new Promise(resolve=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=80;canvas.getContext('2d').fillRect(0,0,200,80);canvas.toBlob(blob=>{const transfer=new DataTransfer();transfer.items.add(new File([blob],'synthetic.png',{type:'image/png'}));const input=document.querySelector('input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));resolve()})})`)
+        await session.waitFor('document.querySelector("img")', 'synthetic image prepared')
+        const clickLast = `Array.from(document.querySelectorAll('main button')).at(-1).click()`
+        await session.evaluate(clickLast)
+        await session.waitFor(`document.body.textContent.includes(${JSON.stringify(message)})`, 'friendly guarded error')
+        await session.evaluate(clickLast)
+        await session.waitFor('window.imageAiTest.calls.length===2', 'explicit same-image retry')
+        const check = await session.evaluate(`({sameKey:window.imageAiTest.calls[0].key===window.imageAiTest.calls[1].key,operations:window.imageAiTest.calls.map(x=>x.operation),overflow:document.documentElement.scrollWidth>innerWidth+1,buttons:Array.from(document.querySelectorAll('button')).map(b=>({text:b.textContent,disabled:b.disabled}))})`)
+        assert(check.sameKey)
+        if (legacy) {
+          assert.equal(await session.evaluate('window.imageAiTest.calls.every(call=>call.key===undefined)'), true)
+          await session.waitFor('document.body.textContent.includes("An EdenOS update is ready")', 'existing PWA update prompt')
+          assert.equal(await session.evaluate('window.imageAiTest.updates'), 0)
+          await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Update now').click()`)
+          await session.waitFor('window.imageAiTest.updates===1', 'explicit PWA update consent')
+        }
+        assert.deepEqual(check.operations, [operation, operation])
+        assert.equal(check.overflow, false)
+        assert(check.buttons.every((b) => !b.disabled))
+        if (code === 'ai-forbidden') await session.shot(path.join(output, `${width}-${operation}.png`), true)
+        await session.evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(operation === 'batch-transactions-screenshot' ? 'Cancel' : 'Enter manually')}).click()`)
+        assert.equal(await session.evaluate('window.imageAiTest.manual'), 1)
+        results.push({ width, operation, code, sameRetryKey: !legacy, legacyKeyAbsent: legacy, explicitUpdateOnly: legacy, manualExit: true, noOverflow: true })
+      }
+    }
+  }
+  assert.deepEqual(session.errors, [])
+  assert(session.requests.every((url) => url.startsWith(origin) || url.startsWith('data:') || url.startsWith('blob:')))
+  await writeFile(path.join(output, 'results.json'), JSON.stringify({ success: true, syntheticOnly: true, legacyBaseline: legacy ? baseline : null, results, runtimeErrors: session.errors }, null, 2))
+  console.log(JSON.stringify({ success: true, cases: results.length, legacy, widths: [390, 1440], realAuth: false, realProvider: false }))
+} finally { await session?.close(); await server.close() }

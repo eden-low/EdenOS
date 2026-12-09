@@ -1,3 +1,4 @@
+import { mayFallback, type ImageExecution } from './imageAiExecution'
 import { normalizeBatchScreenshotExtraction, type BatchScreenshotExtraction } from '../src/domain/batchScreenshotTransactions'
 import { createGeminiBatchTransactionProvider } from './geminiBatchTransactionProvider'
 import { createReceiptOcrRuntime } from './receiptOcrRuntime'
@@ -12,19 +13,21 @@ export function createBatchTransactionOcrRuntime(): ReceiptOcrDependencies<Batch
   const primaryModel = 'gemini-3.1-flash-lite'
   return {
     verifyToken: receiptRuntime.verifyToken,
+    getBudget: receiptRuntime.getBudget,
     isConfigured: () => receiptRuntime.isConfigured() && provider !== null,
-    async extract(input: ReceiptExtractionInput) {
+    async extract(input: ReceiptExtractionInput, execution: ImageExecution) {
       if (!provider) throw new Error('Batch screenshot extraction is not configured')
       let lastUsable: BatchScreenshotExtraction | null = null
       for (const [role, model] of [['primary', primaryModel], ['fallback', models.primary]] as const) {
         try {
-          const result = normalizeBatchScreenshotExtraction(await provider(input, model))
+          const result = normalizeBatchScreenshotExtraction(await execution.attempt(model, (options) => provider(input, model, options), 15000))
           if (result) {
             lastUsable = result
             if (result.rows.length > 0) return result
           }
           console.warn('Batch transaction screenshot response had no usable rows', { role })
         } catch (error) {
+          if (!mayFallback(error)) throw error
           const status = error && typeof error === 'object' && 'status' in error &&
             typeof error.status === 'number' ? error.status : undefined
           const code = error && typeof error === 'object' && 'code' in error &&

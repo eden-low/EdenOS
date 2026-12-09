@@ -1,3 +1,4 @@
+import { unitImageExecution } from './testSupport/imageAi'
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReceiptExtractionInput } from './receiptExtraction'
@@ -28,15 +29,15 @@ describe('fitness extraction server runtime', () => {
   it('returns validated extraction from a mocked Gemini response', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
     mocked.extract.mockResolvedValue(valid)
-    expect(await createFitnessOcrRuntime().extract(input)).toEqual(valid)
+    expect(await createFitnessOcrRuntime().extract(input, unitImageExecution)).toEqual(valid)
     expect(mocked.extract).toHaveBeenCalledOnce()
-    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite')
+    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite', expect.objectContaining({ timeoutMs: expect.any(Number) }))
   })
 
   it('tries the Receipt primary when the fitness response is unusable', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
     mocked.extract.mockResolvedValueOnce({ activity: 'Running' }).mockResolvedValueOnce(valid)
-    expect(await createFitnessOcrRuntime().extract(input)).toEqual(valid)
+    expect(await createFitnessOcrRuntime().extract(input, unitImageExecution)).toEqual(valid)
     expect(mocked.extract).toHaveBeenCalledTimes(2)
     expect(mocked.extract.mock.calls.map((call) => call[1])).toEqual(['gemini-3.1-flash-lite', 'gemini-3.6-flash'])
   })
@@ -46,7 +47,7 @@ describe('fitness extraction server runtime', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     mocked.extract.mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce(valid)
     try {
-      expect(await createFitnessOcrRuntime().extract(input)).toEqual(valid)
+      expect(await createFitnessOcrRuntime().extract(input, unitImageExecution)).toEqual(valid)
       expect(mocked.extract.mock.calls.map((call) => call[1])).toEqual([
         'gemini-3.1-flash-lite', 'gemini-3.6-flash',
       ])
@@ -56,27 +57,27 @@ describe('fitness extraction server runtime', () => {
   it('keeps readable fields when Gemini returns a relative date', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
     mocked.extract.mockResolvedValue({ ...valid, workoutDate: 'Today' })
-    const result = await createFitnessOcrRuntime().extract(input)
+    const result = await createFitnessOcrRuntime().extract(input, unitImageExecution)
     expect(result).toMatchObject({ activity: 'Running', durationSeconds: 1800,
       workoutDate: null, uncertain: true })
     expect(mocked.extract).toHaveBeenCalledOnce()
   })
 
-  it('reports provider status without logging its message or credentials', async () => {
+  it('never retries a rate-limit response or logs its private message', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    mocked.extract.mockRejectedValue({ status: 429, message: 'secret-sensitive-message' })
+    const error = { status: 429, message: 'synthetic-private-message' }
+    mocked.extract.mockRejectedValue(error)
     try {
-      await expect(createFitnessOcrRuntime().extract(input)).rejects.toThrow('unavailable')
-      expect(warning).toHaveBeenCalledWith('Fitness extraction provider failed',
-        { role: 'primary', status: 429, code: undefined })
-      expect(JSON.stringify(warning.mock.calls)).not.toContain('secret-sensitive-message')
+      await expect(createFitnessOcrRuntime().extract(input, unitImageExecution)).rejects.toBe(error)
+      expect(mocked.extract).toHaveBeenCalledOnce()
+      expect(JSON.stringify(warning.mock.calls)).not.toContain('synthetic-private-message')
     } finally { warning.mockRestore() }
   })
 
   it('rejects two malformed responses without persisting anything', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
     mocked.extract.mockResolvedValue({ invalid: true })
-    await expect(createFitnessOcrRuntime().extract(input)).rejects.toThrow('Malformed fitness extraction')
+    await expect(createFitnessOcrRuntime().extract(input, unitImageExecution)).rejects.toThrow('Malformed fitness extraction')
   })
 })

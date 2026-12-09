@@ -1,3 +1,4 @@
+import { imageAiCodes, requestImageAi, type ImageAiResponse } from './imageAiTransport'
 import {
   normalizeBatchScreenshotExtraction,
   screenshotExtractionToCandidates,
@@ -19,7 +20,7 @@ export class BatchScreenshotError extends Error {
 }
 
 const serverCodes = new Set<BatchScreenshotErrorCode>([
-  'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
+  ...imageAiCodes, 'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
 ])
 
 export async function readBatchTransactionScreenshot(
@@ -29,22 +30,14 @@ export async function readBatchTransactionScreenshot(
   if (firebaseInitialization.status !== 'ready') throw new BatchScreenshotError('auth')
   const user = firebaseInitialization.services.auth.currentUser
   if (!user) throw new BatchScreenshotError('auth')
-  const body = new FormData()
-  body.append('image', image, 'transaction-history-screenshot')
-  let response: Response
+  let response: ImageAiResponse
   try {
-    response = await fetch('/.netlify/functions/batch-transactions-screenshot', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${await user.getIdToken()}` },
-      body,
-      cache: 'no-store',
-      signal,
-    })
+    response = await requestImageAi('batch-transactions-screenshot', image, user, signal)
   } catch (error) {
     if (signal?.aborted) throw error
     throw new BatchScreenshotError('network')
   }
-  const value: unknown = await response.json().catch(() => null)
+  const value: unknown = response.value
   if (!response.ok) {
     const code = value && typeof value === 'object' && 'code' in value ? value.code : null
     throw new BatchScreenshotError(typeof code === 'string' && serverCodes.has(code as BatchScreenshotErrorCode)

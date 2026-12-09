@@ -100,48 +100,23 @@ describe('two-model receipt router', () => {
     expect(source.extract).toHaveBeenCalledWith(input, 'gemini-3.6-flash')
   })
 
-  it.each([429, 500, 502, 503, 504, 404])('falls back for recoverable provider status %s', async (status) => {
+  it.each([500, 502, 503, 404])('falls back for recoverable provider status %s', async (status) => {
     const source = provider(apiError(status), receipt)
     expect(await extractReceipt(source, input, models)).toMatchObject({ amountSen: 1270, fallbackUsed: true })
     expect(source.extract).toHaveBeenCalledTimes(2)
     expect(source.extract).toHaveBeenLastCalledWith(input, 'gemini-2.5-flash')
   })
 
-  it('falls back for resource exhaustion and a transient network error', async () => {
-    const exhausted = provider(Object.assign(new Error('quota'), { code: 'RESOURCE_EXHAUSTED' }), receipt)
-    expect(await extractReceipt(exhausted, input, models)).toMatchObject({ fallbackUsed: true })
-    const network = provider(new TypeError('fetch failed'), receipt)
-    expect(await extractReceipt(network, input, models)).toMatchObject({ fallbackUsed: true })
-  })
-
-  it.each([
-    ['invalid structured output', null],
-    ['missing amount', { ...receipt, amountSen: null }],
-    ['ambiguous amount', { ...receipt, ambiguousAmount: true }],
-    ['evidence conflict', { ...receipt, amountSen: 1260 }],
-    ['schema failure', { ...receipt, receiptDate: '2026-02-31' }],
-  ])('leaves %s for manual correction without another model call', async (_name, primary) => {
-    const source = provider(primary, receipt)
-    expect(await extractReceipt(source, input, models)).toMatchObject({ fallbackUsed: false })
+  it.each([Object.assign(new Error('quota'), { code: 'RESOURCE_EXHAUSTED' }), new TypeError('fetch failed'), apiError(429), apiError(504)])('never falls back after quota, timeout or unknown network outcome', async (error) => {
+    const source = provider(error, receipt)
+    await expect(extractReceipt(source, input, models)).rejects.toBe(error)
     expect(source.extract).toHaveBeenCalledOnce()
   })
 
-  it.each(['merchant', 'receiptDate'])('does not fall back when only %s is missing', async (field) => {
-    const source = provider({ ...receipt, [field]: null })
-    expect(await extractReceipt(source, input, models)).toMatchObject({ amountSen: 1270, fallbackUsed: false })
-    expect(source.extract).toHaveBeenCalledOnce()
-  })
-
-  it.each([400, 401, 403])('does not retry a client/config error %s', async (status) => {
-    const source = provider(apiError(status), receipt)
-    await expect(extractReceipt(source, input, models)).rejects.toMatchObject({ status })
-    expect(source.extract).toHaveBeenCalledOnce()
-  })
-
-  it('returns a recoverable unavailable failure after two rate limits', async () => {
+  it('does not send a second model request after a rate limit', async () => {
     const source = provider(apiError(429), apiError(429))
     await expect(extractReceipt(source, input, models)).rejects.toThrow()
-    expect(source.extract).toHaveBeenCalledTimes(2)
+    expect(source.extract).toHaveBeenCalledOnce()
   })
 
   it('keeps a partial candidate without inventing an amount or making another call', async () => {

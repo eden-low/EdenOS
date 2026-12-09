@@ -1,3 +1,4 @@
+import { imageAiMessages } from '../../services/imageAiTransport'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { useEffect, useRef, useState } from 'react'
 import { prepareReceiptImage, ReceiptImageInputError } from '../../services/receiptImage'
@@ -7,6 +8,7 @@ import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
 
 const errorMessages = {
+  ...imageAiMessages,
   unsupported: 'Choose a JPEG, PNG, or WebP receipt image.',
   'too-large': 'This image is too large to read. Choose a smaller photo or enter the expense manually.',
   invalid: 'This image could not be read. Try another photo or enter the expense manually.',

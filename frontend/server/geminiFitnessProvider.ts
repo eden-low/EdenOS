@@ -1,3 +1,4 @@
+import type { ModelCallOptions } from './imageAiExecution'
 import { GoogleGenAI, Type } from '@google/genai'
 import type { ReceiptExtractionInput } from './receiptExtraction'
 
@@ -28,7 +29,7 @@ const schema = {
 
 export function createGeminiFitnessProvider(apiKey: string) {
   const client = new GoogleGenAI({ apiKey })
-  return async (input: ReceiptExtractionInput, model: string): Promise<unknown> => {
+  return async (input: ReceiptExtractionInput, model: string, options?: ModelCallOptions): Promise<unknown> => {
     const response = await client.models.generateContent({
       model,
       contents: [
@@ -37,7 +38,7 @@ export function createGeminiFitnessProvider(apiKey: string) {
       ],
       // Keep both attempts inside Netlify's synchronous function window.
       config: { responseMimeType: 'application/json', responseJsonSchema: schema,
-        httpOptions: { timeout: 12000, retryOptions: { attempts: 1 } } },
+        abortSignal: options?.signal, httpOptions: { timeout: options?.timeoutMs ?? 12000, retryOptions: { attempts: 1 } } },
     })
     try { return response.text ? JSON.parse(response.text) as unknown : null } catch { return null }
   }

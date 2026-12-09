@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const auth = vi.hoisted(() => ({ currentUser: null as null | { getIdToken: () => Promise<string> } }))
+const auth = vi.hoisted(() => ({ currentUser: null as null | { uid: string; getIdToken: () => Promise<string> } }))
 vi.mock('../lib/firebase', () => ({ firebaseInitialization: { status: 'ready', services: { auth } } }))
 
 import { BatchScreenshotError, readBatchTransactionScreenshot } from './batchScreenshotService'
@@ -13,7 +13,7 @@ const response = {
   totalVisibleRows: 2, partial: false, excludedRewardRows: 0, issues: [],
 }
 
-beforeEach(() => { auth.currentUser = { getIdToken: async () => 'id-token' }; vi.restoreAllMocks() })
+beforeEach(() => { auth.currentUser = { uid: 'alice', getIdToken: async () => 'id-token' }; vi.restoreAllMocks() })
 
 describe('batch transaction screenshot browser boundary', () => {
   it('sends one image and Firebase token to the dedicated same-origin endpoint', async () => {
@@ -23,7 +23,7 @@ describe('batch transaction screenshot browser boundary', () => {
     expect(result.candidates[1].direction).toBe('ignore')
     const [url, options] = fetchMock.mock.calls[0]
     expect(url).toBe('/.netlify/functions/batch-transactions-screenshot')
-    expect(options?.headers).toEqual({ Authorization: 'Bearer id-token' })
+    expect(options?.headers).toEqual({ Authorization: 'Bearer id-token', 'Idempotency-Key': expect.stringMatching(/^\d{13}\.[0-9a-f-]{36}$/) })
     expect(options?.body).toBeInstanceOf(FormData)
   })
 

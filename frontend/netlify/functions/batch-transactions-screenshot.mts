@@ -2,4 +2,4 @@ import { createBatchTransactionOcrRuntime } from '../../server/batchTransactionO
 import { createReceiptOcrHandler } from '../../server/receiptOcrHandler'
 import { createNetlifyLegacyHandler } from '../../server/netlifyLegacyAdapter'
 
-export const handler = createNetlifyLegacyHandler(createReceiptOcrHandler(createBatchTransactionOcrRuntime()))
+export const handler = createNetlifyLegacyHandler(createReceiptOcrHandler(createBatchTransactionOcrRuntime(), 'batch-transactions-screenshot'))

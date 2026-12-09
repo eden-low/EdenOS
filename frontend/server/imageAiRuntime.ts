@@ -1,0 +1,43 @@
+import { cert, getApps, initializeApp } from 'firebase-admin/app'
+import { getAuth } from 'firebase-admin/auth'
+import { getFirestore } from 'firebase-admin/firestore'
+import { imageAiBuildScope } from './imageAiBuildContext'
+import { createImageAiBudget, ImageAiError } from './imageAiBudget'
+import { createFirestoreImageAiStore } from './firestoreImageAiStore'
+
+export interface ImageIdentity { uid: string; google: boolean }
+export function isGoogleImageIdentity(decoded: { uid?: unknown; firebase?: { sign_in_provider?: unknown; identities?: Record<string, unknown> } }): boolean {
+  return typeof decoded.uid === 'string' && decoded.uid.length > 0 &&
+    decoded.firebase?.sign_in_provider === 'google.com' &&
+    Array.isArray(decoded.firebase.identities?.['google.com']) && decoded.firebase.identities['google.com'].length > 0
+}
+export function createImageAiRuntime(env: NodeJS.ProcessEnv = process.env) {
+  let account: { project_id: string; client_email: string; private_key: string } | null = null
+  try {
+    const data: unknown = JSON.parse(env.EDENOS_GOOGLE_SERVICE_ACCOUNT_JSON ?? '')
+    if (data && typeof data === 'object' && ['project_id', 'client_email', 'private_key'].every((key) =>
+      key in data && typeof (data as Record<string, unknown>)[key] === 'string' && String((data as Record<string, unknown>)[key]).trim())) {
+      account = data as NonNullable<typeof account>
+    }
+  } catch { /* Missing configuration fails closed without logging credential content. */ }
+  const scope = imageAiBuildScope
+  const configured = () => account !== null && env.IMAGE_AI_ENABLED === 'true' && scope !== null && env.IMAGE_AI_SCOPE === scope
+  function app() {
+    if (!account) throw new ImageAiError('budget-unavailable')
+    return getApps().find((item) => item.name === 'edenos-image-ai') ?? initializeApp({ credential: cert({
+      projectId: account.project_id, clientEmail: account.client_email, privateKey: account.private_key,
+    }) }, 'edenos-image-ai')
+  }
+  return {
+    configured,
+    async verifyToken(token: string): Promise<ImageIdentity | null> {
+      if (!account) return null
+      const decoded = await getAuth(app()).verifyIdToken(token, true)
+      return { uid: decoded.uid, google: isGoogleImageIdentity(decoded) }
+    },
+    getBudget() {
+      if (!configured() || !scope) throw new ImageAiError('ai-disabled')
+      return { scope, budget: createImageAiBudget(createFirestoreImageAiStore(getFirestore(app()))) }
+    },
+  }
+}

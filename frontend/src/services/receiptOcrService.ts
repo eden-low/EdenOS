@@ -1,9 +1,10 @@
+import { imageAiCodes, requestImageAi, type ImageAiCode, type ImageAiResponse } from './imageAiTransport'
 import { firebaseInitialization } from '../lib/firebase'
 import { combineLocalDateTime, toLocalTimeInput } from '../lib/date'
 import type { ReceiptCandidate, ReceiptExtractionResponse } from '../types/receipt'
 import { isExpenseCategory } from '../domain/expense'
 
-export type ReceiptOcrErrorCode =
+export type ReceiptOcrErrorCode = ImageAiCode
   | 'auth' | 'unsupported' | 'too-large' | 'invalid' | 'not-configured'
   | 'provider' | 'network'
 
@@ -17,7 +18,7 @@ export class ReceiptOcrError extends Error {
 }
 
 const serverCodes = new Set<ReceiptOcrErrorCode>([
-  'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
+  ...imageAiCodes, 'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
 ])
 
 export async function readReceiptImage(image: Blob, signal?: AbortSignal): Promise<ReceiptCandidate> {
@@ -25,25 +26,15 @@ export async function readReceiptImage(image: Blob, signal?: AbortSignal): Promi
   const user = firebaseInitialization.services.auth.currentUser
   if (!user) throw new ReceiptOcrError('auth')
 
-  const token = await user.getIdToken()
-  const body = new FormData()
-  body.append('image', image, 'receipt-image')
-
-  let response: Response
+  let response: ImageAiResponse
   try {
-    response = await fetch('/.netlify/functions/receipt-ocr', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body,
-      cache: 'no-store',
-      signal,
-    })
+    response = await requestImageAi('receipt-ocr', image, user, signal)
   } catch (error) {
     if (signal?.aborted) throw error
     throw new ReceiptOcrError('network')
   }
 
-  const result: unknown = await response.json().catch(() => null)
+  const result: unknown = response.value
   if (!response.ok) {
     const code = result && typeof result === 'object' && 'code' in result ? result.code : null
     throw new ReceiptOcrError(typeof code === 'string' && serverCodes.has(code as ReceiptOcrErrorCode)

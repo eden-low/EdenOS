@@ -1,3 +1,4 @@
+import { imageAiMessages } from '../../services/imageAiTransport'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { ImageUp, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -14,6 +15,7 @@ const inputMessages = {
 } as const
 
 const extractionMessages = {
+  ...imageAiMessages,
   auth: 'Your session could not be verified. Reconnect, then try again.',
   unsupported: inputMessages.unsupported,
   'too-large': inputMessages['too-large'],
