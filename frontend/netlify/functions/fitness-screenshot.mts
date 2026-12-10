@@ -1,5 +1,6 @@
 import { createReceiptOcrHandler } from '../../server/receiptOcrHandler'
 import { createFitnessOcrRuntime } from '../../server/fitnessOcrRuntime'
-import { createNetlifyLegacyHandler } from '../../server/netlifyLegacyAdapter'
+import { createImageAiFunction } from '../../server/imageAiFunction'
 
-export const handler = createNetlifyLegacyHandler(createReceiptOcrHandler(createFitnessOcrRuntime(), 'fitness-screenshot'))
+const runtime = createFitnessOcrRuntime()
+export const handler = createImageAiFunction(createReceiptOcrHandler(runtime, 'fitness-screenshot'), 'fitness-screenshot', runtime)

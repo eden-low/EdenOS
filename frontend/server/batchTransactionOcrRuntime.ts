@@ -1,11 +1,10 @@
 import { mayFallback, type ImageExecution } from './imageAiExecution'
 import { normalizeBatchScreenshotExtraction, type BatchScreenshotExtraction } from '../src/domain/batchScreenshotTransactions'
 import { createGeminiBatchTransactionProvider } from './geminiBatchTransactionProvider'
-import { createReceiptOcrRuntime } from './receiptOcrRuntime'
+import { createReceiptOcrRuntime, type ImageOcrRuntime } from './receiptOcrRuntime'
 import { receiptModelConfig, type ReceiptExtractionInput } from './receiptExtraction'
-import type { ReceiptOcrDependencies } from './receiptOcrHandler'
 
-export function createBatchTransactionOcrRuntime(): ReceiptOcrDependencies<BatchScreenshotExtraction> {
+export function createBatchTransactionOcrRuntime(): ImageOcrRuntime<BatchScreenshotExtraction> {
   const receiptRuntime = createReceiptOcrRuntime()
   const key = process.env.GEMINI_API_KEY?.trim()
   const provider = key ? createGeminiBatchTransactionProvider(key) : null
@@ -14,6 +13,7 @@ export function createBatchTransactionOcrRuntime(): ReceiptOcrDependencies<Batch
   return {
     verifyToken: receiptRuntime.verifyToken,
     getBudget: receiptRuntime.getBudget,
+    inspectAdmin: receiptRuntime.inspectAdmin,
     isConfigured: () => receiptRuntime.isConfigured() && provider !== null,
     async extract(input: ReceiptExtractionInput, execution: ImageExecution) {
       if (!provider) throw new Error('Batch screenshot extraction is not configured')

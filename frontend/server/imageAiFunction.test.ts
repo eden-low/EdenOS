@@ -1,0 +1,109 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
+import { createImageAiFunction, type ImageLambdaContext } from './imageAiFunction'
+import type { NetlifyLegacyEvent } from './netlifyLegacyAdapter'
+const build = vi.hoisted(() => ({ scope: 'staging' as string | null }))
+vi.mock('./imageAiBuildContext', () => ({ get imageAiBuildScope() { return build.scope } }))
+const token = '7a'.repeat(32), hash = createHash('sha256').update(token).digest('hex')
+const now = 1800000000000
+function environment(extra: NodeJS.ProcessEnv = {}) {
+  return { IMAGE_AI_DIAGNOSTICS_ENABLED: 'true', IMAGE_AI_DIAGNOSTICS_TOKEN_SHA256: hash,
+    IMAGE_AI_DIAGNOSTICS_WINDOW: `${now - 1000}.${now + 600000}`, VITE_FIREBASE_PROJECT_ID: 'demo-only',
+    COMMIT_REF: 'a'.repeat(40), ...extra }
+}
+function event(extra: Partial<NetlifyLegacyEvent> = {}): NetlifyLegacyEvent {
+  return { httpMethod: 'POST', body: null, path: '/.netlify/functions/receipt-ocr',
+    headers: { 'x-edenos-runtime-diagnostic': 'v1', authorization: `Bearer ${token}` }, ...extra }
+}
+function setup(env: NodeJS.ProcessEnv = environment(), inspect = vi.fn().mockResolvedValue({ status: 'synthetic-only' })) {
+  const ocr = vi.fn(async () => new Response('ordinary', { status: 401, headers: { 'Cache-Control': 'no-store' } }))
+  return { inspect, ocr, handler: createImageAiFunction(ocr, 'receipt-ocr', { inspectAdmin: inspect }, env) }
+}
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); build.scope = 'staging' })
+describe('same-function runtime diagnostic capability gate', () => {
+  it.each([{}, { IMAGE_AI_DIAGNOSTICS_ENABLED: 'false' }, { IMAGE_AI_DIAGNOSTICS_ENABLED: '1' },
+    environment({ IMAGE_AI_ENABLED: 'true' }), environment({ IMAGE_AI_DIAGNOSTICS_TOKEN_SHA256: token + '0' }),
+    environment({ IMAGE_AI_DIAGNOSTICS_TOKEN_SHA256: 'X'.repeat(64) }), environment({ IMAGE_AI_DIAGNOSTICS_WINDOW: '' }),
+    environment({ IMAGE_AI_DIAGNOSTICS_WINDOW: `${now}.${now + 900001}` }),
+    environment({ IMAGE_AI_DIAGNOSTICS_WINDOW: `${now}.${now}` }),
+    environment({ IMAGE_AI_DIAGNOSTICS_WINDOW: `${now + 1}.${now + 900000}` }),
+    environment({ IMAGE_AI_DIAGNOSTICS_WINDOW: `${now - 900000}.${now}` }),
+  ])('defaults/invalid settings/fee enable fail closed before Admin: %j', async env => {
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const s = setup(env)
+    expect((await s.handler(event())).statusCode).toBe(404)
+    expect(s.inspect).not.toHaveBeenCalled(); expect(s.ocr).not.toHaveBeenCalled()
+  })
+  it.each(['production', null, 'preview'])('never allows diagnostic in %s build', async scope => {
+    build.scope = scope; vi.spyOn(Date, 'now').mockReturnValue(now)
+    const s = setup(); expect((await s.handler(event())).statusCode).toBe(404)
+    expect(s.inspect).not.toHaveBeenCalled()
+  })
+  it.each([undefined, '', 'Bearer invalid', `Bearer ${'8b'.repeat(32)}`, `Bearer ${hash}`, 'Bearer ' + 'x'.repeat(10000)])('rejects missing/wrong capability without cloud calls', async authorization => {
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const s = setup()
+    expect((await s.handler(event({ headers: { 'x-edenos-runtime-diagnostic': 'v1', authorization } }))).statusCode).toBe(401)
+    expect(s.inspect).not.toHaveBeenCalled(); expect(s.ocr).not.toHaveBeenCalled()
+  })
+  it('rejects ambiguous duplicate Authorization headers', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now); const s = setup()
+    const result = await s.handler(event({ headers: { 'x-edenos-runtime-diagnostic': 'v1', authorization: `Bearer ${token}`, Authorization: `Bearer ${token}` } }))
+    expect(result.statusCode).toBe(401); expect(s.inspect).not.toHaveBeenCalled()
+  })
+  it.each([{ httpMethod: 'GET' }, { body: 'do-not-read-image-or-private-record' },
+    { headers: { 'x-edenos-runtime-diagnostic': 'v2', authorization: `Bearer ${token}` } },
+    { headers: { 'x-edenos-runtime-diagnostic': 'v1', 'X-EdenOS-Runtime-Diagnostic': 'v1', authorization: `Bearer ${token}` } },
+  ])('rejects malformed marked requests and never falls through to OCR', async extra => {
+    vi.spyOn(Date, 'now').mockReturnValue(now); const s = setup()
+    expect((await s.handler(event(extra))).statusCode).toBe(400)
+    expect(s.inspect).not.toHaveBeenCalled(); expect(s.ocr).not.toHaveBeenCalled()
+  })
+  it('samples the actual invocation context and never calls this a configured maximum', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now); const s = setup()
+    const remaining = vi.fn().mockReturnValueOnce(59800).mockReturnValueOnce(59800)
+    const result = await s.handler(event(), { getRemainingTimeInMillis: remaining, invokedFunctionArn: 'private-arn-not-returned' })
+    const data = JSON.parse(result.body)
+    expect(result.statusCode).toBe(200)
+    expect(data).toMatchObject({ operation: 'receipt-ocr', deploymentCommit: 'a'.repeat(40),
+      execution: { status: 'observed', source: 'same-function-lambda-context', entry: { remainingMs: 59800 }, configuredMaximumMs: null, maximumVerified: false } })
+    expect(result.headers['cache-control']).toBe('no-store'); expect(result.headers['access-control-allow-origin']).toBeUndefined()
+    expect(s.inspect).toHaveBeenCalledWith('demo-only', expect.any(AbortSignal)); expect(s.ocr).not.toHaveBeenCalled()
+    for (const secret of [token, hash, 'private-arn-not-returned', 'demo-only']) expect(result.body).not.toContain(secret)
+  })
+  it.each([undefined, { getRemainingTimeInMillis: () => Number.NaN }, { getRemainingTimeInMillis: () => 900001 },
+    { getRemainingTimeInMillis: () => { throw Error('private context') } }])('missing/invalid platform data stays unverified', async (context?: ImageLambdaContext) => {
+    vi.spyOn(Date, 'now').mockReturnValue(now); const s = setup()
+    const data = JSON.parse((await s.handler(event(), context)).body)
+    expect(data.execution).toMatchObject({ status: 'unavailable', entry: null, configuredMaximumMs: null, maximumVerified: false })
+  })
+  it('does not accept increasing/inconsistent remaining time', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now); const s = setup()
+    const result = await s.handler(event(), { getRemainingTimeInMillis: vi.fn().mockReturnValueOnce(30000).mockReturnValueOnce(60000) })
+    expect(JSON.parse(result.body).execution.status).toBe('unavailable')
+  })
+  it('refuses a probe too close to the platform deadline', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now); const s = setup()
+    expect((await s.handler(event(), { getRemainingTimeInMillis: () => 5999 })).statusCode).toBe(503)
+    expect(s.inspect).not.toHaveBeenCalled()
+  })
+  it('bounds the diagnostic and aborts late work without leaking errors', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(now)
+    const inspect = vi.fn((_expectedProject: string, _signal: AbortSignal) => new Promise<never>(() => {})), s = setup(environment(), inspect)
+    const pending = s.handler(event()); await vi.advanceTimersByTimeAsync(5000)
+    expect(await pending).toMatchObject({ statusCode: 503, body: '{"code":"diagnostic-unavailable"}' })
+    expect(inspect.mock.calls[0][1].aborted).toBe(true); expect(s.ocr).not.toHaveBeenCalled()
+  })
+  it('suppresses upstream exceptions and logs', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const warn = vi.spyOn(console, 'warn'), error = vi.spyOn(console, 'error')
+    const s = setup(environment(), vi.fn().mockRejectedValue(Error('private-key or upstream token')))
+    expect((await s.handler(event())).body).toBe('{"code":"diagnostic-unavailable"}')
+    expect(warn).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled()
+  })
+  it('does not intercept normal requests or read their context, even when diagnostics are enabled', async () => {
+    const s = setup(), remaining = vi.fn(() => { throw Error('must not be read') })
+    expect((await s.handler(event({ headers: {}, rawUrl: 'https://example.invalid/?diagnostics=1' }), { getRemainingTimeInMillis: remaining })).body).toBe('ordinary')
+    expect(s.ocr).toHaveBeenCalledOnce(); expect(s.inspect).not.toHaveBeenCalled(); expect(remaining).not.toHaveBeenCalled()
+  })
+})

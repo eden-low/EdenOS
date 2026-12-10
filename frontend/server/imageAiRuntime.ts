@@ -4,6 +4,7 @@ import { getFirestore } from 'firebase-admin/firestore'
 import { imageAiBuildScope } from './imageAiBuildContext'
 import { createImageAiBudget, ImageAiError } from './imageAiBudget'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
+import { inspectImageAiAdmin } from './imageAiAdminDiagnostics'
 
 export interface ImageIdentity { uid: string; google: boolean }
 export function isGoogleImageIdentity(decoded: { uid?: unknown; firebase?: { sign_in_provider?: unknown; identities?: Record<string, unknown> } }): boolean {
@@ -38,6 +39,10 @@ export function createImageAiRuntime(env: NodeJS.ProcessEnv = process.env) {
     getBudget() {
       if (!configured() || !scope) throw new ImageAiError('ai-disabled')
       return { scope, budget: createImageAiBudget(createFirestoreImageAiStore(getFirestore(app()))) }
+    },
+    async inspectAdmin(expectedProject: string, signal: AbortSignal) {
+      if (!account) throw new Error('diagnostic-unavailable')
+      return inspectImageAiAdmin(app(), account, expectedProject, signal)
     },
   }
 }

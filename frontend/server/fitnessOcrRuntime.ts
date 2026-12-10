@@ -1,11 +1,10 @@
 import { mayFallback, type ImageExecution } from './imageAiExecution'
 import { normalizeFitnessExtractionResponse, type FitnessExtractionResponse } from '../src/domain/fitnessScreenshot'
 import { createGeminiFitnessProvider } from './geminiFitnessProvider'
-import { createReceiptOcrRuntime } from './receiptOcrRuntime'
+import { createReceiptOcrRuntime, type ImageOcrRuntime } from './receiptOcrRuntime'
 import { receiptModelConfig, type ReceiptExtractionInput } from './receiptExtraction'
-import type { ReceiptOcrDependencies } from './receiptOcrHandler'
 
-export function createFitnessOcrRuntime(): ReceiptOcrDependencies<FitnessExtractionResponse> {
+export function createFitnessOcrRuntime(): ImageOcrRuntime<FitnessExtractionResponse> {
   const receiptRuntime = createReceiptOcrRuntime()
   const key = process.env.GEMINI_API_KEY?.trim()
   const provider = key ? createGeminiFitnessProvider(key) : null
@@ -17,6 +16,7 @@ export function createFitnessOcrRuntime(): ReceiptOcrDependencies<FitnessExtract
   return {
     verifyToken: receiptRuntime.verifyToken,
     getBudget: receiptRuntime.getBudget,
+    inspectAdmin: receiptRuntime.inspectAdmin,
     isConfigured: () => receiptRuntime.isConfigured() && provider !== null,
     async extract(input: ReceiptExtractionInput, execution: ImageExecution) {
       if (!provider) throw new Error('Fitness extraction is not configured')
