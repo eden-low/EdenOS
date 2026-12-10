@@ -101,9 +101,16 @@ describe('same-function runtime diagnostic capability gate', () => {
     expect((await s.handler(event())).body).toBe('{"code":"diagnostic-unavailable"}')
     expect(warn).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled()
   })
-  it('does not intercept normal requests or read their context, even when diagnostics are enabled', async () => {
-    const s = setup(), remaining = vi.fn(() => { throw Error('must not be read') })
+  it('passes an unavailable clock safely to ordinary OCR without entering diagnostics', async () => {
+    const s = setup(), remaining = vi.fn(() => { throw Error('unavailable') })
     expect((await s.handler(event({ headers: {}, rawUrl: 'https://example.invalid/?diagnostics=1' }), { getRemainingTimeInMillis: remaining })).body).toBe('ordinary')
-    expect(s.ocr).toHaveBeenCalledOnce(); expect(s.inspect).not.toHaveBeenCalled(); expect(remaining).not.toHaveBeenCalled()
+    expect(s.ocr).toHaveBeenCalledOnce(); expect(s.inspect).not.toHaveBeenCalled(); expect(remaining).toHaveBeenCalledOnce()
+    expect(s.ocr).toHaveBeenCalledWith(expect.any(Request), null)
+  })
+  it('captures native timing before passing normal OCR through the adapter', async () => {
+    const s = setup(), remaining = vi.fn(() => 30000)
+    await s.handler(event({ headers: {} }), { getRemainingTimeInMillis: remaining })
+    expect(s.ocr).toHaveBeenCalledWith(expect.any(Request), expect.objectContaining({ beforeAttempt: expect.any(Function) }))
+    expect(s.inspect).not.toHaveBeenCalled()
   })
 })

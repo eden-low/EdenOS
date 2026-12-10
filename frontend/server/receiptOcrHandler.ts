@@ -3,6 +3,7 @@ import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptE
 import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageScope, type Reservation } from './imageAiBudget'
 import { createImageExecution, until, type ImageExecution } from './imageAiExecution'
 import type { ImageIdentity } from './imageAiRuntime'
+import type { ImageRequestTime } from './imageAiTiming'
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 const responseHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }
@@ -23,16 +24,22 @@ function imageType(bytes: Uint8Array): ReceiptExtractionInput['mimeType'] | null
   return null
 }
 export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencies: ReceiptOcrDependencies<T>, operation: ImageOperation = 'receipt-ocr') {
-  return async (request: Request): Promise<Response> => {
-    const started = Date.now(), deadline = started + 45000, preflight = started + 8000, correlation = randomUUID()
+  return async (request: Request, time?: ImageRequestTime | null): Promise<Response> => {
+    if (request.method !== 'POST') return json(405, { code: 'method' })
+    const token = request.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]
+    if (!token) return json(401, { code: 'auth' })
+    const authToken: string = token
+    if (!time) return json(503, { code: 'ai-timeout' })
+    const requestTime = time
+    const correlation = randomUUID()
     let handle: Reservation | undefined, budget: ImageAiBudget | undefined, outcome: 'done' | 'failed' = 'failed'
     async function work() {
       const result = await (async () => {
-        if (request.method !== 'POST') return json(405, { code: 'method' })
-        const token = request.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]
-        if (!token) return json(401, { code: 'auth' })
         let identity: ImageIdentity | null
-        try { identity = await until(dependencies.verifyToken(token), preflight) }
+        try {
+          const authDeadline = requestTime.deadline('preflight', true)
+          identity = await until(dependencies.verifyToken(authToken), authDeadline)
+        }
         catch (error) { if (error instanceof ImageAiError) throw error; return json(401, { code: 'auth' }) }
         if (!identity) return json(401, { code: 'auth' })
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
@@ -43,31 +50,42 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const length = Number(request.headers.get('Content-Length'))
         if (Number.isFinite(length) && length > MAX_IMAGE_BYTES + 8192) return json(413, { code: 'too-large' })
         let image: FormDataEntryValue | null
-        try { image = (await until(request.formData(), preflight)).get('image') }
+        try {
+          const bodyDeadline = requestTime.deadline('preflight', true)
+          image = (await until(request.formData(), bodyDeadline)).get('image')
+        }
         catch (error) { if (error instanceof ImageAiError) throw error; return json(400, { code: 'invalid' }) }
         if (!(image instanceof Blob) || !image.size) return json(400, { code: 'invalid' })
         if (image.size > MAX_IMAGE_BYTES) return json(413, { code: 'too-large' })
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type)) return json(415, { code: 'unsupported' })
-        const bytes = new Uint8Array(await until(image.arrayBuffer(), preflight)), mimeType = imageType(bytes)
+        const imageDeadline = requestTime.deadline('preflight', true)
+        const bytes = new Uint8Array(await until(image.arrayBuffer(), imageDeadline)), mimeType = imageType(bytes)
         if (!mimeType || mimeType !== image.type) return json(400, { code: 'invalid' })
+        const preflight = requestTime.deadline('preflight', true)
         const context = dependencies.getBudget(); budget = context.budget
         handle = await until(budget.reserve({ uid: identity.uid, scope: context.scope, operation, key,
-          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), remainingMs: deadline - Date.now(), correlation }), preflight)
-        if (Date.now() >= preflight) throw new ImageAiError('ai-timeout', 504)
-        const modelDeadline = Math.min(started + 38000, Date.now() + 30000)
-        const result = await until(dependencies.extract({ image: bytes, mimeType }, createImageExecution(budget, handle, modelDeadline)), modelDeadline)
+          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), remainingMs: requestTime.deadline('model', true) - Date.now(), correlation }), preflight)
+        requestTime.deadline('preflight', true)
+        const modelDeadline = requestTime.deadline('model', true)
+        const result = await until(dependencies.extract({ image: bytes, mimeType }, createImageExecution(budget, handle, requestTime)), modelDeadline)
         outcome = 'done'
         return json(200, result)
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
       // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。
       if (handle && budget) {
-        try { await until(budget.finish(handle, outcome), deadline) }
+        try {
+          const settlementDeadline = requestTime.deadline('response')
+          await until(budget.finish(handle, outcome), settlementDeadline)
+        }
         catch { throw new ImageAiError('budget-unavailable') }
       }
       if (!result.ok) throw result.error
       return result.response
     }
-    try { return await until(work(), deadline) }
+    try {
+      const responseDeadline = requestTime.deadline('response', true)
+      return await until(work(), responseDeadline)
+    }
     catch (error) {
       const safe = error instanceof ImageAiError ? error : new ImageAiError('provider')
       console.warn('Image AI request stopped', { correlation, operation, code: safe.code, status: safe.status,
