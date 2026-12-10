@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { imageAiBuildScope } from './imageAiBuildContext'
 import type { ImageOperation } from './imageAiBudget'
 import type { createImageAiRuntime } from './imageAiRuntime'
+import { createImageRequestTime, type ImageRequestTime } from './imageAiTiming'
 import { createNetlifyLegacyHandler, type NetlifyLegacyEvent, type NetlifyLegacyResponse } from './netlifyLegacyAdapter'
 
 export interface ImageLambdaContext { getRemainingTimeInMillis?: () => number; invokedFunctionArn?: string }
@@ -22,12 +23,14 @@ function sample(context?: ImageLambdaContext) {
       ? { atMs, remainingMs: Math.floor(remainingMs) } : null
   } catch { return null }
 }
-/** Intercept only an explicitly marked probe. Ordinary OCR delegates to the unchanged adapter. */
-export function createImageAiFunction(fetchHandler: (request: Request) => Promise<Response>, operation: ImageOperation,
+/** 诊断门禁保持独立；普通 OCR 在解析 body 前捕获本次调用的可信时间预算。 */
+export function createImageAiFunction(fetchHandler: (request: Request, time?: ImageRequestTime | null) => Promise<Response>, operation: ImageOperation,
   runtime: Pick<ReturnType<typeof createImageAiRuntime>, 'inspectAdmin'>, env: NodeJS.ProcessEnv = process.env) {
-  const ordinary = createNetlifyLegacyHandler(fetchHandler)
   return async (event: NetlifyLegacyEvent, context?: ImageLambdaContext): Promise<NetlifyLegacyResponse> => {
-    if (!Object.keys(event.headers).some(key => key.toLowerCase() === diagnosticHeader)) return ordinary(event)
+    if (!Object.keys(event.headers).some(key => key.toLowerCase() === diagnosticHeader)) {
+      const time = createImageRequestTime(() => context?.getRemainingTimeInMillis?.() ?? NaN)
+      return createNetlifyLegacyHandler(request => fetchHandler(request, time))(event)
+    }
     const entry = sample(context)
     const hash = env.IMAGE_AI_DIAGNOSTICS_TOKEN_SHA256 ?? ''
     const window = env.IMAGE_AI_DIAGNOSTICS_WINDOW?.match(/^(\d{13})\.(\d{13})$/)

@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createImageAiBudget, guardPath, readImagePolicy } from './imageAiBudget'
-import { createReceiptOcrHandler } from './receiptOcrHandler'
+import { createTimedImageHandler as createReceiptOcrHandler } from './testSupport/timedImageHandler'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 import { createGeminiReceiptProvider } from './geminiReceiptProvider'
 import { createGeminiFitnessProvider } from './geminiFitnessProvider'

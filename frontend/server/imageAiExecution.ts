@@ -1,4 +1,5 @@
 import { ImageAiError, type ImageAiBudget, type Reservation } from './imageAiBudget'
+import type { ImageRequestTime } from './imageAiTiming'
 
 export interface ModelCallOptions { signal: AbortSignal; timeoutMs: number }
 export interface ImageExecution {
@@ -31,13 +32,15 @@ export function knownProviderResponse(error: unknown): boolean {
 export function mayFallback(error: unknown): boolean {
   return knownProviderResponse(error) && (error as { status: number }).status === 404
 }
-export function createImageExecution(budget: ImageAiBudget, handle: Reservation, deadline: number): ImageExecution {
+export function createImageExecution(budget: ImageAiBudget, handle: Reservation, time: number | ImageRequestTime): ImageExecution {
   return {
     async attempt(model, call, maximumMs = 15000) {
+      const deadline = typeof time === 'number' ? time : time.deadline('model', true)
       if (Date.now() >= deadline) throw new ImageAiError('ai-timeout', 504)
-      await until(budget.start(handle, model), deadline)
+      const startDeadline = typeof time === 'number' ? deadline : time.beforeAttempt(maximumMs)
+      await until(budget.start(handle, model), startDeadline)
       // start 的提交可能晚于本地 deadline；即使已扣额度也绝不在 deadline 后新发请求。
-      const timeoutMs = Math.min(maximumMs, deadline - Date.now())
+      const timeoutMs = typeof time === 'number' ? Math.min(maximumMs, deadline - Date.now()) : time.beforeProvider(maximumMs)
       if (timeoutMs <= 0) throw new ImageAiError('ai-timeout', 504)
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -47,10 +50,12 @@ export function createImageExecution(budget: ImageAiBudget, handle: Reservation,
         catch (error) {
           if (controller.signal.aborted) throw new ImageAiError('ai-timeout', 504)
           if (!knownProviderResponse(error)) throw new ImageAiError('provider-unknown')
-          await until(budget.completed(handle), deadline)
+          const completionDeadline = typeof time === 'number' ? deadline : time.deadline('model')
+          await until(budget.completed(handle), completionDeadline)
           throw error
         }
-        await until(budget.completed(handle), deadline)
+        const completionDeadline = typeof time === 'number' ? deadline : time.deadline('model')
+        await until(budget.completed(handle), completionDeadline)
         return result
       } finally { clearTimeout(timer); controller.abort() }
     },

@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createImageAiBudget, guardPath, leaseCooldownMs, type ImageAiBudget, type ImageOperation } from './imageAiBudget'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
-import { createReceiptOcrHandler, type ReceiptOcrDependencies } from './receiptOcrHandler'
+import type { ReceiptOcrDependencies } from './receiptOcrHandler'
+import { createTimedImageHandler as createReceiptOcrHandler } from './testSupport/timedImageHandler'
+import { createReceiptOcrHandler as nativeHandler } from './receiptOcrHandler'
+import { createImageAiFunction } from './imageAiFunction'
 const mocked = vi.hoisted(() => ({ budget: null as ImageAiBudget | null }))
 vi.mock('./imageAiRuntime', () => ({ createImageAiRuntime: () => ({
   configured: () => true, verifyToken: async () => ({ uid: 'alice', google: true }),
@@ -39,6 +42,19 @@ function sdkResponse(output: unknown) {
     { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
 describe('three original OCR routers with guarded real SDK and mock transport', () => {
+  for (const milliseconds of [30000, 60000]) {
+    it.each(cases)(`%s completes through the original Lambda adapter with ${milliseconds}ms remaining`, async (operation, runtime, output, expected) => {
+      const fetcher = vi.fn(async () => sdkResponse(output)); vi.stubGlobal('fetch', fetcher)
+      const request = input(), bytes = Buffer.from(await request.arrayBuffer())
+      const inspectAdmin = vi.fn()
+      const handler = createImageAiFunction(nativeHandler(runtime(), operation), operation, { inspectAdmin })
+      const entered = performance.now()
+      const response = await handler({ rawUrl: request.url, httpMethod: 'POST', headers: Object.fromEntries(request.headers),
+        body: bytes.toString('base64'), isBase64Encoded: true }, { getRemainingTimeInMillis: () => milliseconds - (performance.now() - entered) })
+      expect(response.statusCode).toBe(200); expect(JSON.parse(response.body)).toMatchObject(expected)
+      expect(fetcher).toHaveBeenCalledOnce(); expect(inspectAdmin).not.toHaveBeenCalled()
+    })
+  }
   it.each(cases)('%s does not mistake a gateway HTML 404 for a model-not-found response', async (operation, runtime) => {
     const fetcher = vi.fn(async () => new Response('<html>synthetic proxy</html>', { status: 404, statusText: 'Not Found', headers: { 'Content-Type': 'text/html' } }))
     vi.stubGlobal('fetch', fetcher)

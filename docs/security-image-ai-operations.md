@@ -7,10 +7,26 @@
 - Firebase Admin verifyIdToken(token,true)取得可信UID，检查Google provider/identity及私有policy中该scope的UID allowlist。Guest保留登录、绑定和手动功能；Cosmos授权不变。
 - 三接口共享UID 20次模型尝试/自然日、全站100/日及1000/月；staging 10/日、4/UID/日包含在外层预算。Asia/Kuching窗口由Firestore readTime计算；跨午夜不能从旧预留开始新模型尝试。
 - 有效执行租约并发UID 1、全站2、staging 1，跨实例事务控制。它不保证供应商实际在途任务始终不超过2。
-- IMAGE_AI_ENABLED与IMAGE_AI_SCOPE仅Functions服务端设置，并匹配可信构建scope。production仅main/production；staging仅staging/branch-deploy。Preview/普通本地build关闭。不读取客户端Origin或参数作为环境依据。
+- IMAGE_AI_ENABLED与IMAGE_AI_SCOPE只供服务端读取，并匹配可信构建scope；优先Functions-only，套餐不支持时须另获这两个变量的branch-specific staging / All scopes例外批准。不得使用共享值、其他context值或VITE_前缀。production仅main/production；staging仅staging/branch-deploy。Preview/普通本地build关闭。不读取客户端Origin或参数作为环境依据。
 - policy缺失/无效、身份或权限失败、预算/事务/退役不确定均fail-closed。没有自动开放或内存Map预算替代。
 - 请求最多预留2次。每次先原子将1次reserved转spent，再在事务外调用provider。已登记尝试不退款；主与fallback分别计数，SDK attempts=1。
-- handler总45秒，前置8秒、模型阶段最多30秒，单次最多15秒（Fitness12秒）；浏览器50秒含Token、上传及响应。远端取消或账单上限不由这些本地计时保证。
+- handler以45秒为最高上限，普通OCR入场在解析body前读取原生Lambda剩余时间；没有可靠context或时间过低时fail-closed。浏览器原50秒含Token、上传及响应不变。远端取消或账单上限不由这些本地计时保证。
+
+## 动态请求时限（本地兼容性调整，尚未发布）
+
+- 使用单调时钟固定入场上限，后续原生样本只能收紧，不能延长；不接受客户端时间。响应时限=min(45000, 入场剩余时间−5000)；模型截止比响应早4000ms，用于结算。前置截止=min(8000, 模型截止−15000−2000)，至少须有1000ms前置空间。
+- 30秒入场：前置最多4秒，模型与计费确认窗口随后最多17秒，结算4秒，平台返回余量5秒。相比6/15/4/5参考值，额外给start/completed确认保留2秒，因此把前置缩短2秒。60秒入场：前置最多8秒，模型截止41秒，响应截止45秒；无需用满平台时间。
+- 每次start前检查完整单次模型时限（Receipt/Batch 15秒，Fitness 12秒）+2秒计费确认空间；start事务必须在完整模型时限+1秒完成确认余量之前返回。start确认后重新检查原生时间，再进入provider。fallback同样检查，不能靠缩短模型时限挤入；快且明确的404仍可fallback，超时、429及未知状态仍不能fallback。
+- 慢认证/晚到reserve不能继续识别；start已经登记但确认丢失/迟到时不调用模型、不退款，保守保留未知状态。晚到事务无法强行取消，仍依赖既有requestId/owner/slot围栏；旧worker不能释放新租约。结算失败覆盖成功结果。不得因为本地返回超时就假定供应商结束。
+- 上述时间仅控制当前请求，**不证明**执行租约的安全上界；policy的execution.maximumMs/verified门禁、30秒安全余量和安全到期后5分钟冷却均保持不变。原生约30秒样本不能直接填verified=true。
+- 隔离验证：`npx --no-install vitest run server/imageAiTiming.test.ts server/imageAiOcrFlow.test.ts server/imageAiFunction.test.ts`；真实SDK传输被mock，未调用付费API。
+
+## 待独立批准的最小云端兼容性配置
+
+1. 保留Admin SDK 14.4.0的verifyIdToken(token,true)。其撤销/禁用检查调用getUser，需要firebaseauth.users.get。建议项目自定义角色`edenosImageAiAuthRead`，仅含该一个权限，GA；仅绑定已核实运行主体。准确member保存在独立本地私有审批资料，不进Git、前端或日志。此单权限也覆盖共享项目Auth用户的列表/查询，不是仅当前UID的撤销检查权限，不能通过staging Origin限定；该新增角色不含create/update/delete、密码哈希配置或OAuth secret读取权限，不授予宽泛角色、不修改现有绑定。参见[官方权限定义](https://firebase.google.com/docs/projects/iam/permissions/)及[用户查询权限](https://docs.cloud.google.com/identity-platform/docs/reference/rpc/google.cloud.identitytoolkit.v1)。
+2. 使用现有管理员新读policy/ETag后仅追加该绑定，避免覆盖其他会话。只读API确认该权限GA且支持自定义角色（customRolesSupportLevel省略表示默认SUPPORTED）。本轮Policy Troubleshooter返回403 SERVICE_DISABLED，未启用API，未完全核实继承的Deny/PAB；审批/复核时由已有权限的项目管理员核查，不为排查扩大运行服务账号权限。未来仅在另获批准后创建角色/绑定，核对includedPermissions和主体，并验证撤销检查；本轮没有读取真实Auth用户。
+3. 当前Netlify账户env_var_scopes.included=false，IMAGE_AI_SCOPE/IMAGE_AI_ENABLED尚不存在；与诊断变量一样受套餐限制。建议仅本站branch=staging、四个scope（builds/functions/runtime/post_processing）设置IMAGE_AI_SCOPE=staging、IMAGE_AI_ENABLED=false。**此前三个诊断变量的例外不覆盖这两个变量，本轮不设置。** 获准后必须检查所有context、生产无变化、可信构建门禁以及公开manifest/JS/CSS/source map/Service Worker和可读构建日志；使用本地合成标记测试不被打入前端，实际staging/false是常见字面值，不能凭这些值在bundle出现与否判定泄漏。
+4. 执行租约上界仍需Netlify对本站三个同步函数及部署的明确配置/支持确认，或有权限方提供三者实际AWS函数版本的GetFunctionConfiguration.Timeout证据（不索取凭据）。只读APIprovider=aws_lambda，但timeout字段为null，通用文档和剩余时间样本不构成本站已核实上界。本轮不更改policy模板或verified值。若取得适用的保守上界，也须记录覆盖范围和证据，不要求等于每次入场剩余时间。
 
 ## Policy v2与执行窗口确认
 

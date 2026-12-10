@@ -3,7 +3,8 @@ import { createImageAiBudget, guardPath, ImageAiError } from './imageAiBudget'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createReceiptOcrHandler, type ReceiptOcrDependencies } from './receiptOcrHandler'
+import type { ReceiptOcrDependencies } from './receiptOcrHandler'
+import { createTimedImageHandler as createReceiptOcrHandler } from './testSupport/timedImageHandler'
 
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2])
 
