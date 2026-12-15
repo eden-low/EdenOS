@@ -1,5 +1,103 @@
 # Eden OS
 
+**A personal dashboard for money and movement.** Record a lunch expense or a swim, check the draft, and see the confirmed entry in one timeline. At the end of the week, review spending and workouts together.
+
+[Open Eden OS](https://edenos.netlify.app) · [Run locally](#local-development-with-emulators) · [Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Changelog](CHANGELOG.md)
+
+![Today in Eden OS, with command search and the Capture button beside Little Eden](https://github.com/user-attachments/assets/3fbc2098-d344-4701-8fac-73f8666cdd51)
+
+## A day in Eden OS
+
+| Start here | What you can do |
+| --- | --- |
+| **Today** | Check the monthly balance and weekly activity. Open Capture or use Ctrl / ⌘ + K to jump to another view. |
+| **Capture** | Enter an expense or workout manually or with text. Check the suggested fields before confirming a draft. Image processing requires separately configured services. |
+| **Finance and Exercise** | Track income, expenses, budgets and savings goals. Record workouts with duration and, when relevant, distance. |
+| **Records and Weekly Review** | Find a transaction beside a workout, correct an entry and compare totals for a week. |
+| **Anime and Cosmos** | Track viewing progress in a configured catalogue or try a local reflection exercise. Media and external services have separate terms. |
+
+The installable app can reopen its cached shell offline. Saving cloud records needs connectivity. Guest sessions use Firebase anonymous accounts, so a guest session on the hosted site can still create cloud data. Use the local setup below for experiments.
+
+<details>
+<summary>About Eden · character and bilingual interface</summary>
+
+![About Eden with a bilingual introduction and the illustrated companion](https://github.com/user-attachments/assets/03d808a1-68a9-40bb-a317-f476033db47f)
+
+</details>
+
+Both screenshots show selected areas of the hosted interface. Account details and personal records are outside the frames.
+
+## How a record reaches the dashboard
+
+```mermaid
+flowchart TD
+    A["Capture form"] --> B["Editable draft"]
+    B -->|Confirm| C["Record repository"]
+    F["Firebase Auth"] -->|User identity| C
+    C -->|Write| D["Firestore rules"]
+    D -->|Allowed| E["User records"]
+    E -->|Subscription| G["React state and selectors"]
+    G --> H["Today and Records"]
+    G --> I["Weekly Review"]
+```
+
+- [React pages](frontend/src/pages/) use [state providers](frontend/src/state/) and [selectors](frontend/src/selectors/). Amounts use integer sen. Exercise durations use seconds and distances use metres.
+- [Repositories](frontend/src/repositories/) translate domain records to Firestore documents. [Rules](firestore.rules) enforce access to user records. The financial privacy lock controls visibility on screen.
+- [Netlify Functions](frontend/netlify/functions/) call [server handlers](frontend/server/) for optional features such as weather and image extraction. Credentials for providers stay on the server. A suggested expense still goes through review.
+- [PWA code](frontend/src/pwa/) manages update prompts. The separate [catalogue sync](docs/anime-sync.md) is an operator workflow and is unnecessary for local development.
+
+## Local development with emulators
+
+Use Node.js 24 and npm. For date-sensitive tests, use the `Asia/Kuala_Lumpur` time zone. The frontend and root tooling have separate lockfiles. You can run the frontend checks without a Firebase account or provider keys.
+
+```sh
+git clone https://github.com/eden-low/EdenOS.git
+cd EdenOS/frontend
+npm ci
+npm test
+npm run lint
+npm run build
+```
+
+For an interactive session, install Java 21 and run the following in a terminal **at the repository root**. The explicit demo project keeps this exercise separate from the repository's default cloud project.
+
+```sh
+npm ci
+npx --no-install firebase emulators:start --only auth,firestore --project demo-edenos
+```
+
+In a new checkout, create an untracked `frontend/.env.local` with these **local placeholders**. If the file already exists, use a separate checkout to keep its settings intact.
+
+```dotenv
+VITE_USE_FIREBASE_EMULATORS=true
+VITE_FIREBASE_API_KEY=demo-key
+VITE_FIREBASE_AUTH_DOMAIN=demo-edenos.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=demo-edenos
+VITE_FIREBASE_STORAGE_BUCKET=demo-edenos.appspot.com
+VITE_FIREBASE_MESSAGING_SENDER_ID=123456789000
+VITE_FIREBASE_APP_ID=1:123456789000:web:0000000000000000000000
+```
+
+In a second terminal at the root, run `npm --prefix frontend run dev` and open the local URL printed by Vite. Choose **Continue as guest**. Try a fictional expense, review it and check that it appears once in Records. The [emulator switch](frontend/src/lib/firebase.ts) applies only to Vite development with Auth on port 9099 and Firestore on 8080. Preview builds do not use this switch. Other features may contact external services, including the daily quote provider. Leave weather, images, account linking and media sync out of this exercise.
+
+To check ownership rules, stop the interactive emulators first. Run this from the root after installing both sets of dependencies.
+
+```sh
+npx --no-install firebase emulators:exec --project demo-edenos-rules --only firestore "npm --prefix frontend run test:rules"
+```
+
+## Project status and rights
+
+The repository is public. No project-wide license has been adopted. [Third-party material](docs/third-party.md) retains its own terms. Read the [contribution guide](CONTRIBUTING.md) before sending code or artwork.
+
+[Visual Harmony release notes draft](docs/release-notes.md) · [Project history](CHANGELOG.md) · [V2 architecture](docs/edenos-v2-architecture.md)
+
+## Technical reference
+
+The original engineering notes below document individual phases. Their staging scope, rollout instructions and deferred lists describe those phases. Follow the [changelog](CHANGELOG.md) for later additions, including income and weather. The cloud setup and publication steps are for operators managing their own projects. They are unnecessary for the emulator workflow.
+
+[Project structure](#repository-structure) · [Cloud setup](#local-development) · [Validation](#validation-and-production-build) · [PWA](#pwa-status) · [Firebase](#firebase-architecture) · [Access rules](#firestore-security-rules)
+
 ## Cosmos Phase 1A: Tarot
 
 Cosmos is available at `/cosmos` through the desktop sidebar, mobile app drawer,
