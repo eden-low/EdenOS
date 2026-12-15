@@ -6,6 +6,7 @@ These are selected changes merged into `main`, in UTC. Dates are merge dates. V2
 
 - Introduce a project overview, screenshots, local development instructions and a guide to third-party material.
 - Add contribution and security policies, issue forms and a pull request checklist.
+- License original source code and technical documentation under [MIT](LICENSE). Document [separate rights](RIGHTS.md) for Little Eden, branding, artwork and screenshots.
 
 ## 2026-11-24 · Visual Harmony
 
