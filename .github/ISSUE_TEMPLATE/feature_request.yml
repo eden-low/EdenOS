@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest a change to an everyday workflow.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a fictional example. Keep private data, credentials and media you cannot redistribute out of this public issue.
+        For security reports, follow [SECURITY.md](https://github.com/eden-low/EdenOS/security/policy).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Name the screen, the action and where the current flow gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: Describe the smallest useful change and one way to check it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives
+      description: What have you tried so far?
+  - type: textarea
+    id: impact
+    attributes:
+      label: Data, accessibility and cost
+      description: Mention offline use, permissions, external services or recurring costs if relevant.
