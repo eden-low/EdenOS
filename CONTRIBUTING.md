@@ -2,7 +2,9 @@
 
 Eden OS connects everyday spending, exercise and weekly reviews. A useful first contribution can be as small as a reproducible example of a date boundary or an unclear step in the setup guide.
 
-A project-wide license has not been adopted. Please start with a [discussion in an issue](https://github.com/eden-low/EdenOS/issues/new/choose) before offering code or assets so the maintainer can clarify reuse rights. Report suspected vulnerabilities through [SECURITY.md](SECURITY.md).
+Submit original code and technical documentation only if you can share them under the [MIT License](LICENSE). You retain your copyright. For artwork, branding or external data, first [open an issue](https://github.com/eden-low/EdenOS/issues/new/choose) to discuss provenance and permissions without uploading the material. See [rights and reuse](RIGHTS.md) and the [third-party inventory](docs/third-party.md).
+
+Report suspected vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Reproduce a problem locally
 
