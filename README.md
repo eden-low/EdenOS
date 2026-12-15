@@ -2,7 +2,7 @@
 
 **A personal dashboard for money and movement.** Record a lunch expense or a swim, check the draft, and see the confirmed entry in one timeline. At the end of the week, review spending and workouts together.
 
-[Open Eden OS](https://edenos.netlify.app) · [Run locally](#local-development-with-emulators) · [Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Open Eden OS](https://edenos.netlify.app) · [Run locally](#local-development-with-emulators) · [Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Changelog](CHANGELOG.md) · [License and artwork](#license-and-artwork)
 
 ![Today in Eden OS, with command search and the Capture button beside Little Eden](https://github.com/user-attachments/assets/3fbc2098-d344-4701-8fac-73f8666cdd51)
 
@@ -86,9 +86,11 @@ To check ownership rules, stop the interactive emulators first. Run this from th
 npx --no-install firebase emulators:exec --project demo-edenos-rules --only firestore "npm --prefix frontend run test:rules"
 ```
 
-## Project status and rights
+## License and artwork
 
-The repository is public. No project-wide license has been adopted. [Third-party material](docs/third-party.md) retains its own terms. Read the [contribution guide](CONTRIBUTING.md) before sending code or artwork.
+Eden OS provides its original source code and technical documentation under the [MIT License](LICENSE). Keep the copyright and permission notices with copies or substantial portions of that material.
+
+Little Eden, the Eden OS brand, original artwork and screenshots are reserved separately. For example, you can reuse the avatar controller under MIT and supply your own character art. See [what to replace in a fork](RIGHTS.md) and the [third-party notices](docs/third-party.md) before redistributing a build.
 
 [Visual Harmony release notes draft](docs/release-notes.md) · [Project history](CHANGELOG.md) · [V2 architecture](docs/edenos-v2-architecture.md)
 
