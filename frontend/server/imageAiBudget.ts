@@ -16,7 +16,7 @@ export const guardPath = (id: string) => `_imageAiGuard/${id}`
 export const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const retentionMs = 35 * 86400_000
 export const leaseCooldownMs = 5 * 60_000
-export const executionSafetyMarginMs = 30_000
+export const applicationLeaseMs = 90_000
 const dateFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Kuching', year: 'numeric', month: '2-digit', day: '2-digit',
 })
@@ -35,17 +35,18 @@ function object(value: unknown): GuardData {
   return value as GuardData
 }
 export interface ImagePolicy {
-  version: 2; enabled: boolean
-  execution: { maximumMs: number; verified: boolean }
+  version: 3; enabled: boolean
+  applicationLease: { durationMs: number; cooldownMs: number }
   scopes: Record<ImageScope, { enabled: boolean; allowedUids: string[] }>
   limits: { uidDaily: number; globalDaily: number; globalMonthly: number; stagingDaily: number;
     stagingUidDaily: number; uidConcurrent: number; globalConcurrent: number; stagingConcurrent: number }
 }
 export function readImagePolicy(data: unknown): ImagePolicy {
   const p = object(data)
-  if (p.version !== 2 || typeof p.enabled !== 'boolean') fail()
-  const execution = object(p.execution)
-  if (integer(execution.maximumMs, 120_000) < 45_000 || typeof execution.verified !== 'boolean') fail()
+  if (p.version === 2) throw new ImageAiError('ai-disabled')
+  if (p.version !== 3 || typeof p.enabled !== 'boolean' || 'execution' in p) fail()
+  const lease = object(p.applicationLease)
+  if (lease.durationMs !== applicationLeaseMs || lease.cooldownMs !== leaseCooldownMs) fail()
   const limits = object(p.limits)
   for (const key of ['uidDaily', 'globalDaily', 'globalMonthly', 'stagingDaily', 'stagingUidDaily',
     'uidConcurrent', 'globalConcurrent', 'stagingConcurrent']) {
@@ -60,7 +61,7 @@ export function readImagePolicy(data: unknown): ImagePolicy {
   return data as ImagePolicy
 }
 function authorize(policy: ImagePolicy, scope: ImageScope, uidHash: string) {
-  if (!policy.enabled || !policy.scopes[scope].enabled || !policy.execution.verified) throw new ImageAiError('ai-disabled')
+  if (!policy.enabled || !policy.scopes[scope].enabled) throw new ImageAiError('ai-disabled')
   if (!policy.scopes[scope].allowedUids.some((uid) => digest(uid) === uidHash)) throw new ImageAiError('ai-forbidden', 403)
 }
 interface Counter { spent: number; reserved: number; stagingSpent: number; stagingReserved: number; retainUntilMs: number }
@@ -85,6 +86,9 @@ function slots(data: GuardData | undefined): Slot[] {
 export interface Reservation {
   requestId: string; owner: string; uidHash: string; operation: ImageOperation; scope: ImageScope
   day: string; month: string
+}
+interface DispatchPermit {
+  requestId: string; owner: string; attempt: number; validForMs: number
 }
 interface Ledger extends Reservation {
   correlation: string
@@ -168,7 +172,7 @@ export function createImageAiBudget(store: GuardStore) {
         const r: Ledger = { requestId, owner, uidHash, operation: input.operation, scope: input.scope,
           ...budgetWindow(now), correlation: input.correlation ?? randomUUID(), bodyHash: input.bodyHash, state: 'active', started: 0, reserved: 0,
           inFlight: false, deadline: now + input.remainingMs,
-          leaseUntil: now + policy.execution.maximumMs + executionSafetyMarginMs }
+          leaseUntil: now + policy.applicationLease.durationMs }
         const valuesByPath = new Map<string, Counter>(), dirty = new Set<string>()
         async function readCounter(path: string, days: number, required = false) {
           const snapshot = await tx.get(path)
@@ -229,8 +233,8 @@ export function createImageAiBudget(store: GuardStore) {
         return { requestId, owner, uidHash, operation: r.operation, scope: r.scope, day: r.day, month: r.month }
       })
     },
-    async start(handle: Reservation, model: string) {
-      await store.transact(async (tx) => {
+    async start(handle: Reservation, model: string): Promise<DispatchPermit> {
+      return store.transact(async (tx) => {
         const pdoc = await tx.get(guardPath('policy')), now = pdoc.time, p = readImagePolicy(pdoc.data)
         const r = ledger((await tx.get(guardPath(`req_${handle.requestId}`))).data)
         owned(r, handle); authorize(p, r.scope, r.uidHash)
@@ -239,7 +243,7 @@ export function createImageAiBudget(store: GuardStore) {
         const slot = active.find((s) => s.requestId === r.requestId && s.owner === r.owner)
         if (r.state !== 'active' || r.leaseRetiredAt !== undefined || r.inFlight || !slot || !ownsSlot(r, slot) || slot.inFlight || slot.quarantined) throw new ImageAiError('request-conflict', 409)
         // 跨自然日后不再从旧窗口发起新尝试，避免午夜或月初借用前一日额度。
-        if (now >= r.deadline || budgetWindow(now).day !== r.day) throw new ImageAiError('ai-timeout', 504)
+        if (now >= Math.min(r.deadline, r.leaseUntil) || budgetWindow(now).day !== r.day) throw new ImageAiError('ai-timeout', 504)
         if (active.length > p.limits.globalConcurrent || active.filter((s) => s.uidHash === r.uidHash).length > p.limits.uidConcurrent ||
           (r.scope === 'staging' && active.filter((s) => s.scope === 'staging').length > p.limits.stagingConcurrent)) throw new ImageAiError('ai-busy', 429)
         if (r.reserved < 1 || remaining(p, values, r.scope) < 0) throw new ImageAiError('ai-quota', 429)
@@ -248,15 +252,20 @@ export function createImageAiBudget(store: GuardStore) {
         saveCounters(tx, paths, values)
         tx.set(guardPath(`req_${r.requestId}`), { ...r, lastModel: model, lastAttemptAt: now })
         tx.set(guardPath('leases'), { slots: active })
+        // 马来西亚预算日 UTC+08。许可只约束发送，已发送的请求仍可跨日完成结算。
+        const endOfDay = Date.parse(`${r.day}T00:00:00+08:00`) + 86400_000
+        return { requestId: r.requestId, owner: r.owner, attempt: r.started,
+          validForMs: Math.min(r.deadline, r.leaseUntil, endOfDay) - now }
       })
     },
-    async completed(handle: Reservation) {
+    async completed(handle: Reservation, permit: DispatchPermit) {
       await store.transact(async (tx) => {
         const snapshot = await tx.get(guardPath(`req_${handle.requestId}`)), r = ledger(snapshot.data)
         owned(r, handle)
         const active = slots((await tx.get(guardPath('leases'))).data)
         const slot = active.find((s) => s.requestId === r.requestId && s.owner === r.owner)
-        if (r.state !== 'active' || r.leaseRetiredAt !== undefined || snapshot.time >= r.leaseUntil || !r.inFlight ||
+        if (permit.requestId !== r.requestId || permit.owner !== r.owner || permit.attempt !== r.started ||
+          r.state !== 'active' || r.leaseRetiredAt !== undefined || snapshot.time >= r.leaseUntil || !r.inFlight ||
           !slot || !ownsSlot(r, slot) || !slot.inFlight || slot.quarantined) fail()
         r.inFlight = false; slot.inFlight = false
         tx.set(guardPath(`req_${r.requestId}`), asData(r)); tx.set(guardPath('leases'), { slots: active })
@@ -266,13 +275,17 @@ export function createImageAiBudget(store: GuardStore) {
       await store.transact(async (tx) => {
         const snap = await tx.get(guardPath(`req_${handle.requestId}`)), r = ledger(snap.data)
         owned(r, handle)
-        if (r.state !== 'active') return
+        if (r.state !== 'active' || snap.time >= r.leaseUntil) {
+          if (state === 'done' && r.state !== 'done') fail()
+          return
+        }
+        if (state === 'done' && (r.inFlight || r.started < 1)) fail()
         const { paths, values } = await counters(tx, r, snap.time)
         const active = slots((await tx.get(guardPath('leases'))).data)
         const slot = active.find((s) => s.requestId === r.requestId && s.owner === r.owner)
-        if (!slot || !ownsSlot(r, slot)) fail()
+        if (!slot || !ownsSlot(r, slot) || slot.inFlight !== r.inFlight || slot.quarantined) fail()
         adjust(values, r.scope, -r.reserved); r.reserved = 0
-        // 超时/崩溃不能证明供应商停止。spent 不退；租约只在安全到期+冷却后另行退役。
+        // 超时/崩溃不能证明供应商停止。spent 不退；占位到期并冷却后才另行退役。
         r.state = r.inFlight ? 'unknown' : state
         if (!r.inFlight) r.retainUntilMs = snap.time + retentionMs
         slot.quarantined = r.inFlight
@@ -291,7 +304,10 @@ export function createImageAiBudget(store: GuardStore) {
         owned(r, handle)
         const active = slots((await tx.get(guardPath('leases'))).data)
         const slot = active.find((s) => s.requestId === r.requestId && s.owner === r.owner)
-        if (!slot || !ownsSlot(r, slot) || pdoc.time <= slot.until || (r.inFlight && !providerConfirmedStopped)) throw new ImageAiError('recovery-not-safe', 409)
+        if (!slot || !ownsSlot(r, slot) || slot.inFlight !== r.inFlight ||
+          pdoc.time < slot.until + leaseCooldownMs || (r.inFlight && !providerConfirmedStopped)) {
+          throw new ImageAiError('recovery-not-safe', 409)
+        }
         const { paths, values } = await counters(tx, r, pdoc.time)
         adjust(values, r.scope, -r.reserved); r.reserved = 0; r.state = 'recovered'; r.retainUntilMs = pdoc.time + retentionMs
         saveCounters(tx, paths, values)

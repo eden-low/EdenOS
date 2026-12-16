@@ -3,6 +3,11 @@ import { ImageAiError } from './imageAiBudget'
 // 平台余量覆盖适配器序列化及返回；结算、单次计费确认分别预留，不能借给模型。
 const platformMarginMs = 5000, settlementMs = 4000, accountingMs = 2000
 const maximumAttemptMs = 15000, minimumPreflightMs = 1000
+export function remainingUntil(deadline: number): () => number {
+  const monotonicEnd = performance.now() + (deadline - Date.now())
+  return () => Math.min(deadline - Date.now(), monotonicEnd - performance.now())
+}
+
 export interface ImageRequestTime {
   deadline(phase: 'preflight' | 'model' | 'response', requireLive?: boolean): number
   beforeAttempt(maximumMs: number): number

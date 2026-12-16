@@ -68,6 +68,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         requestTime.deadline('preflight', true)
         const modelDeadline = requestTime.deadline('model', true)
         const result = await until(dependencies.extract({ image: bytes, mimeType }, createImageExecution(budget, handle, requestTime)), modelDeadline)
+        requestTime.deadline('model', true)
         outcome = 'done'
         return json(200, result)
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
@@ -80,6 +81,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         catch { throw new ImageAiError('budget-unavailable') }
       }
       if (!result.ok) throw result.error
+      requestTime.deadline('response', true)
       return result.response
     }
     try {

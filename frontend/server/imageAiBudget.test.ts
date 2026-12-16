@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { budgetWindow, createImageAiBudget, digest, guardPath, type ImagePolicy, type ImageScope } from './imageAiBudget'
+import { applicationLeaseMs, budgetWindow, createImageAiBudget, digest, guardPath, leaseCooldownMs, type ImagePolicy, type ImageScope } from './imageAiBudget'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 
 let store: MemoryGuardStore, policy: ImagePolicy
@@ -17,7 +17,7 @@ describe('persistent image AI accounting', () => {
   it('reserves atomically, charges each attempt once, returns only unused credits and releases the slot', async () => {
     const b = createImageAiBudget(store), r = await reserve()
     expect(store.docs.get(guardPath(`day_${r.day}`))).toMatchObject({ reserved: 2, spent: 0 })
-    await b.start(r, 'primary'); await b.completed(r); await b.finish(r, 'done'); await b.finish(r, 'done')
+    await b.completed(r, await b.start(r, 'primary')); await b.finish(r, 'done'); await b.finish(r, 'done')
     expect(store.docs.get(guardPath(`day_${r.day}`))).toMatchObject({ reserved: 0, spent: 1 })
     expect(store.docs.get(guardPath('leases'))).toEqual({ slots: [] })
     expect(JSON.stringify(store.docs.get(guardPath(`req_${r.requestId}`)))).not.toContain('synthetic-image')
@@ -33,7 +33,7 @@ describe('persistent image AI accounting', () => {
     policy.limits[limit] = 1
     const scope = limit.startsWith('staging') ? 'staging' : 'production'
     const b = createImageAiBudget(store), r = await reserve('alice', scope)
-    await b.start(r, 'primary'); await b.completed(r)
+    await b.completed(r, await b.start(r, 'primary'))
     await expect(b.start(r, 'fallback')).rejects.toMatchObject({ code: 'ai-quota' })
     await b.finish(r, 'done')
     await expect(reserve('alice', scope)).rejects.toMatchObject({ code: 'ai-quota' })
@@ -41,10 +41,20 @@ describe('persistent image AI accounting', () => {
   it('shares the UID and global budget across functions, scopes and fresh adapter instances', async () => {
     policy.limits.globalDaily = 3
     const a = createImageAiBudget(store), r = await reserve()
-    await a.start(r, 'primary'); await a.completed(r); await a.start(r, 'fallback'); await a.completed(r); await a.finish(r, 'done')
+    await a.completed(r, await a.start(r, 'primary')); await a.completed(r, await a.start(r, 'fallback')); await a.finish(r, 'done')
     const b = createImageAiBudget(store), s = await b.reserve({ uid: 'bob', scope: 'staging', operation: 'fitness-screenshot', key: `${store.now}.${randomUUID()}`, bodyHash: 'other', remainingMs: 45000 })
-    await b.start(s, 'primary'); await b.completed(s); await b.finish(s, 'done')
+    await b.completed(s, await b.start(s, 'primary')); await b.finish(s, 'done')
     await expect(reserve('charlie')).rejects.toMatchObject({ code: 'ai-quota' })
+  })
+  it('does not use an earlier attempt permit to complete or settle a newer attempt for the same owner', async () => {
+    const b = createImageAiBudget(store), r = await reserve()
+    const primary = await b.start(r, 'primary')
+    await b.completed(r, primary)
+    const fallback = await b.start(r, 'fallback')
+    await expect(b.completed(r, primary)).rejects.toMatchObject({ code: 'budget-unavailable' })
+    await expect(b.finish(r, 'done')).rejects.toMatchObject({ code: 'budget-unavailable' })
+    await b.completed(r, fallback); await b.finish(r, 'done')
+    expect(store.docs.get(guardPath(`day_${r.day}`))).toMatchObject({ spent: 2, reserved: 0 })
   })
   it('allows exactly one owner for a concurrent idempotent request and binds payload/UID/operation', async () => {
     const key = `${store.now}.${randomUUID()}`
@@ -98,7 +108,9 @@ describe('persistent image AI accounting', () => {
     const b = createImageAiBudget(store), r = await reserve()
     await b.start(r, 'primary'); await b.finish(r, 'failed')
     await expect(b.recover(r, 'incident_123', true)).rejects.toMatchObject({ code: 'recovery-requires-pause' })
-    policy.enabled = false; store.now += 90001
+    policy.enabled = false; store.now += applicationLeaseMs
+    await expect(b.recover(r, 'incident_123', true)).rejects.toMatchObject({ code: 'recovery-not-safe' })
+    store.now += leaseCooldownMs
     await expect(b.recover({ ...r, owner: randomUUID() }, 'incident_123', true)).rejects.toMatchObject({ code: 'request-conflict' })
     await expect(b.recover(r, 'incident_123', false)).rejects.toMatchObject({ code: 'recovery-not-safe' })
     await b.recover(r, 'incident_123', true)
@@ -108,10 +120,11 @@ describe('persistent image AI accounting', () => {
   })
   it('does not refund spent credits or release a newer slot on an old completion', async () => {
     const b = createImageAiBudget(store), r = await reserve()
-    await b.start(r, 'primary'); await b.completed(r); await b.finish(r, 'done')
+    const permit = await b.start(r, 'primary')
+    await b.completed(r, permit); await b.finish(r, 'done')
     const newer = await reserve()
     await b.finish(r, 'failed')
     expect(store.docs.get(guardPath('leases'))?.slots).toEqual([expect.objectContaining({ requestId: newer.requestId })])
-    await expect(b.completed(r)).rejects.toMatchObject({ code: 'budget-unavailable' })
+    await expect(b.completed(r, permit)).rejects.toMatchObject({ code: 'budget-unavailable' })
   })
 })

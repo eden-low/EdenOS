@@ -44,7 +44,7 @@ describe('deployment preflight isolation', () => {
     const b = createImageAiBudget(store)
     const reserve = () => b.reserve({ uid: 'alice', operation: 'receipt-ocr', scope: 'production',
       key: `${store.now}.${randomUUID()}`, bodyHash: 'synthetic', remainingMs: 45000 })
-    const first = await reserve(); await b.start(first, 'mock'); await b.completed(first); await b.finish(first, 'done')
+    const first = await reserve(); await b.completed(first, await b.start(first, 'mock')); await b.finish(first, 'done')
     const initialReads = store.reads, initialWrites = store.writes
     for (let i = 0; i < 3; i++) await expect(reserve()).rejects.toMatchObject({ code: 'ai-quota' })
     expect(store.reads - initialReads).toBe(9)

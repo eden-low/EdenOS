@@ -1,6 +1,6 @@
 # 图片 AI 费用保护、执行租约及 staging 验收
 
-2026-12-10，Phase 02A 最终可用性加固。三个已有OCR（Receipt、Fitness、Batch Transaction）必须保留识别及原有审阅流程。长期关闭不算最终验收通过；默认关闭仅用于尚未完成配置的过渡状态或应急停用。本文件不授予线上配置、合并、部署、真实调用或数据写入权限。
+2026-12-17，Phase 02A policy v3 本地候选。三个现有 OCR（Receipt、Fitness、Batch Transaction）保留识别及原有审阅流程。默认关闭用于待配置或应急停用，最终验收须完成三项正向识别。本文件不授予线上配置、合并、部署、真实调用或数据写入权限。
 
 ## 授权、预算及环境
 
@@ -12,33 +12,31 @@
 - 请求最多预留2次。每次先原子将1次reserved转spent，再在事务外调用provider。已登记尝试不退款；主与fallback分别计数，SDK attempts=1。
 - handler以45秒为最高上限，普通OCR入场在解析body前读取原生Lambda剩余时间；没有可靠context或时间过低时fail-closed。浏览器原50秒含Token、上传及响应不变。远端取消或账单上限不由这些本地计时保证。
 
-## 动态请求时限（本地兼容性调整，尚未发布）
+## 动态请求时限与发送许可
 
 - 使用单调时钟固定入场上限，后续原生样本只能收紧，不能延长；不接受客户端时间。响应时限=min(45000, 入场剩余时间−5000)；模型截止比响应早4000ms，用于结算。前置截止=min(8000, 模型截止−15000−2000)，至少须有1000ms前置空间。
 - 30秒入场：前置最多4秒，模型与计费确认窗口随后最多17秒，结算4秒，平台返回余量5秒。相比6/15/4/5参考值，额外给start/completed确认保留2秒，因此把前置缩短2秒。60秒入场：前置最多8秒，模型截止41秒，响应截止45秒；无需用满平台时间。
 - 每次start前检查完整单次模型时限（Receipt/Batch 15秒，Fitness 12秒）+2秒计费确认空间；start事务必须在完整模型时限+1秒完成确认余量之前返回。start确认后重新检查原生时间，再进入provider。fallback同样检查，不能靠缩短模型时限挤入；快且明确的404仍可fallback，超时、429及未知状态仍不能fallback。
-- 慢认证/晚到reserve不能继续识别；start已经登记但确认丢失/迟到时不调用模型、不退款，保守保留未知状态。晚到事务无法强行取消，仍依赖既有requestId/owner/slot围栏；旧worker不能释放新租约。结算失败覆盖成功结果。不得因为本地返回超时就假定供应商结束。
-- 上述时间仅控制当前请求，**不证明**执行租约的安全上界；policy的execution.maximumMs/verified门禁、30秒安全余量和安全到期后5分钟冷却均保持不变。原生约30秒样本不能直接填verified=true。
+- 扣账事务确认后返回一次性发送许可，绑定 requestId、owner 和尝试序号。许可只持续至模型截止、应用租约到期或预算日结束三者中最早的时点。调用方从发起事务时开始计时，包含重试及提交确认耗时。已发出的请求可以跨自然日结算，下一次发送须按新窗口接纳。
+- 锁定的 Gemini SDK 通过 `httpOptions.fetch` 在实际调用本地传输前消费许可，同时检查剩余时间和取消状态。SDK 保留一次尝试设置，传输层拒绝重定向。同一许可的后续回调直接拒绝。提交确认丢失或迟到时不发送，已计入的尝试不退。晚到完成须匹配当前尝试序号，过期 worker 不能释放租约或返回成功结果。
+- 原生剩余时间用来控制当前请求。v3 的 90 秒是 Firestore 应用占位时限，冷却 5 分钟后可以在同一事务中退役并接纳合规新请求。最后一次本地检查与网络提交存在不可原子化的间隔，本地取消也无法确认远端结束。关闭策略阻止新扣账许可，已发出的请求仍可能继续。
 - 隔离验证：`npx --no-install vitest run server/imageAiTiming.test.ts server/imageAiOcrFlow.test.ts server/imageAiFunction.test.ts`；真实SDK传输被mock，未调用付费API。
 
-## 待独立批准的最小云端兼容性配置
+## 现有 IAM 与部署门禁
 
-1. 保留Admin SDK 14.4.0的verifyIdToken(token,true)。其撤销/禁用检查调用getUser，需要firebaseauth.users.get。建议项目自定义角色`edenosImageAiAuthRead`，仅含该一个权限，GA；仅绑定已核实运行主体。准确member保存在独立本地私有审批资料，不进Git、前端或日志。此单权限也覆盖共享项目Auth用户的列表/查询，不是仅当前UID的撤销检查权限，不能通过staging Origin限定；该新增角色不含create/update/delete、密码哈希配置或OAuth secret读取权限，不授予宽泛角色、不修改现有绑定。参见[官方权限定义](https://firebase.google.com/docs/projects/iam/permissions/)及[用户查询权限](https://docs.cloud.google.com/identity-platform/docs/reference/rpc/google.cloud.identitytoolkit.v1)。
-2. 使用现有管理员新读policy/ETag后仅追加该绑定，避免覆盖其他会话。只读API确认该权限GA且支持自定义角色（customRolesSupportLevel省略表示默认SUPPORTED）。本轮Policy Troubleshooter返回403 SERVICE_DISABLED，未启用API，未完全核实继承的Deny/PAB；审批/复核时由已有权限的项目管理员核查，不为排查扩大运行服务账号权限。未来仅在另获批准后创建角色/绑定，核对includedPermissions和主体，并验证撤销检查；本轮没有读取真实Auth用户。
-3. 当前Netlify账户env_var_scopes.included=false，IMAGE_AI_SCOPE/IMAGE_AI_ENABLED尚不存在；与诊断变量一样受套餐限制。建议仅本站branch=staging、四个scope（builds/functions/runtime/post_processing）设置IMAGE_AI_SCOPE=staging、IMAGE_AI_ENABLED=false。**此前三个诊断变量的例外不覆盖这两个变量，本轮不设置。** 获准后必须检查所有context、生产无变化、可信构建门禁以及公开manifest/JS/CSS/source map/Service Worker和可读构建日志；使用本地合成标记测试不被打入前端，实际staging/false是常见字面值，不能凭这些值在bundle出现与否判定泄漏。
-4. 执行租约上界仍需Netlify对本站三个同步函数及部署的明确配置/支持确认，或有权限方提供三者实际AWS函数版本的GetFunctionConfiguration.Timeout证据（不索取凭据）。只读APIprovider=aws_lambda，但timeout字段为null，通用文档和剩余时间样本不构成本站已核实上界。本轮不更改policy模板或verified值。若取得适用的保守上界，也须记录覆盖范围和证据，不要求等于每次入场剩余时间。
+继续使用 Admin SDK 14.4.0 的 `verifyIdToken(token, true)`。现有 `edenosImageAiAuthRead` 自定义角色只含 `firebaseauth.users.get`，只绑定既有运行主体。该权限覆盖共享项目的用户读取，实际运行主体的撤销检查仍须获批后验证。继续复用已批准的 staging 分支环境变量配置，诊断保持关闭。 [Firebase IAM 权限定义](https://firebase.google.com/docs/projects/iam/permissions/)
 
-## Policy v2与执行窗口确认
+## Policy v3
 
-本候选首次启用使用version=2；没有真实policy迁移/初始化。本地旧v1策略或缺字段明确拒绝，不能假定旧租约具有新安全起点。
+v3 模板的总开关与两个 scope 均默认关闭，名单为空。旧 v2 策略即使 `execution.verified=true` 也会被 v3 代码拒绝。没有自动迁移，v3 不接受旧 `execution` 字段。v2 部署也会拒绝 v3 文档。旧租约和账本沿用各自已存期限，退役时不按 v3 的 90 秒重算。
 
 候选模板（无真实UID）：
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "enabled": false,
-  "execution": { "maximumMs": 60000, "verified": false },
+  "applicationLease": { "durationMs": 90000, "cooldownMs": 300000 },
   "scopes": {
     "production": { "enabled": false, "allowedUids": [] },
     "staging": { "enabled": false, "allowedUids": [] }
@@ -56,21 +54,16 @@
 }
 ```
 
-execution.maximumMs是已经核实的我方Function最大执行窗口，必须覆盖三个接口及启用scope的最大值；支持45000至120000整数毫秒。模板60000不是本站已核实事实。execution.verified=false时，即使其他开关误开也拒绝收费。
-
-启用前由获权操作员取得本站实际执行上限证据（运行配置、平台明确确认或另获准的非付费mock诊断），记录证据及SHA，再另获批准设置maximumMs与verified=true。不能仅凭site API的null、45秒handler或通用文档就填true；平台窗口调整前先暂停policy并重新核实。旧slot自身的安全到期时间不会被后续调低策略追溯缩短。
-
-## 方案B：安全到期、完整冷却与原子退役
+## 应用租约到期、冷却与原子退役
 
 接纳时保存：
-- leaseUntil = Firestore可信接纳时间 + 已核实maximumMs + 30000ms安全余量。
-- 可退役时点 = leaseUntil + 300000ms；五分钟从安全到期后算，不从浏览器报错/15秒provider超时算。
-- 例如模拟60秒执行窗：安全到期90秒，退役至少在接纳390秒后。线上执行窗未核实，收费仍禁止启用。
+- 新租约的 `leaseUntil` 为 Firestore 接纳时间加 90 秒。
+- 冷却从 `leaseUntil` 起算 5 分钟。最快在接纳后第 390 秒，由下一笔合规新请求触发退役。明确完成的正常请求照常立即结算释放。
 
 下一次**用户明确发起的新OCR请求**才触发懒退役，整个新接纳事务内同时：
 1. 校验新身份、scope、名单、policy及幂等键。
 2. 读取过期slot、原账本和需要的旧日/月/UID计数；核对requestId、owner、UID摘要、scope、leaseUntil一致。
-3. 对满足安全到期+完整冷却的旧slot，只归还原账本reserved；started/spent不减。
+3. 对已到期且完成冷却的旧 slot，只归还原账本 reserved，started 和 spent 不减。
 4. 有已开始未知尝试的账本仍保持unknown/inFlight=true，不添加“供应商已结束”声明，也不写终态清理时间。未开始或已确认不在途的旧请求写failed，不能重新开始。
 5. 保存leaseRetiredAt和独立retirement审计，只移除匹配的旧执行租约；再按最新额度/并发接纳新请求。旧窗口和当前窗口重合时复用计数对象，避免相互覆盖。
 6. 所有读取先于写入；任何校验/存储/提交确认失败都不发送provider。额度或并发不满足则整个事务不提交。
@@ -79,7 +72,7 @@ execution.maximumMs是已经核实的我方Function最大执行窗口，必须�
 
 没有后台重发、自动恢复原请求或供应商结束假设。租约退役只是我方执行占位生命周期转换，供应商旧任务可能仍处理；新尝试继续消耗原有额度。任何时候预算不可用都拒绝。
 
-仍保留受控recover模块作为“已有可靠供应商终态证据”时的人工操作：总policy须暂停、精确owner匹配且安全租约已到期；它不是方案B的自动路径，也没有HTTP管理路由。真实调用仍需单次云端写入批准，不可捏造providerConfirmedStopped。
+受控 recover 保留作人工操作。总 policy 须暂停，精确匹配 owner，租约须到期并完成冷却，任何可能在途的请求均须有可靠供应商终态证据。真实操作仍需单次云端写入批准。恢复模块没有 HTTP 管理路由。
 
 ## 错误分类、幂等及用户体验
 
@@ -103,10 +96,10 @@ execution.maximumMs是已经核实的我方Function最大执行窗口，必须�
 本地：固定demo-edenos-rules、127.0.0.1 Emulator，运行test:rules与test:image-ai-emulator；完整Vitest、TypeScript、Lint、Build、当前/旧客户端浏览器回归及5个Functions本地打包。Emulator通过回拨合成租约/账本模拟等待，不修改真实记录，也不把夹具回拨当作线上运维方法。
 
 后续须分别获准：
-1. 复核PR36新head/CI及staging/main，按授权处理[skip netlify]并执行本次staging合并/发布；确认新Deploy ID、Ready与准确SHA。旧staging曾因内容无变化取消构建，不等于OCR编译失败。
-2. 只读确认共享Firebase、Admin目标/权限、线上Rules及真实执行窗口。Storage bucket偏差与备份/PITR情况仅进入Phase02C待办，不在本轮修改。
-3. 获批后配置Functions-only IMAGE_AI_SCOPE=staging、IMAGE_AI_ENABLED=false；现有Gemini/Admin凭据只核对，不复制/输出/轮换。获批初始化policy v2且总开关、两个scope关闭、名单空。
-4. 由所有者安全确认Google UID，在受控管理流程填staging名单；填入有证据的执行窗口并另获准设置verified=true。不得把UID名单或凭据写Git/前端/公开日志。
+1. 复核获批候选、CI、staging/main 和部署后才按授权发布。核对准确 SHA、Deploy ID、Ready 状态以及三个原 OCR Function。
+2. 只读确认共享 Firebase、运行身份与最小权限、线上 Rules、原生动态计时和环境门禁。全程使用隔离或合成数据，线上环境切换和真实权限验收均需单独授权。
+3. 保持现有 staging 变量关闭。获批初始化 policy v3 时总开关、两个 scope 关闭，名单空。已有 policy 或账本先只读核对，不清零或重新计费。
+4. 由所有者安全确认 Google UID 后，经授权填写 staging 名单。UID 和凭据留在获批的私有管理流程。
 5. 另获准开启staging变量与policy总/staging开关，production scope仍关闭。真实预算写入和有限付费验收必须包含在明确授权内。
 6. 未登录401、Guest403、非名单Google403，确认没有provider调用；授权所有者用三张合成图片分别完成Receipt/Fitness/Batch识别并进入原有审阅界面。不得以关闭接口/只有手动输入作为通过。
 7. staging每UID每日4次模型尝试：三次主调用占3次；fallback另计。额度不足则跨Kuching自然日完成，不临时加额、退款或清零。不自动确认业务写入。
@@ -114,4 +107,4 @@ execution.maximumMs是已经核实的我方Function最大执行窗口，必须�
 9. Production只有三项正向验收通过后另行批准发布并正常向授权所有者开放。旧Production与Cosmos不在本预算保证内；共享预算尚未覆盖两环境全部旧部署。
 10. 应急停用保持guard版本关闭policy/环境开关，不清零预算。回滚旧Ready代码会移除保护，旧代码不认识新开关；必须另行批准阻断收费路由或选已验证guard版本后才考虑回滚。
 
-PR36保持Draft、提交与标题保留[skip netlify]。现有GitHub Capture检查覆盖完整Vitest/TS/Lint/Build，不覆盖独立Emulator、Chrome及Functions打包，后者是本地证据。没有新增依赖或服务。
+GitHub 的 Capture 检查覆盖 Vitest、TypeScript、Lint 和 Build。Emulator、浏览器及 Functions 打包单独保存本地证据。此 v3 候选只获批本地开发和自动化测试。
