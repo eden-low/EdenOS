@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createImageAiBudget, executionSafetyMarginMs, guardPath, ImageAiError, leaseCooldownMs,
+import { applicationLeaseMs, createImageAiBudget, guardPath, ImageAiError, leaseCooldownMs,
   type ImageScope, type Reservation } from './imageAiBudget'
 import { createImageExecution } from './imageAiExecution'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
@@ -25,22 +25,24 @@ async function unknown(uid = 'alice', scope: ImageScope = 'production', finish =
 }
 
 describe('atomic execution lease retirement without cost refund', () => {
-  it('requires attested execution limits and rejects old policy schema', async () => {
-    const p = testImagePolicy(); p.execution.verified = false
-    store.docs.set(guardPath('policy'), p as unknown as Record<string, unknown>)
+  it.each([false, true])('keeps v2 closed with verified=%s without migrating its document', async (verified) => {
+    const { scopes, limits } = testImagePolicy()
+    const legacy = { version: 2, enabled: true, execution: { maximumMs: 60000, verified }, scopes, limits }
+    store.docs.set(guardPath('policy'), legacy)
     await expect(reserve()).rejects.toMatchObject({ code: 'ai-disabled' })
-    store.docs.set(guardPath('policy'), { ...p, version: 1 })
+    expect(store.docs.get(guardPath('policy'))).toEqual(legacy)
+    store.docs.set(guardPath('policy'), { ...legacy, version: 1 })
     await expect(reserve()).rejects.toMatchObject({ code: 'budget-unavailable' })
     expect(store.docs.size).toBe(1)
   })
-  it.each([44999, 120001, -1, 60.5, '60000'])('rejects invalid maximum execution window %s', async (maximumMs) => {
+  it.each([{ durationMs: 89999 }, { durationMs: '90000' }, { cooldownMs: 299999 }])('rejects a changed v3 lease configuration %j', async (override) => {
     const p = testImagePolicy()
-    store.docs.set(guardPath('policy'), { ...p, execution: { maximumMs, verified: true } })
+    store.docs.set(guardPath('policy'), { ...p, applicationLease: { ...p.applicationLease, ...override } })
     await expect(reserve()).rejects.toMatchObject({ code: 'budget-unavailable' })
   })
-  it('waits five full minutes after safe expiry, then admits a new request and preserves the unknown charge', async () => {
+  it('waits five full minutes after application lease expiry, then admits a new request and preserves the unknown charge', async () => {
     const initial = store.now, originalKey = key(), old = await reserve('alice', 'production', originalKey)
-    expect(request(old).leaseUntil).toBe(initial + 60000 + executionSafetyMarginMs)
+    expect(request(old).leaseUntil).toBe(initial + applicationLeaseMs)
     await budget().start(old, 'mock'); await budget().finish(old, 'failed')
     store.now = Number(request(old).leaseUntil) + leaseCooldownMs - 1
     await expect(reserve()).rejects.toMatchObject({ code: 'ai-busy' })
@@ -53,7 +55,7 @@ describe('atomic execution lease retirement without cost refund', () => {
     expect(audits()).toHaveLength(1)
     expect(store.docs.get(audits()[0])).toMatchObject({ providerOutcome: 'unknown', spentUnchanged: true, reclaimedReserved: 0 })
     await expect(reserve('alice', 'production', originalKey)).rejects.toMatchObject({ code: 'request-processed' })
-    await budget().start(newer, 'new-mock'); await budget().completed(newer); await budget().finish(newer, 'done')
+    await budget().completed(newer, await budget().start(newer, 'new-mock')); await budget().finish(newer, 'done')
     expect(day(old)).toMatchObject({ spent: 2, reserved: 0 })
   })
   it('retires two unknown slots including a crashed worker, and only returns unstarted reserves', async () => {
@@ -75,13 +77,30 @@ describe('atomic execution lease retirement without cost refund', () => {
     expect(store.docs.get(audits()[0])).toMatchObject({ providerOutcome: 'not-in-flight', reclaimedReserved: 2 })
   })
   it('fences every late old worker path without modifying its replacement lease', async () => {
-    const old = await unknown(); cool(old); const newer = await reserve()
+    const old = await reserve(), permit = await budget().start(old, 'crashed')
+    store.now = Number(request(old).leaseUntil)
+    await expect(budget().completed(old, permit)).rejects.toMatchObject({ code: 'budget-unavailable' })
+    await budget().finish(old, 'failed')
+    expect(request(old)).toMatchObject({ state: 'active', inFlight: true, started: 1 })
+    cool(old); const newer = await reserve()
     const beforeLease = structuredClone(store.docs.get(guardPath('leases'))), beforeNew = structuredClone(request(newer))
     await expect(budget().start(old, 'late')).rejects.toMatchObject({ code: 'request-conflict' })
-    await expect(budget().completed(old)).rejects.toMatchObject({ code: 'budget-unavailable' })
-    await budget().finish(old, 'done')
+    await expect(budget().completed(old, permit)).rejects.toMatchObject({ code: 'budget-unavailable' })
+    await expect(budget().finish(old, 'done')).rejects.toMatchObject({ code: 'budget-unavailable' })
     expect(store.docs.get(guardPath('leases'))).toEqual(beforeLease); expect(request(newer)).toEqual(beforeNew)
     expect(day(old)).toMatchObject({ spent: 1, reserved: 2 })
+  })
+  it('honors an existing longer lease and its full cooldown without rewriting it', async () => {
+    const old = await unknown()
+    const until = store.now + 150000
+    request(old).leaseUntil = until
+    const [slot] = store.docs.get(guardPath('leases'))!.slots as { until: number }[]
+    slot.until = until
+    store.now += applicationLeaseMs + leaseCooldownMs
+    await expect(reserve()).rejects.toMatchObject({ code: 'ai-busy' })
+    expect(request(old).leaseUntil).toBe(until)
+    cool(old); await reserve()
+    expect(store.docs.get(audits()[0])).toMatchObject({ leaseUntil: until, providerOutcome: 'unknown', spentUnchanged: true })
   })
   it('only retires once when fresh instances contend for the same old UID lease', async () => {
     const old = await unknown(); cool(old)

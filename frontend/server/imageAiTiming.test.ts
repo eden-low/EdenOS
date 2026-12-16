@@ -140,7 +140,7 @@ describe('native invocation dynamic budget', () => {
   })
   it('does not call a provider after start acknowledgement arrives late and does not refund spent', async () => {
     const s = setup(), start = s.budget.start.bind(s.budget)
-    vi.spyOn(s.budget, 'start').mockImplementation(async (...args) => { await start(...args); await wait(7000) })
+    vi.spyOn(s.budget, 'start').mockImplementation(async (...args) => { const permit = await start(...args); await wait(7000); return permit })
     const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
     await vi.advanceTimersByTimeAsync(5001); expect((await result).status).toBe(504)
     await vi.advanceTimersByTimeAsync(3000)
@@ -151,7 +151,7 @@ describe('native invocation dynamic budget', () => {
     const s = setup(), start = s.budget.start.bind(s.budget)
     let valid = true
     const time = createImageRequestTime(() => valid ? 30000 : NaN)!
-    vi.spyOn(s.budget, 'start').mockImplementation(async (...args) => { await start(...args); valid = false })
+    vi.spyOn(s.budget, 'start').mockImplementation(async (...args) => { const permit = await start(...args); valid = false; return permit })
     const result = await createReceiptOcrHandler(s.deps)(s.request(), time)
     expect(result.status).toBe(504); expect(s.provider).not.toHaveBeenCalled()
     expect([...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('req_')))![1]).toMatchObject({ state: 'unknown', started: 1 })

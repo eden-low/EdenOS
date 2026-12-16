@@ -1,8 +1,8 @@
-import type { GuardData, GuardStore, GuardTransaction, ImagePolicy } from '../imageAiBudget'
+import { applicationLeaseMs, leaseCooldownMs, type GuardData, type GuardStore, type GuardTransaction, type ImagePolicy } from '../imageAiBudget'
 import type { ImageExecution } from '../imageAiExecution'
 
-export const testImagePolicy = (): ImagePolicy => ({ version: 2, enabled: true,
-  execution: { maximumMs: 60000, verified: true },
+export const testImagePolicy = (): ImagePolicy => ({ version: 3, enabled: true,
+  applicationLease: { durationMs: applicationLeaseMs, cooldownMs: leaseCooldownMs },
   scopes: { production: { enabled: true, allowedUids: ['alice', 'bob', 'charlie'] },
     staging: { enabled: true, allowedUids: ['alice', 'bob', 'charlie'] } },
   limits: { uidDaily: 20, globalDaily: 100, globalMonthly: 1000, stagingDaily: 10,
@@ -28,5 +28,6 @@ export class MemoryGuardStore implements GuardStore {
   }
 }
 export const unitImageExecution: ImageExecution = {
-  attempt: (_model, call, timeoutMs = 15000) => call({ signal: new AbortController().signal, timeoutMs }),
+  attempt: (_model, call, timeoutMs = 15000) => call({ signal: new AbortController().signal, timeoutMs,
+    fetch: async () => { throw Error('Isolated extraction tests forbid provider transport') } }),
 }

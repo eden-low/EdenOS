@@ -38,7 +38,7 @@ export function createGeminiFitnessProvider(apiKey: string) {
       ],
       // Keep both attempts inside Netlify's synchronous function window.
       config: { responseMimeType: 'application/json', responseJsonSchema: schema,
-        abortSignal: options?.signal, httpOptions: { timeout: options?.timeoutMs ?? 12000, retryOptions: { attempts: 1 } } },
+        abortSignal: options?.signal, httpOptions: { timeout: options?.timeoutMs ?? 12000, retryOptions: { attempts: 1 }, fetch: options?.fetch } },
     })
     try { return response.text ? JSON.parse(response.text) as unknown : null } catch { return null }
   }

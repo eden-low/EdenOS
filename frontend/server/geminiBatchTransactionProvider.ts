@@ -47,7 +47,7 @@ export function createGeminiBatchTransactionProvider(apiKey: string) {
       config: {
         responseMimeType: 'application/json',
         responseJsonSchema: schema,
-        abortSignal: options?.signal, httpOptions: { timeout: options?.timeoutMs ?? 15000, retryOptions: { attempts: 1 } },
+        abortSignal: options?.signal, httpOptions: { timeout: options?.timeoutMs ?? 15000, retryOptions: { attempts: 1 }, fetch: options?.fetch },
       },
     })
     try { return response.text ? JSON.parse(response.text) as unknown : null } catch { return null }

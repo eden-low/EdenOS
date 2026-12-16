@@ -56,8 +56,8 @@ try {
 
   await reset()
   const fallbackRequest = await request('alice')
-  await fallbackRequest.b.start(fallbackRequest.r, 'mock-primary'); await fallbackRequest.b.completed(fallbackRequest.r)
-  await fallbackRequest.b.start(fallbackRequest.r, 'mock-fallback'); await fallbackRequest.b.completed(fallbackRequest.r)
+  await fallbackRequest.b.completed(fallbackRequest.r, await fallbackRequest.b.start(fallbackRequest.r, 'mock-primary'))
+  await fallbackRequest.b.completed(fallbackRequest.r, await fallbackRequest.b.start(fallbackRequest.r, 'mock-fallback'))
   await fallbackRequest.b.finish(fallbackRequest.r, 'done')
   assert.equal((await db.doc(guardPath(`day_${fallbackRequest.r.day}`)).get()).data()?.spent, 2)
   events.push({ test: 'two-attempt-accounting', reads, writes, callbacks, attempts: 2 })
@@ -89,7 +89,7 @@ try {
   // Fill the remaining budget with new adapter instances; a later UID cannot obtain a fresh global pool.
   for (let i = providerCalls; i < 8; i++) {
     const { b: adapter, r: handle } = await request(p.scopes.production.allowedUids[i])
-    await adapter.start(handle, 'mock-only'); await adapter.completed(handle); await adapter.finish(handle, 'done')
+    await adapter.completed(handle, await adapter.start(handle, 'mock-only')); await adapter.finish(handle, 'done')
   }
   await assert.rejects(request(p.scopes.production.allowedUids[20]))
   events.push({ test: 'global-exhaustion-survives-fresh-adapter', spent: 8 })
@@ -125,10 +125,9 @@ try {
   assert.equal(unknown?.retainUntilMs, undefined)
   await assert.rejects(request('alice', 'receipt-ocr', key))
   await db.doc(guardPath('policy')).update({ enabled: false })
-  const lease = (await db.doc(guardPath('leases')).get()).data()!
-  lease.slots[0].until = Date.now() - 1000
-  await db.doc(guardPath(`req_${owned.r.requestId}`)).update({ leaseUntil: lease.slots[0].until, deadline: lease.slots[0].until - 45000 })
-  await db.doc(guardPath('leases')).set(lease)
+  await simulateElapsedLease([owned.r], false)
+  await assert.rejects(owned.b.recover(owned.r, 'isolated_incident', true))
+  await simulateElapsedLease([owned.r], true)
   await assert.rejects(owned.b.recover(owned.r, 'isolated_incident', false))
   await owned.b.recover(owned.r, 'isolated_incident', true)
   assert.equal((await db.doc(guardPath(`day_${owned.r.day}`)).get()).data()?.spent, 1)
@@ -165,7 +164,7 @@ try {
 
   await reset()
   const stale = await request('alice')
-  await stale.b.start(stale.r, 'mock-unknown'); await stale.b.finish(stale.r, 'failed')
+  const stalePermit = await stale.b.start(stale.r, 'mock-unknown'); await stale.b.finish(stale.r, 'failed')
   await simulateElapsedLease([stale.r], false)
   await assert.rejects(request('alice'))
   await simulateElapsedLease([stale.r], true)
@@ -177,11 +176,11 @@ try {
   assert.equal(audit.size, 1)
   assert.equal(audit.docs[0].data().providerOutcome, 'unknown')
   await assert.rejects(stale.b.start(stale.r, 'late'))
-  await assert.rejects(stale.b.completed(stale.r))
-  await stale.b.finish(stale.r, 'done')
+  await assert.rejects(stale.b.completed(stale.r, stalePermit))
+  await assert.rejects(stale.b.finish(stale.r, 'done'))
   const active = (await db.doc(guardPath('leases')).get()).data()!.slots
   assert.equal(active.length, 1); assert.equal(active[0].owner, replacement.r.owner)
-  await replacement.b.start(replacement.r, 'new-only'); await replacement.b.completed(replacement.r); await replacement.b.finish(replacement.r, 'done')
+  await replacement.b.completed(replacement.r, await replacement.b.start(replacement.r, 'new-only')); await replacement.b.finish(replacement.r, 'done')
   assert.equal((await db.doc(guardPath(`day_${replacement.r.day}`)).get()).data()!.spent, 2)
   assert.equal((await db.doc(guardPath(`req_${stale.r.requestId}`)).get()).data()!.state, 'unknown')
   events.push({ test: 'real-transaction-cooldown-retirement-race', contenders: 12, owners: winners.length, auditCount: 1, oldOutcome: 'unknown', spent: 2 })
@@ -191,7 +190,7 @@ try {
   for (const old of stalePair) await old.b.start(old.r, 'mock-unknown') // 保留未开始 fallback 预留，模拟崩溃。
   await simulateElapsedLease(stalePair.map((x) => x.r), true)
   const restored = await request('alice', 'fitness-screenshot')
-  await restored.b.start(restored.r, 'new-only'); await restored.b.completed(restored.r); await restored.b.finish(restored.r, 'done')
+  await restored.b.completed(restored.r, await restored.b.start(restored.r, 'new-only')); await restored.b.finish(restored.r, 'done')
   const count = (await db.doc(guardPath(`day_${restored.r.day}`)).get()).data()!
   assert.equal(count.spent, 3); assert.equal(count.reserved, 0)
   assert.deepEqual((await db.doc(guardPath('leases')).get()).data()!.slots, [])
