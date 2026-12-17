@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { initializeApp, deleteApp } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from '../server/firestoreImageAiStore'
-import { createImageAiBudget, digest, guardPath, leaseCooldownMs, type GuardStore, type GuardTransaction, type ImageOperation, type ImagePolicy, type Reservation } from '../server/imageAiBudget'
+import { budgetWindow, createImageAiBudget, digest, guardPath, imageRequestOwner, leaseCooldownMs, type GuardStore, type GuardTransaction, type ImageOperation, type ImagePolicy, type Reservation } from '../server/imageAiBudget'
 import { createImageExecution } from '../server/imageAiExecution'
+import { createImageRequestTime } from '../server/imageAiTiming'
 import { testImagePolicy } from '../server/testSupport/imageAi'
 
 // 这个入口只能连接显式本地 demo Emulator，不能借用真实凭据或项目。
@@ -45,26 +46,47 @@ async function simulateElapsedLease(handles: Reservation[], cooled: boolean) {
 }
 try {
   await reset()
+  const baselineStarted = performance.now()
   const { b, r } = await request('alice')
   assert.equal(reads, 6)
   assert.equal(readOperations, 4)
   events.push({ test: 'reserve-batched-read', reads, readOperations, writes, callbacks })
   let providerCalls = 0
-  await createImageExecution(b, r, Date.now() + 30000).attempt('mock-only', async () => { providerCalls++; return 'synthetic' })
+  const permit = await b.start(r, 'mock-only')
+  providerCalls++
+  await b.completed(r, permit)
   await b.finish(r, 'done')
-  const measuredSingle = { reads, writes, callbacks }
+  const measuredSingle = { reads, writes, callbacks, localElapsedMs: Math.round(performance.now() - baselineStarted) }
   assert.equal(providerCalls, 1)
   assert.equal((await db.doc(guardPath(`day_${r.day}`)).get()).data()?.spent, 1)
   await assert.rejects(request('alice', 'receipt-ocr', 'invalid-key'))
   events.push({ test: 'single-success-accounting', ...measuredSingle, providerCalls })
 
   await reset()
+  const baselineFallbackStarted = performance.now()
   const fallbackRequest = await request('alice')
   await fallbackRequest.b.completed(fallbackRequest.r, await fallbackRequest.b.start(fallbackRequest.r, 'mock-primary'))
   await fallbackRequest.b.completed(fallbackRequest.r, await fallbackRequest.b.start(fallbackRequest.r, 'mock-fallback'))
   await fallbackRequest.b.finish(fallbackRequest.r, 'done')
   assert.equal((await db.doc(guardPath(`day_${fallbackRequest.r.day}`)).get()).data()?.spent, 2)
-  events.push({ test: 'two-attempt-accounting', reads, writes, callbacks, attempts: 2 })
+  events.push({ test: 'two-attempt-accounting', reads, writes, callbacks, attempts: 2,
+    localElapsedMs: Math.round(performance.now() - baselineFallbackStarted) })
+
+  for (const attempts of [1, 2]) {
+    await reset()
+    const execution = createImageExecution(createImageAiBudget(store), { uid: 'alice', scope: 'production',
+      operation: 'receipt-ocr', key: `${Date.now()}.${randomUUID()}`, bodyHash: digest('synthetic') },
+      createImageRequestTime(() => 30000)!)
+    const before = performance.now()
+    for (let i = 0; i < attempts; i++) await execution.attempt('mock-only', async () => 'synthetic')
+    await execution.finish('done')
+    const spent = (await db.collection('_imageAiGuard').where('spent', '==', attempts).get()).size
+    assert.equal(spent, 3)
+    assert.equal(callbacks, attempts + 1)
+    events.push({ test: 'combined-admission-accounting', attempts, reads, readOperations, writes, callbacks,
+      localElapsedMs: Math.round(performance.now() - before) })
+  }
+
 
   const p = testImagePolicy(); p.limits.globalDaily = 8
   p.scopes.production.allowedUids = Array.from({ length: 24 }, (_, i) => `synthetic-${i}`)
@@ -73,10 +95,10 @@ try {
   let running = 0, maximumRunning = 0
   const results = await Promise.allSettled(p.scopes.production.allowedUids.map(async (uid, i) => {
     const { b: adapter, r: handle } = await request(uid, (['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot'] as const)[i % 3])
-    await createImageExecution(adapter, handle, Date.now() + 30000).attempt('mock-only', async () => {
-      providerCalls++; running++; maximumRunning = Math.max(maximumRunning, running)
-      await new Promise((resolve) => setTimeout(resolve, 10)); running--; return 'synthetic'
-    })
+    const permit = await adapter.start(handle, 'mock-only')
+    providerCalls++; running++; maximumRunning = Math.max(maximumRunning, running)
+    await new Promise((resolve) => setTimeout(resolve, 10)); running--
+    await adapter.completed(handle, permit)
     await adapter.finish(handle, 'done')
   }))
   const totals = await db.collection('_imageAiGuard').where('spent', '>=', 0).get()
@@ -105,11 +127,10 @@ try {
   let release!: () => void
   const barrier = new Promise<void>((resolve) => { release = resolve })
   await Promise.all(pair.map(async ({ b: adapter, r: handle }) => {
-    await createImageExecution(adapter, handle, Date.now() + 30000).attempt('mock-only', async () => {
-      if (++arrivals === 2) release()
-      await barrier
-      return 'synthetic'
-    })
+    const permit = await adapter.start(handle, 'mock-only')
+    if (++arrivals === 2) release()
+    await barrier
+    await adapter.completed(handle, permit)
     await adapter.finish(handle, 'done')
   }))
   assert.equal(arrivals, 2)
@@ -154,22 +175,25 @@ try {
   await reset()
   const old = await request('alice')
   const oldDoc = db.doc(guardPath(`req_${old.r.requestId}`))
-  // 只在 demo 夹具缩短预检；旧 start 的模型截止时间仍有效，必须与新 reserve 争抢。
+  // The legacy start races a new combined admission against the same request and lease.
   await oldDoc.update({ preflightUntil: Date.now() - 1 })
+  const freshKey = Date.now() + '.' + randomUUID()
+  const freshInput = { uid: 'alice', scope: 'production', operation: 'fitness-screenshot', key: freshKey,
+    bodyHash: digest('synthetic') } as const
+  const freshOwner = imageRequestOwner(freshInput)
   const [lateStart, freshReserve] = await Promise.allSettled([
     old.b.start(old.r, 'late-old'),
-    request('alice', 'fitness-screenshot'),
+    createImageAiBudget(store).admit(freshInput, freshOwner, 'new', () => Date.now() + 30000),
   ])
   assert.notEqual(lateStart.status, freshReserve.status)
   if (freshReserve.status === 'fulfilled') {
-    const winner = freshReserve.value
     const beforeLease = (await db.doc(guardPath('leases')).get()).data()
     await assert.rejects(old.b.start(old.r, 'late-old'))
     await old.b.finish(old.r, 'failed')
     assert.deepEqual((await db.doc(guardPath('leases')).get()).data(), beforeLease)
-    assert.equal(beforeLease!.slots[0].owner, winner.r.owner)
+    assert.equal(beforeLease!.slots[0].owner, freshOwner.owner)
     assert.equal((await oldDoc.get()).data()!.state, 'failed')
-    assert.equal((await db.doc(guardPath(`day_${winner.r.day}`)).get()).data()!.spent, 0)
+    assert.equal((await db.doc(guardPath(`day_${budgetWindow(Date.now()).day}`)).get()).data()!.spent, 1)
   } else {
     assert.equal((await oldDoc.get()).data()!.inFlight, true)
     assert.equal((await db.doc(guardPath(`day_${old.r.day}`)).get()).data()!.spent, 1)
@@ -183,9 +207,7 @@ try {
     await startedRequest.b.start(...args)
     throw Error('synthetic lost start acknowledgement')
   } }
-  await assert.rejects(createImageExecution(uncertainStart, startedRequest.r, Date.now() + 30000).attempt('mock-only', async () => {
-    dispatched++; return 'synthetic'
-  }))
+  await assert.rejects(uncertainStart.start(startedRequest.r, 'mock-only').then(() => { dispatched++ }))
   await startedRequest.b.finish(startedRequest.r, 'failed')
   assert.equal(dispatched, 0)
   assert.equal((await db.doc(guardPath(`req_${startedRequest.r.requestId}`)).get()).data()?.state, 'unknown')

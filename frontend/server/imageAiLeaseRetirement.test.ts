@@ -1,13 +1,15 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applicationLeaseMs, createImageAiBudget, guardPath, ImageAiError, leaseCooldownMs,
   type ImageScope, type Reservation } from './imageAiBudget'
 import { createImageExecution } from './imageAiExecution'
+import { createImageRequestTime } from './imageAiTiming'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 
 let store: MemoryGuardStore
 beforeEach(() => { store = new MemoryGuardStore(); store.docs.set(guardPath('policy'), testImagePolicy() as unknown as Record<string, unknown>) })
+afterEach(() => vi.restoreAllMocks())
 const budget = () => createImageAiBudget(store)
 const key = () => `${store.now}.${randomUUID()}`
 function reserve(uid = 'alice', scope: ImageScope = 'production', id = key()) {
@@ -185,26 +187,31 @@ describe('atomic execution lease retirement without cost refund', () => {
   })
   it('does not dispatch if an atomic retirement/admission commits but its acknowledgement is lost', async () => {
     const old = await unknown(); cool(old)
+    vi.spyOn(Date, 'now').mockImplementation(() => store.now)
     const uncertain = createImageAiBudget({ async transact(work) { await store.transact(work); throw new ImageAiError('budget-unavailable') } })
     let calls = 0
     await expect((async () => {
-      const handle = await uncertain.reserve({ uid: 'alice', scope: 'production', operation: 'receipt-ocr', key: key(), bodyHash: 'synthetic', remainingMs: 45000 })
-      await createImageExecution(uncertain, handle, Date.now() + 30000).attempt('mock', async () => { calls++; return 'synthetic' })
+      const execution = createImageExecution(uncertain, { uid: 'alice', scope: 'production', operation: 'receipt-ocr',
+        key: key(), bodyHash: 'synthetic' }, createImageRequestTime(() => 30000)!)
+      await execution.attempt('mock', async () => { calls++; return 'synthetic' })
     })()).rejects.toMatchObject({ code: 'budget-unavailable' })
     expect(calls).toBe(0); expect(audits()).toHaveLength(1)
-    expect(day(old)).toMatchObject({ spent: 1, reserved: 2 })
+    expect(day(old)).toMatchObject({ spent: 2, reserved: 0 })
     expect(request(old).state).toBe('unknown')
   })
   it.each([400, 404, 408, 500, 502, 503, 504, 520])('keeps an unproven HTTP %s charged and unknown without another attempt', async (status) => {
-    const r = await reserve()
+    const execution = createImageExecution(budget(), { uid: 'alice', scope: 'production', operation: 'receipt-ocr',
+      key: key(), bodyHash: 'synthetic' }, createImageRequestTime(() => 30000)!)
     const transport = vi.fn(async () => { throw { status } })
     vi.stubGlobal('fetch', transport)
     try {
-      await expect(createImageExecution(budget(), r, Date.now() + 30000).attempt('mock', options => options.fetch('https://transport.invalid/')))
+      await expect(execution.attempt('mock', options => options.fetch('https://transport.invalid/')))
         .rejects.toMatchObject({ code: 'provider-unknown' })
-      await budget().finish(r, 'failed')
-      expect(transport).toHaveBeenCalledOnce(); expect(day(r)).toMatchObject({ spent: 1, reserved: 0 })
-      expect(request(r)).toMatchObject({ state: 'unknown', inFlight: true })
+      await execution.finish('failed')
+      expect(transport).toHaveBeenCalledOnce()
+      const docs = [...store.docs.entries()]
+      expect(docs.find(([path]) => path.startsWith(guardPath('day_')))?.[1]).toMatchObject({ spent: 1, reserved: 0 })
+      expect(docs.find(([path]) => path.startsWith(guardPath('req_')))?.[1]).toMatchObject({ state: 'unknown', inFlight: true })
     } finally { vi.unstubAllGlobals() }
   })
 })
