@@ -1,3 +1,4 @@
+import { imageAiMessages } from '../../services/imageAiTransport'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { ImageUp, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -14,12 +15,13 @@ const inputMessages = {
 } as const
 
 const extractionMessages = {
+  ...imageAiMessages,
   auth: 'Your session could not be verified. Reconnect, then try again.',
   unsupported: inputMessages.unsupported,
   'too-large': inputMessages['too-large'],
   invalid: inputMessages.invalid,
   'not-configured': 'Transaction screenshot extraction is not available yet.',
-  provider: 'Image extraction is temporarily unavailable. Try again later or paste the transactions as text.',
+  provider: 'Image extraction failed. Choose the screenshot again or paste the transactions as text.',
   network: 'Could not reach transaction screenshot extraction. Check your connection and retry.',
   'no-rows': 'Could not detect transaction rows. Choose a screenshot showing the activity list clearly.',
   'too-many': 'This screenshot contains more than 100 rows. Batch Import V1 cannot review it safely.',

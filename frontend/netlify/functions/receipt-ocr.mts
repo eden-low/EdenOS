@@ -1,5 +1,6 @@
 import { createReceiptOcrHandler } from '../../server/receiptOcrHandler'
 import { createReceiptOcrRuntime } from '../../server/receiptOcrRuntime'
-import { createNetlifyLegacyHandler } from '../../server/netlifyLegacyAdapter'
+import { createImageAiFunction } from '../../server/imageAiFunction'
 
-export const handler = createNetlifyLegacyHandler(createReceiptOcrHandler(createReceiptOcrRuntime()))
+const runtime = createReceiptOcrRuntime()
+export const handler = createImageAiFunction(createReceiptOcrHandler(runtime), 'receipt-ocr', runtime)

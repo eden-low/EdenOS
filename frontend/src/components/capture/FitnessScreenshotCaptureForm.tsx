@@ -1,3 +1,4 @@
+import { imageAiMessages } from '../../services/imageAiTransport'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { useEffect, useRef, useState } from 'react'
 import { prepareReceiptImage, ReceiptImageInputError } from '../../services/receiptImage'
@@ -8,6 +9,7 @@ import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
 
 const messages = {
+  ...imageAiMessages,
   unsupported: 'Choose a JPEG, PNG, or WebP screenshot.',
   'too-large': 'This screenshot is too large. Choose a smaller image or enter the exercise manually.',
   invalid: 'This screenshot could not be read. Try another image.',
