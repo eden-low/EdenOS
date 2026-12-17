@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptExtraction'
-import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageScope } from './imageAiBudget'
+import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageRequestState, type ImageScope } from './imageAiBudget'
 import { createImageExecution, imageAiErrorType, until, type ImageExecution } from './imageAiExecution'
 import type { ImageIdentity } from './imageAiRuntime'
 import type { ImageRequestTime } from './imageAiTiming'
@@ -13,9 +13,10 @@ export interface ReceiptOcrDependencies<T = ReceiptExtractionResult> {
   getBudget: () => { budget: ImageAiBudget; scope: ImageScope }
   extract: (input: ReceiptExtractionInput, execution: ImageExecution) => Promise<T>
 }
-function json<T>(status: number, value: T | { code: string }, retryAfter?: number): Response {
+function json<T>(status: number, value: T | { code: string }, retryAfter?: number, requestState?: ImageRequestState): Response {
   return new Response(JSON.stringify(value), { status,
-    headers: { ...responseHeaders, ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}) } })
+    headers: { ...responseHeaders, ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}),
+      ...(requestState ? { 'X-Image-AI-Request-State': requestState } : {}) } })
 }
 function imageType(bytes: Uint8Array): ReceiptExtractionInput['mimeType'] | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
@@ -34,6 +35,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
     const correlation = randomUUID()
     const entered = performance.now()
     let execution: ReturnType<typeof createImageExecution> | undefined
+    let requestState: ImageRequestState | undefined
     let stage = 'auth', outcome: 'done' | 'failed' = 'failed'
     async function work() {
       const result = await (async () => {
@@ -69,7 +71,6 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         execution = createImageExecution(budget, { uid: identity.uid, scope, operation, key,
           bodyHash: digest(`${mimeType}\0${digest(bytes)}`), correlation }, requestTime)
         const result = await dependencies.extract({ image: bytes, mimeType }, execution)
-        requestTime.deadline('model', true)
         outcome = 'done'
         return json(200, result)
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
@@ -78,7 +79,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const previousStage = stage
         stage = 'settlement'
         try {
-          await execution.finish(outcome)
+          requestState = await execution.finish(outcome)
         }
         catch { throw new ImageAiError('budget-unavailable') }
         stage = previousStage
@@ -98,7 +99,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         stage: failure?.stage ?? stage, errorType: failure?.errorType ?? imageAiErrorType(error),
         upstreamStatus: failure?.upstreamStatus, attemptMs: failure?.elapsedMs, elapsedMs: Math.round(performance.now() - entered),
         ...(stage === 'settlement' && execution?.failure ? { attemptFailure: execution.failure } : {}) })
-      return json(safe.status, { code: safe.code }, safe.status === 429 ? safe.retryAfter : undefined)
+      return json(safe.status, { code: safe.code }, safe.retryAfter, safe.requestState ?? requestState)
     }
   }
 }

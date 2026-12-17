@@ -41,8 +41,12 @@ window.fetch=async (url,options)=>{
   const batch={rows:[{date:'2026-12-10',time:'10:00',description:'Synthetic Lunch',amountSen:1400,amountSign:'negative',currency:'MYR',sourceText:'-RM14.00',transactionKind:'payment',dateInferred:false,uncertain:false,issues:[]}],totalVisibleRows:1,partial:false,issues:[]}
   return new Response(JSON.stringify(String(url).endsWith('receipt-ocr')?receipt:String(url).endsWith('fitness-screenshot')?fitness:batch),{status:200,headers:{'Content-Type':'application/json'}})
  }
- const status={ 'request-key':400, 'ai-forbidden':403, 'ai-quota':429, 'request-in-progress':409, 'ai-timeout':504 }[window.imageAiTest.code]??503
- return new Response(JSON.stringify({code:window.imageAiTest.code}),{status,headers:{'Content-Type':'application/json'}})
+ if(window.imageAiTest.code==='network') throw new Error('Synthetic network interruption')
+ const status={ 'request-key':400, 'ai-forbidden':403, 'ai-quota':429, 'ai-busy':429, 'request-in-progress':409, 'ai-timeout':504 }[window.imageAiTest.code]??503
+ const headers={'Content-Type':'application/json'}
+ if(['ai-busy','provider-unknown','request-in-progress'].includes(window.imageAiTest.code)) headers['Retry-After']='2'
+ if(window.imageAiTest.code==='ai-timeout') headers['X-Image-AI-Request-State']='not-sent'
+ return new Response(JSON.stringify({code:window.imageAiTest.code}),{status,headers})
 }
 window.showImageOperation=(operation,code)=>{
  window.imageAiTest={calls:[],code,manual:0,updates:0}
@@ -99,7 +103,7 @@ try {
   for (const width of [390, 1440]) {
     await session.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 })
     for (const operation of ['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot']) {
-      const cases = legacy ? [['request-key', 'temporarily unavailable']] : [['ai-forbidden', 'approved Google accounts'], ['ai-quota', 'allowance is currently unavailable'], ['provider-unknown', 'uncertain outcome'], ['request-in-progress', 'still being processed'], ['request-key', 'Update EdenOS']]
+      const cases = legacy ? [['request-key', 'temporarily unavailable']] : [['ai-forbidden', 'approved Google accounts'], ['ai-quota', 'allowance is currently unavailable'], ['provider-unknown', 'uncertain outcome'], ['request-in-progress', 'still being processed'], ['ai-busy', 'Previous request is still processing'], ['network', 'Check your connection'], ['request-key', 'Update EdenOS']]
       for (const [code, message] of cases) {
         await session.evaluate(`window.showImageOperation(${JSON.stringify(operation)},${JSON.stringify(code)})`)
         await session.waitFor('document.querySelector("input[type=file]") && !document.querySelector("img")', 'fresh image form')
@@ -108,10 +112,21 @@ try {
         const clickLast = `Array.from(document.querySelectorAll('main button')).at(-1).click()`
         await session.evaluate(clickLast)
         await session.waitFor(`document.body.textContent.includes(${JSON.stringify(message)})`, 'friendly guarded error')
-        await session.evaluate(clickLast)
-        await session.waitFor('window.imageAiTest.calls.length===2', 'explicit same-image retry')
+        const waits = ['ai-busy','provider-unknown','request-in-progress'].includes(code)
+        if (waits) {
+          await session.waitFor('document.querySelector("[role=timer]")?.textContent.includes("00:02")', 'live countdown')
+          assert(await session.evaluate('Array.from(document.querySelectorAll("main button")).at(-1).disabled'))
+          await session.evaluate(clickLast)
+          assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
+          await session.waitFor('!document.querySelector("[role=timer]")', 'retry re-enabled after countdown')
+          assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
+          await session.evaluate('window.imageAiTest.code = "network"')
+        }
+        if (code === 'provider-unknown') assert(await session.evaluate('document.body.innerText.includes("Starting a new request may use another")'))
+        await session.evaluate(legacy ? clickLast : `${clickLast};${clickLast}`)
+        await session.waitFor('window.imageAiTest.calls.length===2', 'one explicit retry or new request')
         const check = await session.evaluate(`({sameKey:window.imageAiTest.calls[0].key===window.imageAiTest.calls[1].key,operations:window.imageAiTest.calls.map(x=>x.operation),overflow:document.documentElement.scrollWidth>innerWidth+1,buttons:Array.from(document.querySelectorAll('button')).map(b=>({text:b.textContent,disabled:b.disabled}))})`)
-        assert(check.sameKey)
+        assert.equal(check.sameKey, code !== 'provider-unknown')
         if (legacy) {
           assert.equal(await session.evaluate('window.imageAiTest.calls.every(call=>call.key===undefined)'), true)
           await session.waitFor('document.body.textContent.includes("An EdenOS update is ready")', 'existing PWA update prompt')
@@ -125,7 +140,8 @@ try {
         if (code === 'ai-forbidden') await session.shot(path.join(output, `${width}-${operation}.png`), true)
         await session.evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(operation === 'batch-transactions-screenshot' ? 'Cancel' : 'Enter manually')}).click()`)
         assert.equal(await session.evaluate('window.imageAiTest.manual'), 1)
-        results.push({ width, operation, code, sameRetryKey: !legacy, legacyKeyAbsent: legacy, explicitUpdateOnly: legacy, manualExit: true, noOverflow: true })
+        results.push({ width, operation, code, sameRetryKey: check.sameKey && !legacy, countdown: waits,
+          legacyKeyAbsent: legacy, explicitUpdateOnly: legacy, manualExit: true, noOverflow: true })
       }
     }
     if (!legacy) for (const operation of ['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot']) {
@@ -145,11 +161,12 @@ try {
       await session.waitFor('document.querySelector("img")', 'success preview')
       const readImage = `Array.from(document.querySelectorAll('button')).find(button=>['Continue','Extract Transactions'].includes(button.textContent)&&!button.disabled)`
       await session.evaluate(`${readImage}.click()`)
-      await session.waitFor('document.body.textContent.includes("Choose the image again to start a fresh request")', 'recoverable first upload timeout')
+      await session.waitFor('document.body.textContent.includes("Image reading timed out")', 'recoverable first upload timeout')
       await session.evaluate('window.imageAiTest.code="success"')
-      await session.evaluate(chooseSyntheticImage)
-      await session.waitFor(readImage, 'replacement ready without cooldown')
-      await session.evaluate(`${readImage}.click()`)
+      const startNew = `Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Start new request'&&!button.disabled)`
+      await session.waitFor(startNew, 'start new request immediately with existing image')
+      assert(await session.evaluate('Boolean(document.querySelector("img"))'))
+      await session.evaluate(`${startNew}.click()`)
       if (operation === 'receipt-ocr') {
         await session.waitFor('Array.from(document.querySelectorAll("button")).some(button=>button.textContent==="Review")', 'receipt editable candidate')
         await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Review').click()`)
@@ -170,6 +187,18 @@ try {
       results.push({ width, operation, code: 'success', recoveredFirstTimeout: true, freshUploadKey: true,
         originalReviewReached: true, reviewWithinViewport: true, noRecordConfirmation: true, layout })
     }
+  }
+  if (!legacy) {
+    await session.send('Page.reload')
+    await session.waitFor('window.showImageOperation && !document.querySelector("img")', 'fresh form after reopening')
+    assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 0)
+    await session.evaluate('window.showImageOperation("receipt-ocr","ai-busy")')
+    await session.waitFor('document.querySelector("input[type=file]")', 'ready to reselect image')
+    await session.evaluate(chooseSyntheticImage)
+    await session.waitFor('document.querySelector("img")', 'reopened preview')
+    await session.evaluate('Array.from(document.querySelectorAll("main button")).at(-1).click()')
+    await session.waitFor('document.querySelector("[role=timer]")', 'server restores wait after reopening')
+    results.push({ width: 1440, operation: 'receipt-ocr', code: 'reopen', noAutomaticUpload: true, restoredServerWait: true })
   }
   assert.deepEqual(session.errors, [])
   assert(session.requests.every((url) => url.startsWith(origin) || url.startsWith('data:') || url.startsWith('blob:')))

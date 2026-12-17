@@ -1,4 +1,5 @@
-import { imageAiMessages } from '../../services/imageAiTransport'
+import { imageAiFailureMessage, imageAiMessages } from '../../services/imageAiTransport'
+import { useImageAiRetry } from '../../hooks/useImageAiRetry'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { ImageUp, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -6,6 +7,7 @@ import type { BatchScreenshotCandidateResult } from '../../domain/batchScreensho
 import { BatchScreenshotError, readBatchTransactionScreenshot } from '../../services/batchScreenshotService'
 import { prepareReceiptImage, ReceiptImageInputError } from '../../services/receiptImage'
 import { Button } from '../ui/button'
+import { ImageAiRetryNotice } from '../ui/ImageAiRetryNotice'
 import { InlineError } from '../ui/InlineError'
 
 const inputMessages = {
@@ -21,7 +23,7 @@ const extractionMessages = {
   'too-large': inputMessages['too-large'],
   invalid: inputMessages.invalid,
   'not-configured': 'Transaction screenshot extraction is not available yet.',
-  provider: 'Image extraction failed. Choose the screenshot again or paste the transactions as text.',
+  provider: 'Image extraction failed. Try again with this screenshot or paste the transactions as text.',
   network: 'Could not reach transaction screenshot extraction. Check your connection and retry.',
   'no-rows': 'Could not detect transaction rows. Choose a screenshot showing the activity list clearly.',
   'too-many': 'This screenshot contains more than 100 rows. Batch Import V1 cannot review it safely.',
@@ -35,6 +37,7 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
   const [error, setError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [failed, setFailed] = useState(false)
+  const retry = useImageAiRetry()
   const previewRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const generationRef = useRef(0)
@@ -49,6 +52,7 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
 
   function clearImage() {
     cancelPaste()
+    if (failed) retry.replaceAfterFailure()
     generationRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
@@ -61,6 +65,7 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
   }
 
   async function receiveImage(input: Blob) {
+    if (abortRef.current) return
     clearImage()
     const generation = generationRef.current
     try {
@@ -76,18 +81,19 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
   }
 
   async function extract() {
-    if (!image || reading) return
+    if (!image || abortRef.current || retry.isWaiting()) return
     const controller = new AbortController()
     abortRef.current = controller
     setReading(true)
     setError(null)
     try {
-      const result = await readBatchTransactionScreenshot(image.blob, controller.signal)
+      const result = await readBatchTransactionScreenshot(image.blob, controller.signal, retry.needsNewRequest ? 'new' : 'retry')
       if (!controller.signal.aborted) onContinue(result)
     } catch (cause) {
       if (!controller.signal.aborted) {
+        retry.recordFailure(cause instanceof BatchScreenshotError ? cause : { code: 'network' })
         setFailed(true)
-        setError(cause instanceof BatchScreenshotError ? extractionMessages[cause.code] : extractionMessages.network)
+        setError(cause instanceof BatchScreenshotError ? (imageAiFailureMessage(cause) ?? extractionMessages[cause.code]) : extractionMessages.network)
       }
     } finally {
       if (!controller.signal.aborted) setReading(false)
@@ -113,10 +119,11 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
       <img src={image.previewUrl} alt="Transaction history screenshot preview" className="mx-auto max-h-72 max-w-full object-contain" />
     </div>}
     {error && <InlineError message={error} />}
+    <ImageAiRetryNotice seconds={retry.seconds} needsNewRequest={Boolean(image) && retry.needsNewRequest} />
     <div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
       <Button type="button" variant="ghost" onClick={() => { clearImage(); onCancel() }} disabled={reading}>Cancel</Button>
-      <Button type="button" onClick={() => void extract()} disabled={!image || reading}>
-        {reading ? 'Reading screenshot...' : failed ? 'Retry extraction' : 'Extract Transactions'}
+      <Button type="button" onClick={() => void extract()} disabled={!image || reading || retry.seconds > 0}>
+        {reading ? 'Reading screenshot...' : retry.needsNewRequest ? 'Start new request' : failed ? 'Retry extraction' : 'Extract Transactions'}
       </Button>
     </div>
   </div>

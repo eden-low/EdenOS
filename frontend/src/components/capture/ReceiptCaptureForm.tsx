@@ -1,10 +1,12 @@
-import { imageAiMessages } from '../../services/imageAiTransport'
+import { imageAiFailureMessage, imageAiMessages } from '../../services/imageAiTransport'
+import { useImageAiRetry } from '../../hooks/useImageAiRetry'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { useEffect, useRef, useState } from 'react'
 import { prepareReceiptImage, ReceiptImageInputError } from '../../services/receiptImage'
 import { readReceiptImage, ReceiptOcrError } from '../../services/receiptOcrService'
 import type { ReceiptCandidate } from '../../types/receipt'
 import { Button } from '../ui/button'
+import { ImageAiRetryNotice } from '../ui/ImageAiRetryNotice'
 import { InlineError } from '../ui/InlineError'
 
 const errorMessages = {
@@ -14,7 +16,7 @@ const errorMessages = {
   invalid: 'This image could not be read. Try another photo or enter the expense manually.',
   auth: 'Your session could not be verified. Try again after reconnecting.',
   'not-configured': 'Receipt reading is not available yet. You can enter this expense manually.',
-  provider: 'Receipt reading failed. Choose the receipt image again or enter the expense manually.',
+  provider: 'Receipt reading failed. Keep this image to try again, or enter the expense manually.',
   network: 'Could not reach receipt reading. Check your connection and try again.',
 } as const
 
@@ -38,6 +40,7 @@ export function ReceiptCaptureForm({
   const [error, setError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [hasFailed, setHasFailed] = useState(false)
+  const retry = useImageAiRetry()
   const previewRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const generationRef = useRef(0)
@@ -57,6 +60,7 @@ export function ReceiptCaptureForm({
 
   function clearImage() {
     cancelPaste()
+    if (hasFailed) retry.replaceAfterFailure()
     generationRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
@@ -69,6 +73,7 @@ export function ReceiptCaptureForm({
   }
 
   async function receiveReceiptImage(input: Blob) {
+    if (abortRef.current) return
     clearImage()
     const generation = generationRef.current
     try {
@@ -87,20 +92,21 @@ export function ReceiptCaptureForm({
 
 
   async function handleRead() {
-    if (!image || reading) return
+    if (!image || abortRef.current || retry.isWaiting()) return
     const controller = new AbortController()
     abortRef.current = controller
     setReading(true)
     setError(null)
     try {
-      const candidate = await readReceiptImage(image.blob, controller.signal)
+      const candidate = await readReceiptImage(image.blob, controller.signal, retry.needsNewRequest ? 'new' : 'retry')
       if (controller.signal.aborted) return
       onContinue(candidate)
     } catch (cause) {
       if (controller.signal.aborted) return
+      retry.recordFailure(cause instanceof ReceiptOcrError ? cause : { code: 'network' })
       setHasFailed(true)
       setError(cause instanceof ReceiptOcrError
-        ? errorMessages[cause.code]
+        ? (imageAiFailureMessage(cause) ?? errorMessages[cause.code])
         : errorMessages.network)
     } finally {
       if (!controller.signal.aborted) setReading(false)
@@ -133,11 +139,12 @@ export function ReceiptCaptureForm({
         </div>
       )}
       {error && <InlineError message={error} />}
+      <ImageAiRetryNotice seconds={retry.seconds} needsNewRequest={Boolean(image) && retry.needsNewRequest} />
       <div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <Button type="button" variant="ghost" onClick={() => { clearImage(); onCancel() }} disabled={reading}>Back</Button>
         <Button type="button" variant="secondary" onClick={() => { clearImage(); onManual() }} disabled={reading}>Enter manually</Button>
-        <Button type="button" onClick={() => void handleRead()} disabled={!image || reading}>
-          {reading ? 'Reading receipt...' : hasFailed ? 'Retry' : 'Continue'}
+        <Button type="button" onClick={() => void handleRead()} disabled={!image || reading || retry.seconds > 0}>
+          {reading ? 'Reading receipt...' : retry.needsNewRequest ? 'Start new request' : hasFailed ? 'Retry' : 'Continue'}
         </Button>
       </div>
     </div>

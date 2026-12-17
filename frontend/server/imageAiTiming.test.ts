@@ -91,6 +91,29 @@ describe('platform-bound OCR lifecycle', () => {
     await vi.advanceTimersByTimeAsync(23000)
     expect((await result).status).toBe(200)
   })
+  it('makes a near-deadline native fetch fit by saving one admission read round', async () => {
+    const s = setup(), transact = s.store.transact.bind(s.store)
+    let readRounds = 0
+    vi.spyOn(s.store, 'transact').mockImplementationOnce(work => transact(tx => work({
+      ...tx,
+      get: async path => { readRounds++; await wait(500); return tx.get(path) },
+      getAll: async paths => { readRounds++; await wait(500); return tx.getAll(paths) },
+    })))
+    const transport = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await wait(19250)
+      return Response.json({ synthetic: true })
+    })
+    vi.stubGlobal('fetch', transport)
+    s.provider.mockImplementationOnce(async options => (await options.fetch(transportUrl)).json())
+    const result = createReceiptOcrHandler(s.deps)(s.request(), clock(30000))
+    await vi.advanceTimersByTimeAsync(21001)
+    expect((await result).status).toBe(200)
+    expect(readRounds).toBe(3)
+    expect(19250 + readRounds * 500).toBeLessThan(21000)
+    expect(19250 + (readRounds + 1) * 500).toBeGreaterThan(21000)
+    expect(transport).toHaveBeenCalledOnce()
+    expect(s.entries()).toMatchObject([{ state: 'done', started: 1, reserved: 0 }])
+  })
   it('ends a hanging native request at the shared deadline without retry or refund', async () => {
     const s = setup()
     let signal: AbortSignal | undefined
@@ -143,7 +166,7 @@ describe('platform-bound OCR lifecycle', () => {
     const handler = createReceiptOcrHandler(s.deps)
     expect((await handler(s.request(), clock(30000))).status).toBe(503)
     expect(s.provider).not.toHaveBeenCalled()
-    expect(s.entries()).toMatchObject([{ state: 'failed', started: 1, inFlight: false, reserved: 0 }])
+    expect(s.entries()).toMatchObject([{ state: 'failed', started: 1, inFlight: false, reserved: 0, terminalOutcome: 'not-sent' }])
     expect((await handler(s.request(), clock(30000))).status).toBe(200)
     expect(s.provider).toHaveBeenCalledOnce()
     const day = [...s.store.docs.entries()].find(([key]) => key.startsWith(guardPath('day_')))![1]

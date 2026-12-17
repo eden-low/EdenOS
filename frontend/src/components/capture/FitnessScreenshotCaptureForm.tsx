@@ -1,4 +1,5 @@
-import { imageAiMessages } from '../../services/imageAiTransport'
+import { imageAiFailureMessage, imageAiMessages } from '../../services/imageAiTransport'
+import { useImageAiRetry } from '../../hooks/useImageAiRetry'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { useEffect, useRef, useState } from 'react'
 import { prepareReceiptImage, ReceiptImageInputError } from '../../services/receiptImage'
@@ -6,6 +7,7 @@ import { readFitnessScreenshot } from '../../services/fitnessScreenshotService'
 import { ReceiptOcrError } from '../../services/receiptOcrService'
 import type { FitnessScreenshotCandidate } from '../../types/fitnessScreenshot'
 import { Button } from '../ui/button'
+import { ImageAiRetryNotice } from '../ui/ImageAiRetryNotice'
 import { InlineError } from '../ui/InlineError'
 
 const messages = {
@@ -29,6 +31,7 @@ export function FitnessScreenshotCaptureForm({ onContinue, onCancel, onManual, o
   const [error, setError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [failed, setFailed] = useState(false)
+  const retry = useImageAiRetry()
   const previewRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const generationRef = useRef(0)
@@ -44,6 +47,7 @@ export function FitnessScreenshotCaptureForm({ onContinue, onCancel, onManual, o
 
   function clearImage() {
     cancelPaste()
+    if (failed) retry.replaceAfterFailure()
     generationRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
@@ -53,6 +57,7 @@ export function FitnessScreenshotCaptureForm({ onContinue, onCancel, onManual, o
   }
 
   async function receiveImage(input: Blob) {
+    if (abortRef.current) return
     clearImage()
     const generation = generationRef.current
     try {
@@ -69,17 +74,18 @@ export function FitnessScreenshotCaptureForm({ onContinue, onCancel, onManual, o
 
 
   async function handleRead() {
-    if (!image || reading) return
+    if (!image || abortRef.current || retry.isWaiting()) return
     const controller = new AbortController()
     abortRef.current = controller
     setReading(true); setError(null)
     try {
-      const candidate = await readFitnessScreenshot(image.blob, controller.signal)
+      const candidate = await readFitnessScreenshot(image.blob, controller.signal, retry.needsNewRequest ? 'new' : 'retry')
       if (!controller.signal.aborted) onContinue(candidate)
     } catch (cause) {
       if (!controller.signal.aborted) {
+        retry.recordFailure(cause instanceof ReceiptOcrError ? cause : { code: 'network' })
         setFailed(true)
-        setError(cause instanceof ReceiptOcrError ? messages[cause.code] : messages.network)
+        setError(cause instanceof ReceiptOcrError ? (imageAiFailureMessage(cause) ?? messages[cause.code]) : messages.network)
       }
     } finally {
       if (!controller.signal.aborted) setReading(false)
@@ -104,11 +110,12 @@ export function FitnessScreenshotCaptureForm({ onContinue, onCancel, onManual, o
       <img src={image.previewUrl} alt="Fitness screenshot preview" className="mx-auto max-h-64 max-w-full object-contain" />
     </div>}
     {error && <InlineError message={error} />}
+    <ImageAiRetryNotice seconds={retry.seconds} needsNewRequest={Boolean(image) && retry.needsNewRequest} />
     <div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
       <Button type="button" variant="ghost" onClick={() => { clearImage(); onCancel() }} disabled={reading}>Back</Button>
       <Button type="button" variant="secondary" onClick={() => { clearImage(); onManual() }} disabled={reading}>Enter manually</Button>
-      <Button type="button" onClick={() => void handleRead()} disabled={!image || reading}>
-        {reading ? 'Reading workout…' : failed ? 'Retry' : 'Continue'}
+      <Button type="button" onClick={() => void handleRead()} disabled={!image || reading || retry.seconds > 0}>
+        {reading ? 'Reading workout…' : retry.needsNewRequest ? 'Start new request' : failed ? 'Retry' : 'Continue'}
       </Button>
     </div>
   </div>

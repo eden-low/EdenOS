@@ -1,4 +1,4 @@
-import { ImageAiError, imageRequestOwner, type DispatchPermit, type ImageAdmission, type ImageAiBudget } from './imageAiBudget'
+import { ImageAiError, imageRequestOwner, retrySeconds, type DispatchPermit, type ImageAdmission, type ImageAiBudget, type ImageRequestState } from './imageAiBudget'
 import { remainingUntil, type ImageRequestTime } from './imageAiTiming'
 
 export interface ModelCallOptions { signal: AbortSignal; fetch: typeof fetch }
@@ -92,7 +92,8 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
       const started = performance.now(), wallStart = Date.now()
       const controller = new AbortController()
       let stage = fallback ? 'fallback-admission' : 'admission'
-      let sendOpen = false, enteredTransport = false
+      let sendOpen = false, enteredTransport = false, providerEnded = false
+      let cooldownLeft: (() => number) | undefined
       let upstreamStatus: number | undefined
       try {
         const admissionDeadline = check()
@@ -106,12 +107,14 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
         const authorized = permit
         if (authorized.owner !== owner.owner || authorized.requestId !== owner.requestId ||
           authorized.attempt !== latestAttempt || !Number.isFinite(authorized.validForMs)) throw new ImageAiError('budget-unavailable')
+        const acknowledgedAt = performance.now()
+        cooldownLeft = () => authorized.cooldownRemainingMs - (performance.now() - acknowledgedAt)
         const windowDeadline = check()
         const permitLeft = () => authorized.validForMs - Math.max(performance.now() - started, Date.now() - wallStart)
         if (permitLeft() <= 0) throw new ImageAiError('ai-timeout', 504)
         stage = 'sdk'
         sendOpen = true
-        const result = await withDeadline(windowDeadline, tighten => {
+        const result = await withDeadline(windowDeadline, async tighten => {
           const fetchOnce: typeof fetch = async (request, init) => {
             if (!sendOpen || closed) throw new ImageAiError('request-conflict', 409)
             sendOpen = false
@@ -126,20 +129,27 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
             stage = 'response'
             return response
           }
-          return call({ signal: controller.signal, fetch: fetchOnce })
+          try {
+            const value = await call({ signal: controller.signal, fetch: fetchOnce })
+            providerEnded = true
+            return value
+          } catch (error) {
+            providerEnded = knownProviderResponse(error) &&
+              (!enteredTransport || upstreamStatus === (error as { status: number }).status)
+            throw error
+          }
         })
         outcome = 'ended'
         return result
       } catch (error) {
-        const terminal = knownProviderResponse(error) &&
-          (!enteredTransport || upstreamStatus === (error as { status: number }).status)
-        if (enteredTransport) outcome = terminal ? 'ended' : 'unknown'
-        else if (terminal && permit?.attempt === latestAttempt) outcome = 'ended'
+        if (enteredTransport) outcome = providerEnded ? 'ended' : 'unknown'
+        else if (providerEnded && permit?.attempt === latestAttempt) outcome = 'ended'
         if (stage === 'admission' && error instanceof ImageAiError &&
           error.code !== 'ai-timeout' && error.code !== 'budget-unavailable') settlementNeeded = false
         failure = { stage, errorType: imageAiErrorType(error), upstreamStatus, elapsedMs: Math.round(performance.now() - started) }
         if (outcome === 'unknown') {
-          throw new ImageAiError('provider-unknown', error instanceof ImageAiError && error.code === 'ai-timeout' ? 504 : 503)
+          throw new ImageAiError('provider-unknown', error instanceof ImageAiError && error.code === 'ai-timeout' ? 504 : 503,
+            cooldownLeft ? retrySeconds(cooldownLeft()) : undefined, 'unknown')
         }
         throw error
       } finally {
@@ -149,12 +159,13 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
         controller.abort()
       }
     },
-    async finish(state: 'done' | 'failed') {
+    async finish(state: 'done' | 'failed'): Promise<ImageRequestState | undefined> {
       closed = true
       if (running) throw new ImageAiError('budget-unavailable')
       if (!settlementNeeded) return
       await until(budget.finish(owner, state, { latestAttempt, confirmedAttempt: permit?.attempt ?? 0, outcome, admission: input }),
         time.deadline('response'))
+      return outcome === 'unsent' ? 'not-sent' : outcome
     },
   }
 }
