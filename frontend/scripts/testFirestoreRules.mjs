@@ -185,6 +185,15 @@ try {
   await assertSucceeds(getCountFromServer(collection(anonymousUser, 'users/anonymous-user/expenses')))
   await assertFails(setDoc(doc(bob, 'users/alice/weeklyReviews/2026-09-21'), review))
   await assertFails(setDoc(doc(alice, 'users/alice/weeklyReviews/too-long'), { ...review, wentWell: 'x'.repeat(2001) }))
+  // Server-only AI policy/usage paths must remain unreadable and unwritable even to their UID.
+  for (const context of [alice, bob, anonymousUser, guest]) {
+    for (const id of ['policy', 'leases', 'day_2026-12-09', 'month_2026-12', 'uid_alice_2026-12-09', 'req_example', 'recovery_example', 'retirement_example']) {
+      await assertFails(getDoc(doc(context, '_imageAiGuard', id)))
+      await assertFails(setDoc(doc(context, '_imageAiGuard', id), { spent: 0, enabled: true }))
+      await assertFails(deleteDoc(doc(context, '_imageAiGuard', id)))
+    }
+    await assertFails(getDocs(collection(context, '_imageAiGuard')))
+  }
   process.stdout.write('Firestore ownership, catalogue, progress, Finance rules, goals, budgets, allocations, Weekly Reviews, settings, and body measurements rules passed.\n')
 } finally {
   await environment.cleanup()

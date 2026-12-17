@@ -1,3 +1,4 @@
+import { mayFallback, type ImageExecution, type ModelCallOptions } from './imageAiExecution'
 import { detectCurrency, amountFromEvidence } from '../src/domain/currencyConversion'
 import { combineLocalDateTime } from '../src/lib/date'
 import { parseRinggitToSen } from '../src/lib/format'
@@ -11,7 +12,7 @@ export interface ReceiptExtractionInput {
 }
 
 export interface ReceiptExtractionProvider {
-  extract(input: ReceiptExtractionInput, model: string): Promise<unknown>
+  extract(input: ReceiptExtractionInput, model: string, options?: ModelCallOptions): Promise<unknown>
 }
 
 export interface ValidatedReceiptExtraction {
@@ -119,17 +120,7 @@ export function receiptModelConfig(env: NodeJS.ProcessEnv): ReceiptModelConfig {
   }
 }
 
-export function isRecoverableProviderError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false
-  const details = error as { status?: unknown; code?: unknown; message?: unknown }
-  if ([404, 429, 500, 502, 503, 504].includes(Number(details.status))) return true
-  if (typeof details.code === 'string' &&
-      /^(?:RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|NOT_FOUND)$/.test(details.code)) return true
-  if (error instanceof TypeError && typeof details.message === 'string' &&
-      /(?:fetch failed|network|timed? out)/i.test(details.message)) return true
-  return typeof details.message === 'string' &&
-    /(?:RESOURCE_EXHAUSTED|model (?:is )?(?:temporarily )?(?:unavailable|not found))/i.test(details.message)
-}
+export const isRecoverableProviderError = mayFallback
 
 function normalized(value: ValidatedReceiptExtraction, fallbackUsed: boolean): ReceiptExtractionResult {
   return { ...(value.currency ? { currency: value.currency } : {}), ...(value.originalAmount ? { originalAmount: value.originalAmount } : {}), merchant: value.merchant, amountSen: value.amountSen, receiptDate: value.receiptDate,
@@ -140,9 +131,13 @@ export async function extractReceipt(
   provider: ReceiptExtractionProvider,
   input: ReceiptExtractionInput,
   models: ReceiptModelConfig,
+  execution?: ImageExecution,
 ): Promise<ReceiptExtractionResult> {
+  const invoke = (model: string) => execution
+    ? execution.attempt(model, (options) => provider.extract(input, model, options))
+    : provider.extract(input, model)
   try {
-    return normalized(validateReceiptExtraction(await provider.extract(input, models.primary)), false)
+    return normalized(validateReceiptExtraction(await invoke(models.primary)), false)
   } catch (error) {
     if (!isRecoverableProviderError(error)) throw error
     const details = error as { status?: unknown; code?: unknown }
@@ -153,7 +148,7 @@ export async function extractReceipt(
   }
 
   try {
-    return normalized(validateReceiptExtraction(await provider.extract(input, models.fallback)), true)
+    return normalized(validateReceiptExtraction(await invoke(models.fallback)), true)
   } catch (error) {
     if (!isRecoverableProviderError(error)) throw error
     throw new ReceiptExtractionUnavailableError()

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const auth = vi.hoisted(() => ({ currentUser: null as null | { getIdToken: () => Promise<string> } }))
+const auth = vi.hoisted(() => ({ currentUser: null as null | { uid: string; getIdToken: () => Promise<string> } }))
 vi.mock('../lib/firebase', () => ({ firebaseInitialization: { status: 'ready', services: { auth } } }))
 
 import { readFitnessScreenshot } from './fitnessScreenshotService'
@@ -12,7 +12,7 @@ const result = {
   reportedTotalCaloriesKcal: null, reportedAverageHeartRateBpm: null, reportedSteps: null,
   stepsScope: 'none', metricsSource: 'Apple Fitness', multipleWorkouts: false, uncertain: false,
 }
-beforeEach(() => { auth.currentUser = { getIdToken: async () => 'id-token' }; vi.restoreAllMocks() })
+beforeEach(() => { auth.currentUser = { uid: 'alice', getIdToken: async () => 'id-token' }; vi.restoreAllMocks() })
 
 describe('fitness screenshot browser boundary', () => {
   it('sends a Firebase token and image to the same-origin server endpoint', async () => {
@@ -21,7 +21,7 @@ describe('fitness screenshot browser boundary', () => {
     expect(candidate).toMatchObject({ activity: 'Running', reportedActiveCaloriesKcal: 382 })
     const [url, options] = fetchMock.mock.calls[0]
     expect(url).toBe('/.netlify/functions/fitness-screenshot')
-    expect(options?.headers).toEqual({ Authorization: 'Bearer id-token' })
+    expect(options?.headers).toEqual({ Authorization: 'Bearer id-token', 'Idempotency-Key': expect.stringMatching(/^\d{13}\.[0-9a-f-]{36}$/) })
     expect(options?.body).toBeInstanceOf(FormData)
   })
 

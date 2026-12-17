@@ -1,3 +1,4 @@
+import { imageAiMessages } from '../../services/imageAiTransport'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { useEffect, useRef, useState } from 'react'
 import { prepareReceiptImage, ReceiptImageInputError } from '../../services/receiptImage'
@@ -7,12 +8,13 @@ import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
 
 const errorMessages = {
+  ...imageAiMessages,
   unsupported: 'Choose a JPEG, PNG, or WebP receipt image.',
   'too-large': 'This image is too large to read. Choose a smaller photo or enter the expense manually.',
   invalid: 'This image could not be read. Try another photo or enter the expense manually.',
   auth: 'Your session could not be verified. Try again after reconnecting.',
   'not-configured': 'Receipt reading is not available yet. You can enter this expense manually.',
-  provider: 'Receipt reading is temporarily unavailable. Try again or enter manually.',
+  provider: 'Receipt reading failed. Choose the receipt image again or enter the expense manually.',
   network: 'Could not reach receipt reading. Check your connection and try again.',
 } as const
 

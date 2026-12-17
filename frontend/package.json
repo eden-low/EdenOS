@@ -14,6 +14,7 @@
     "sync:animes": "tsx scripts/syncAnimes.ts",
     "test": "vitest run",
     "test:rules": "node scripts/testFirestoreRules.mjs",
+    "test:image-ai-emulator": "tsx scripts/testImageAiBudget.ts",
     "preview": "vite preview"
   },
   "dependencies": {

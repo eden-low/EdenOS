@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { getIdToken, auth } = vi.hoisted(() => ({
   getIdToken: vi.fn(async () => 'id-token'),
-  auth: { currentUser: null as null | { getIdToken: () => Promise<string> } },
+  auth: { currentUser: null as null | { uid: string; getIdToken: () => Promise<string> } },
 }))
 vi.mock('../lib/firebase', () => ({ firebaseInitialization: {
   status: 'ready', services: { auth },
@@ -11,7 +11,7 @@ vi.mock('../lib/firebase', () => ({ firebaseInitialization: {
 import { readReceiptImage, ReceiptOcrError } from './receiptOcrService'
 
 beforeEach(() => {
-  auth.currentUser = { getIdToken }
+  auth.currentUser = { uid: 'alice', getIdToken }
   getIdToken.mockClear()
   vi.restoreAllMocks()
 })
@@ -27,7 +27,7 @@ describe('receipt OCR browser boundary', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
     const [url, options] = fetchMock.mock.calls[0]
     expect(url).toBe('/.netlify/functions/receipt-ocr')
-    expect(options?.headers).toEqual({ Authorization: 'Bearer id-token' })
+    expect(options?.headers).toEqual({ Authorization: 'Bearer id-token', 'Idempotency-Key': expect.stringMatching(/^\d{13}\.[0-9a-f-]{36}$/) })
     expect(options?.body).toBeInstanceOf(FormData)
     expect(options?.cache).toBe('no-store')
   })

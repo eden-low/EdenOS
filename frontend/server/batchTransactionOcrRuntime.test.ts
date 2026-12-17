@@ -1,3 +1,4 @@
+import { unitImageExecution } from './testSupport/imageAi'
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReceiptExtractionInput } from './receiptExtraction'
@@ -29,9 +30,9 @@ describe('batch transaction screenshot server runtime', () => {
   it('normalizes a multi-row response before returning it to the browser', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'server-test-key')
     mocked.extract.mockResolvedValue(valid)
-    const result = await createBatchTransactionOcrRuntime().extract(input)
+    const result = await createBatchTransactionOcrRuntime().extract(input, unitImageExecution)
     expect(result.rows[0]).toMatchObject({ amountSen: 1400, dispositionSuggestion: 'expense' })
-    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite')
+    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite', expect.objectContaining({ timeoutMs: expect.any(Number) }))
   })
 
   it('uses one bounded fallback when the primary response is malformed', async () => {
@@ -39,7 +40,7 @@ describe('batch transaction screenshot server runtime', () => {
     mocked.extract.mockResolvedValueOnce({ invalid: true }).mockResolvedValueOnce(valid)
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
-      expect((await createBatchTransactionOcrRuntime().extract(input)).rows).toHaveLength(1)
+      expect((await createBatchTransactionOcrRuntime().extract(input, unitImageExecution)).rows).toHaveLength(1)
       expect(mocked.extract.mock.calls.map((call) => call[1])).toEqual(['gemini-3.1-flash-lite', 'gemini-3.6-flash'])
     } finally { warning.mockRestore() }
   })
@@ -49,7 +50,7 @@ describe('batch transaction screenshot server runtime', () => {
     mocked.extract.mockResolvedValue({ rows: [], totalVisibleRows: 0, partial: false, issues: [] })
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
-      expect(await createBatchTransactionOcrRuntime().extract(input)).toMatchObject({ rows: [], totalVisibleRows: 0 })
+      expect(await createBatchTransactionOcrRuntime().extract(input, unitImageExecution)).toMatchObject({ rows: [], totalVisibleRows: 0 })
       expect(mocked.extract).toHaveBeenCalledTimes(2)
     } finally { warning.mockRestore() }
   })
