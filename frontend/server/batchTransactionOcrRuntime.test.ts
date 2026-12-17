@@ -32,7 +32,8 @@ describe('batch transaction screenshot server runtime', () => {
     mocked.extract.mockResolvedValue(valid)
     const result = await createBatchTransactionOcrRuntime().extract(input, unitImageExecution)
     expect(result.rows[0]).toMatchObject({ amountSen: 1400, dispositionSuggestion: 'expense' })
-    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite', expect.objectContaining({ timeoutMs: expect.any(Number) }))
+    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite',
+      expect.objectContaining({ signal: expect.any(AbortSignal), fetch: expect.any(Function) }))
   })
 
   it('uses one bounded fallback when the primary response is malformed', async () => {

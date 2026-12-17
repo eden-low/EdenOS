@@ -18,12 +18,14 @@ function request(token: string | null = 'valid', bytes: Uint8Array = png, type =
   })
 }
 
-function dependencies(): ReceiptOcrDependencies {
+function dependencies() {
   const store = new MemoryGuardStore(); store.docs.set(guardPath('policy'), testImagePolicy() as unknown as Record<string, unknown>)
-  return { verifyToken: vi.fn(async (token) => token === 'valid' ? { uid: 'alice', google: true } : null), isConfigured: () => true,
+  const model = vi.fn(async () => ({ merchant: 'SHOP', amountSen: 123, receiptDate: null,
+    category: 'shopping' as const, amountIssue: null, fallbackUsed: false }))
+  const deps: ReceiptOcrDependencies = { verifyToken: vi.fn(async (token) => token === 'valid' ? { uid: 'alice', google: true } : null), isConfigured: () => true,
     getBudget: () => ({ scope: 'production', budget: createImageAiBudget(store) }),
-    extract: vi.fn(async (_input, execution) => execution.attempt('mock', async () => ({ merchant: 'SHOP', amountSen: 123, receiptDate: null,
-      category: 'shopping' as const, amountIssue: null, fallbackUsed: false }))) }
+    extract: vi.fn(async (_input, execution) => execution.attempt('mock', model)) }
+  return { ...deps, model }
 }
 
 describe('receipt OCR endpoint', () => {
@@ -82,14 +84,14 @@ describe('three paid image endpoint guards', () => {
     expect((await handler(request())).status).toBe(403)
     deps.verifyToken = async () => ({ uid: 'not-approved', google: true })
     expect((await handler(request())).status).toBe(403)
-    expect(deps.extract).not.toHaveBeenCalled()
+    expect(deps.model).not.toHaveBeenCalled()
     deps.verifyToken = async () => ({ uid: 'alice', google: true })
     const key = `${Date.now()}.${randomUUID()}`
     expect((await handler(request('valid', png, 'image/png', key))).status).toBe(200)
     const replay = await handler(request('valid', png, 'image/png', key))
     expect(replay.status).toBe(409)
     expect(await replay.json()).toEqual({ code: 'request-processed' })
-    expect(deps.extract).toHaveBeenCalledOnce()
+    expect(deps.model).toHaveBeenCalledOnce()
   })
   it('rejects old clients with no key before creating budget records', async () => {
     const deps = dependencies(), get = vi.fn(deps.getBudget); deps.getBudget = get
@@ -100,19 +102,19 @@ describe('three paid image endpoint guards', () => {
   it('rejects quota and storage failure before model access', async () => {
     const deps = dependencies(), context = deps.getBudget()
     deps.getBudget = () => context
-    vi.spyOn(context.budget, 'reserve').mockRejectedValueOnce(new ImageAiError('ai-quota', 429))
+    vi.spyOn(context.budget, 'admit').mockRejectedValueOnce(new ImageAiError('ai-quota', 429))
       .mockRejectedValueOnce(new ImageAiError('budget-unavailable'))
     const h = createReceiptOcrHandler(deps)
     expect((await h(request())).status).toBe(429)
     expect((await h(request())).status).toBe(503)
-    expect(deps.extract).not.toHaveBeenCalled()
+    expect(deps.model).not.toHaveBeenCalled()
   })
-  it('bounds hanging authentication to preflight and never initializes a budget', async () => {
+  it('bounds hanging authentication to the model deadline without initializing a budget', async () => {
     vi.useFakeTimers()
     const deps = dependencies(), get = vi.fn(deps.getBudget); deps.getBudget = get
     deps.verifyToken = async () => new Promise(() => undefined)
     const result = createReceiptOcrHandler(deps)(request())
-    await vi.advanceTimersByTimeAsync(8001)
+    await vi.advanceTimersByTimeAsync(41001)
     expect((await result).status).toBe(504)
     expect(get).not.toHaveBeenCalled()
   })
