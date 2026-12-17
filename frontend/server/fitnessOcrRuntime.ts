@@ -24,7 +24,7 @@ export function createFitnessOcrRuntime(): ImageOcrRuntime<FitnessExtractionResp
       // Receipt's working primary remains a bounded fallback for Fitness.
       for (const [role, model] of [['primary', fitnessPrimaryModel], ['fallback', models.primary]] as const) {
         try {
-          const result = normalizeFitnessExtractionResponse(await execution.attempt(model, (options) => provider(input, model, options), 12000))
+          const result = normalizeFitnessExtractionResponse(await execution.attempt(model, (options) => provider(input, model, options)))
           if (result) {
             if (result.discardedFields.length) {
               console.warn('Fitness extraction discarded ambiguous fields',

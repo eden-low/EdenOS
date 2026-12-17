@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptExtraction'
-import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageScope, type Reservation } from './imageAiBudget'
-import { createImageExecution, until, type ImageExecution } from './imageAiExecution'
+import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageScope } from './imageAiBudget'
+import { createImageExecution, imageAiErrorType, until, type ImageExecution } from './imageAiExecution'
 import type { ImageIdentity } from './imageAiRuntime'
 import type { ImageRequestTime } from './imageAiTiming'
 
@@ -32,18 +32,21 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
     if (!time) return json(503, { code: 'ai-timeout' })
     const requestTime = time
     const correlation = randomUUID()
-    let handle: Reservation | undefined, budget: ImageAiBudget | undefined, outcome: 'done' | 'failed' = 'failed'
+    const entered = performance.now()
+    let execution: ReturnType<typeof createImageExecution> | undefined
+    let stage = 'auth', outcome: 'done' | 'failed' = 'failed'
     async function work() {
       const result = await (async () => {
         let identity: ImageIdentity | null
         try {
-          const authDeadline = requestTime.deadline('preflight', true)
+          const authDeadline = requestTime.deadline('model', true)
           identity = await until(dependencies.verifyToken(authToken), authDeadline)
         }
         catch (error) { if (error instanceof ImageAiError) throw error; return json(401, { code: 'auth' }) }
         if (!identity) return json(401, { code: 'auth' })
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
         if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
+        stage = 'body'
         const key = request.headers.get('Idempotency-Key') ?? ''
         if (!/^\d{13}\.[0-9a-f-]{36}$/i.test(key)) return json(400, { code: 'request-key' })
         if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('multipart/form-data')) return json(415, { code: 'unsupported' })
@@ -51,35 +54,34 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (Number.isFinite(length) && length > MAX_IMAGE_BYTES + 8192) return json(413, { code: 'too-large' })
         let image: FormDataEntryValue | null
         try {
-          const bodyDeadline = requestTime.deadline('preflight', true)
+          const bodyDeadline = requestTime.deadline('model', true)
           image = (await until(request.formData(), bodyDeadline)).get('image')
         }
         catch (error) { if (error instanceof ImageAiError) throw error; return json(400, { code: 'invalid' }) }
         if (!(image instanceof Blob) || !image.size) return json(400, { code: 'invalid' })
         if (image.size > MAX_IMAGE_BYTES) return json(413, { code: 'too-large' })
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type)) return json(415, { code: 'unsupported' })
-        const imageDeadline = requestTime.deadline('preflight', true)
+        const imageDeadline = requestTime.deadline('model', true)
         const bytes = new Uint8Array(await until(image.arrayBuffer(), imageDeadline)), mimeType = imageType(bytes)
         if (!mimeType || mimeType !== image.type) return json(400, { code: 'invalid' })
-        const preflight = requestTime.deadline('preflight', true)
-        const context = dependencies.getBudget(); budget = context.budget
-        handle = await until(budget.reserve({ uid: identity.uid, scope: context.scope, operation, key,
-          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), remainingMs: requestTime.deadline('model', true) - Date.now(),
-          preflight: { deadline: preflight, check: () => requestTime.deadline('preflight', true) }, correlation }), preflight)
-        requestTime.deadline('preflight', true)
-        const modelDeadline = requestTime.deadline('model', true)
-        const result = await until(dependencies.extract({ image: bytes, mimeType }, createImageExecution(budget, handle, requestTime)), modelDeadline)
+        stage = 'extraction'
+        const { budget, scope } = dependencies.getBudget()
+        execution = createImageExecution(budget, { uid: identity.uid, scope, operation, key,
+          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), correlation }, requestTime)
+        const result = await dependencies.extract({ image: bytes, mimeType }, execution)
         requestTime.deadline('model', true)
         outcome = 'done'
         return json(200, result)
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
       // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。
-      if (handle && budget) {
+      if (execution) {
+        const previousStage = stage
+        stage = 'settlement'
         try {
-          const settlementDeadline = requestTime.deadline('response')
-          await until(budget.finish(handle, outcome), settlementDeadline)
+          await execution.finish(outcome)
         }
         catch { throw new ImageAiError('budget-unavailable') }
+        stage = previousStage
       }
       if (!result.ok) throw result.error
       requestTime.deadline('response', true)
@@ -91,8 +93,11 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
     }
     catch (error) {
       const safe = error instanceof ImageAiError ? error : new ImageAiError('provider')
+      const failure = stage !== 'settlement' ? execution?.failure : undefined
       console.warn('Image AI request stopped', { correlation, operation, code: safe.code, status: safe.status,
-        ...(handle ? { requestId: handle.requestId } : {}) })
+        stage: failure?.stage ?? stage, errorType: failure?.errorType ?? imageAiErrorType(error),
+        upstreamStatus: failure?.upstreamStatus, attemptMs: failure?.elapsedMs, elapsedMs: Math.round(performance.now() - entered),
+        ...(stage === 'settlement' && execution?.failure ? { attemptFailure: execution.failure } : {}) })
       return json(safe.status, { code: safe.code }, safe.status === 429 ? safe.retryAfter : undefined)
     }
   }

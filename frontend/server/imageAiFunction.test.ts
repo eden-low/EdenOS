@@ -110,7 +110,7 @@ describe('same-function runtime diagnostic capability gate', () => {
   it('captures native timing before passing normal OCR through the adapter', async () => {
     const s = setup(), remaining = vi.fn(() => 30000)
     await s.handler(event({ headers: {} }), { getRemainingTimeInMillis: remaining })
-    expect(s.ocr).toHaveBeenCalledWith(expect.any(Request), expect.objectContaining({ beforeAttempt: expect.any(Function) }))
+    expect(s.ocr).toHaveBeenCalledWith(expect.any(Request), expect.objectContaining({ deadline: expect.any(Function) }))
     expect(s.inspect).not.toHaveBeenCalled()
   })
 })

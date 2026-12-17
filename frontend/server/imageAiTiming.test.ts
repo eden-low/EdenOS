@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createImageRequestTime } from './imageAiTiming'
 import { createReceiptOcrHandler } from './receiptOcrHandler'
 import { createImageAiBudget, guardPath } from './imageAiBudget'
-import { createImageExecution, mayFallback, type ModelCallOptions } from './imageAiExecution'
+import { type ImageExecution, type ModelCallOptions, mayFallback } from './imageAiExecution'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -12,199 +12,199 @@ function clock(milliseconds: number) {
   const entered = performance.now()
   return createImageRequestTime(() => milliseconds - (performance.now() - entered))!
 }
-function setup(milliseconds = 30000) {
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+const transportUrl = 'https://transport.invalid/'
+function setup() {
   vi.useFakeTimers()
   const store = new MemoryGuardStore()
   store.docs.set(guardPath('policy'), testImagePolicy() as unknown as Record<string, unknown>)
   const budget = createImageAiBudget(store)
-  const provider = vi.fn(async (_options?: ModelCallOptions) => ({ synthetic: true }))
+  const provider = vi.fn(async (_options: ModelCallOptions) => ({ synthetic: true }))
   const deps = { verifyToken: vi.fn(async () => ({ uid: 'alice', google: true })), isConfigured: () => true,
     getBudget: vi.fn(() => ({ budget, scope: 'production' as const })),
-    extract: async (_input: unknown, execution: ReturnType<typeof createImageExecution>) => execution.attempt('mock', provider) }
+    extract: async (_input: unknown, execution: ImageExecution) => execution.attempt('mock', provider) }
   const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
   const body = new FormData(), image = new Blob([bytes], { type: 'image/png' })
   vi.spyOn(Blob.prototype, 'arrayBuffer').mockResolvedValue(bytes.buffer)
   body.append('image', image, 'synthetic.png')
   const request = () => {
     const req = new Request('https://example.invalid/', { method: 'POST', body,
-      headers: { Authorization: 'Bearer synthetic', 'Idempotency-Key': `${store.now}.${randomUUID()}` } })
+      headers: { Authorization: 'Bearer synthetic', 'Idempotency-Key': store.now + '.' + randomUUID() } })
     vi.spyOn(req, 'formData').mockResolvedValue(body)
     return req
   }
-  return { store, budget, deps, provider, request, time: clock(milliseconds) }
+  const entries = () => [...store.docs.entries()].filter(([key]) => key.startsWith(guardPath('req_'))).map(([, value]) => value)
+  return { store, budget, deps, provider, request, entries }
 }
-const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
-const notFound = { status: 404, message: JSON.stringify({ error: { code: 404, status: 'NOT_FOUND' } }) }
-describe('native invocation dynamic budget', () => {
-  it.each([30000, 60000])('reserves model, accounting, settlement and response margins for %sms', ms => {
-    vi.useFakeTimers(); const time = clock(ms)
-    expect(time.deadline('response') - Date.now()).toBe(ms === 30000 ? 25000 : 45000)
-    expect(time.deadline('preflight') - Date.now()).toBe(ms === 30000 ? 4000 : 8000)
-    expect(time.deadline('model') - Date.now()).toBe(ms === 30000 ? 21000 : 41000)
-    expect(time.beforeProvider(15000)).toBe(15000)
+
+describe('platform-bound OCR lifecycle', () => {
+  it.each([[30000, 25000, 21000], [60000, 45000, 41000]])('keeps return and settlement margins for %s ms', (time, response, model) => {
+    vi.useFakeTimers()
+    const native = clock(time)
+    expect(native.deadline('response') - Date.now()).toBe(response)
+    expect(native.deadline('model') - Date.now()).toBe(model)
   })
-  it.each([undefined, () => NaN, () => Infinity, () => -1, () => 26000, () => 900001,
-    () => { throw Error('context unavailable') }])('has no guessed budget for missing/invalid/low context', read => {
+  it.each([undefined, () => NaN, () => Infinity, () => -1, () => 9000, () => 900001,
+    () => { throw Error('context unavailable') }])('fails closed without a usable native budget', read => {
     expect(createImageRequestTime(read)).toBeNull()
   })
-  it('never extends a budget for an increasing context value or wall-clock rollback', async () => {
-    vi.useFakeTimers(); let native = 30000
-    const time = createImageRequestTime(() => native)!
-    await vi.advanceTimersByTimeAsync(2000); native = 60000
-    const responseLeft = time.deadline('response') - Date.now()
+  it('shrinks the budget on lower samples and ignores upward samples and a wall-clock rollback', async () => {
+    vi.useFakeTimers()
+    let remaining = 30000
+    const time = createImageRequestTime(() => remaining)!
+    await vi.advanceTimersByTimeAsync(2000)
+    remaining = 60000
     vi.setSystemTime(Date.now() - 3600000)
-    expect(time.deadline('response') - Date.now()).toBe(responseLeft)
-    expect(responseLeft).toBe(23000)
-  })
-  it('shrinks for unexpectedly low live remaining time and refuses provider dispatch', () => {
-    vi.useFakeTimers(); let native = 30000
-    const time = createImageRequestTime(() => native)!
-    native = 10000
-    expect(() => time.beforeAttempt(15000)).toThrow('ai-timeout')
-    expect(() => time.beforeProvider(15000)).toThrow('ai-timeout')
+    expect(time.deadline('response') - Date.now()).toBe(23000)
+    remaining = 10000
+    expect(time.deadline('model') - Date.now()).toBe(1000)
+    remaining = NaN
+    expect(() => time.deadline('model', true)).toThrow('ai-timeout')
     expect(time.deadline('response') - Date.now()).toBe(5000)
   })
-  it('requires fresh native time for dispatch, retaining only initial trusted bounds for cleanup', () => {
-    vi.useFakeTimers(); let valid = true
-    const time = createImageRequestTime(() => valid ? 30000 : NaN)!
-    valid = false
-    expect(() => time.beforeAttempt(15000)).toThrow('ai-timeout')
-    expect(() => time.beforeProvider(15000)).toThrow('ai-timeout')
-    expect(time.deadline('response') - Date.now()).toBe(25000)
-  })
-  it('fails closed without context before Auth, Firestore or provider', async () => {
+  it('fails closed before auth, Firestore or provider if native context is absent', async () => {
     const s = setup()
-    const response = await createReceiptOcrHandler(s.deps)(s.request())
-    expect(response.status).toBe(503)
-    expect(s.deps.verifyToken).not.toHaveBeenCalled(); expect(s.deps.getBudget).not.toHaveBeenCalled()
+    expect((await createReceiptOcrHandler(s.deps)(s.request())).status).toBe(503)
+    expect(s.deps.verifyToken).not.toHaveBeenCalled()
+    expect(s.deps.getBudget).not.toHaveBeenCalled()
     expect(s.provider).not.toHaveBeenCalled()
   })
-  it.each([30000, 60000])('allows a normal authorized request in a %sms invocation', async ms => {
-    const s = setup(ms)
-    const result = await createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    expect(result.status).toBe(200); expect(await result.json()).toEqual({ synthetic: true })
-    expect(s.provider).toHaveBeenCalledOnce()
-    expect(s.provider.mock.calls[0]).toMatchObject([{ timeoutMs: 15000 }])
-  })
-  it('bounds slow authentication at 4s on a 30s invocation; late authentication cannot resume', async () => {
-    const s = setup(); s.deps.verifyToken.mockImplementation(async () => { await wait(6000); return { uid: 'alice', google: true } })
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(4001)
-    expect((await result).status).toBe(504)
-    await vi.advanceTimersByTimeAsync(2000)
-    expect(s.deps.getBudget).not.toHaveBeenCalled(); expect(s.provider).not.toHaveBeenCalled()
-  })
-  it('declines a reserve still reading when the preflight deadline has passed', async () => {
+  it('can tolerate a 9.116s admission with a 30s platform sample, using only two transactions', async () => {
     const s = setup(), transact = s.store.transact.bind(s.store)
-    vi.spyOn(s.store, 'transact').mockImplementationOnce(work => transact(tx => work({
-      ...tx, getAll: async paths => { await wait(6000); return tx.getAll(paths) },
-    })))
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(4001); expect((await result).status).toBe(504)
-    await vi.advanceTimersByTimeAsync(2000); expect(s.provider).not.toHaveBeenCalled()
-    expect(s.store.docs.has(guardPath('leases'))).toBe(false)
-  })
-  it('reaccepts a newly selected image immediately after a 9.116s commit races a preflight timeout', async () => {
-    const s = setup(60000), transact = s.store.transact.bind(s.store)
-    vi.spyOn(s.store, 'transact').mockImplementationOnce(work => transact(async tx => {
-      const value = await work(tx)
+    const spy = vi.spyOn(s.store, 'transact').mockImplementationOnce(work => transact(async tx => {
       await wait(9116)
-      return value
+      return work(tx)
     }))
-    const handler = createReceiptOcrHandler(s.deps)
-    const first = handler(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(8000)
-    expect((await first).status).toBe(504)
-    expect(s.provider).not.toHaveBeenCalled()
-    s.store.now = Date.now()
-    const replacement = handler(s.request(), clock(60000))
-    await vi.advanceTimersByTimeAsync(1116)
-    expect((await replacement).status).toBe(200)
+    s.provider.mockImplementationOnce(async () => { await wait(9000); return { synthetic: true } })
+    const response = createReceiptOcrHandler(s.deps)(s.request(), clock(30000))
+    await vi.advanceTimersByTimeAsync(18116)
+    expect((await response).status).toBe(200)
     expect(s.provider).toHaveBeenCalledOnce()
-    const ledgers = [...s.store.docs.entries()].filter(([p]) => p.startsWith(guardPath('req_'))).map(([, value]) => value)
-    expect(ledgers).toMatchObject([{ state: 'failed', started: 0, reserved: 0 }, { state: 'done', started: 1, reserved: 0 }])
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(s.entries()).toMatchObject([{ state: 'done', started: 1, reserved: 0 }])
     expect(s.store.docs.get(guardPath('leases'))?.slots).toEqual([])
   })
-  it('never spends a second attempt when fallback has insufficient full-attempt headroom', async () => {
+  it('allows a 23s model response when actual native time permits it', async () => {
     const s = setup()
-    s.provider.mockImplementationOnce(async () => { await wait(8000); throw notFound })
-    s.deps.extract = async (_input, execution) => {
-      try { return await execution.attempt('primary', s.provider) }
-      catch (error) { if (!mayFallback(error)) throw error; return execution.attempt('fallback', s.provider) }
-    }
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(8001); expect((await result).status).toBe(504)
-    expect(s.provider).toHaveBeenCalledOnce()
-    const day = [...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('day_')))![1]
-    expect(day).toMatchObject({ spent: 1, reserved: 0 })
+    s.provider.mockImplementationOnce(async () => { await wait(23000); return { synthetic: true } })
+    const result = createReceiptOcrHandler(s.deps)(s.request(), clock(60000))
+    await vi.advanceTimersByTimeAsync(23000)
+    expect((await result).status).toBe(200)
   })
-  it('can complete a safely budgeted fallback in a 60s invocation, charging both attempts', async () => {
-    const s = setup(60000)
-    s.provider.mockImplementationOnce(async () => { await wait(14000); throw notFound })
-    s.deps.extract = async (_input, execution) => {
-      try { return await execution.attempt('primary', s.provider) }
-      catch (error) { if (!mayFallback(error)) throw error; return execution.attempt('fallback', s.provider) }
-    }
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(14001)
-    expect((await result).status).toBe(200); expect(s.provider).toHaveBeenCalledTimes(2)
-    expect([...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('day_')))![1]).toMatchObject({ spent: 2, reserved: 0 })
-  })
-  it.each([30000, 60000])('aborts a 15s main-model timeout without fallback in %sms, retaining spent', async ms => {
-    const s = setup(ms)
+  it('ends a hanging native request at the shared deadline without retry or refund', async () => {
+    const s = setup()
+    let signal: AbortSignal | undefined
     const transport = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}))
     vi.stubGlobal('fetch', transport)
-    s.provider.mockImplementation(async (options) => { await options!.fetch('https://transport.invalid/'); return { synthetic: true } })
+    s.provider.mockImplementationOnce(async options => {
+      signal = options.signal
+      await options.fetch(transportUrl)
+      return { synthetic: true }
+    })
+    const result = createReceiptOcrHandler(s.deps)(s.request(), clock(30000))
+    await vi.advanceTimersByTimeAsync(21001)
+    const response = await result
+    expect(response.status).toBe(504)
+    expect(await response.json()).toEqual({ code: 'provider-unknown' })
+    expect(signal?.aborted).toBe(true)
+    expect(transport).toHaveBeenCalledOnce()
+    expect(s.entries()).toMatchObject([{ state: 'unknown', inFlight: true, started: 1, reserved: 0 }])
+  })
+  it('shortens an in-flight wait to preserve settlement after the native sample drops before fetch', async () => {
+    const s = setup()
+    const started = performance.now()
+    let platformEnd = 30000
+    const time = createImageRequestTime(() => platformEnd - (performance.now() - started))
+    let signal: AbortSignal | undefined
+    const transport = vi.fn<typeof fetch>().mockImplementation(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', transport)
+    s.provider.mockImplementationOnce(async options => {
+      await wait(1000)
+      platformEnd = 11000
+      signal = options.signal
+      await options.fetch(transportUrl)
+      return { synthetic: true }
+    })
+    const result = createReceiptOcrHandler(s.deps)(s.request(), time)
+    await vi.advanceTimersByTimeAsync(2001)
+    const response = await result
+    expect(response.status).toBe(504)
+    expect(await response.json()).toEqual({ code: 'provider-unknown' })
+    expect(signal?.aborted).toBe(true)
+    expect(transport).toHaveBeenCalledOnce()
+    expect(s.entries()).toMatchObject([{ state: 'unknown', started: 1, reserved: 0 }])
+  })
+  it('releases a committed but unacknowledged debit without sending or refunding', async () => {
+    const s = setup(), admit = s.budget.admit.bind(s.budget)
+    vi.spyOn(s.budget, 'admit').mockImplementationOnce(async (...args) => {
+      await admit(...args)
+      throw Error('synthetic lost acknowledgement')
+    })
+    const handler = createReceiptOcrHandler(s.deps)
+    expect((await handler(s.request(), clock(30000))).status).toBe(503)
+    expect(s.provider).not.toHaveBeenCalled()
+    expect(s.entries()).toMatchObject([{ state: 'failed', started: 1, inFlight: false, reserved: 0 }])
+    expect((await handler(s.request(), clock(30000))).status).toBe(200)
+    expect(s.provider).toHaveBeenCalledOnce()
+    const day = [...s.store.docs.entries()].find(([key]) => key.startsWith(guardPath('day_')))![1]
+    expect(day).toMatchObject({ spent: 2, reserved: 0 })
+  })
+  it('fences a delayed admission that has not committed and admits a fresh request', async () => {
+    const s = setup(), admit = s.budget.admit.bind(s.budget)
+    vi.spyOn(s.budget, 'admit').mockImplementationOnce(async (...args) => { await wait(22000); return admit(...args) })
+    const handler = createReceiptOcrHandler(s.deps)
+    const pending = handler(s.request(), clock(30000))
+    await vi.advanceTimersByTimeAsync(21001)
+    expect((await pending).status).toBe(504)
+    expect(s.entries()).toMatchObject([{ state: 'failed', started: 0, inFlight: false }])
+    expect((await handler(s.request(), clock(30000))).status).toBe(200)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(s.provider).toHaveBeenCalledOnce()
+  })
+  it('does not dispatch when a live platform sample disappears after admission', async () => {
+    const s = setup(), admit = s.budget.admit.bind(s.budget)
+    let valid = true
+    vi.spyOn(s.budget, 'admit').mockImplementationOnce(async (...args) => {
+      const permit = await admit(...args)
+      valid = false
+      return permit
+    })
+    const result = await createReceiptOcrHandler(s.deps)(s.request(), createImageRequestTime(() => valid ? 30000 : NaN))
+    expect(result.status).toBe(504)
+    expect(s.provider).not.toHaveBeenCalled()
+    expect(s.entries()).toMatchObject([{ state: 'failed', started: 1, inFlight: false }])
+    expect(s.store.docs.get(guardPath('leases'))?.slots).toEqual([])
+  })
+  it.each([[12000, true], [14000, false]])('checks remaining time before a second debit after %sms', async (elapsed, fallback) => {
+    const s = setup()
+    s.provider.mockImplementationOnce(async () => {
+      await wait(elapsed)
+      throw { status: 404, message: JSON.stringify({ error: { code: 404, status: 'NOT_FOUND' } }) }
+    })
     s.deps.extract = async (_input, execution) => {
       try { return await execution.attempt('primary', s.provider) }
       catch (error) { if (!mayFallback(error)) throw error; return execution.attempt('fallback', s.provider) }
     }
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(15001)
-    expect((await result).status).toBe(504); expect(s.provider).toHaveBeenCalledOnce()
-    expect(transport).toHaveBeenCalledOnce()
-    expect([...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('req_')))![1]).toMatchObject({ state: 'unknown', started: 1, reserved: 0 })
+    const result = createReceiptOcrHandler(s.deps)(s.request(), clock(30000))
+    await vi.advanceTimersByTimeAsync(elapsed)
+    expect((await result).status).toBe(fallback ? 200 : 504)
+    expect(s.provider).toHaveBeenCalledTimes(fallback ? 2 : 1)
+    expect(s.entries()).toMatchObject([{ state: fallback ? 'done' : 'failed', started: fallback ? 2 : 1 }])
   })
-  it('does not call a provider after start acknowledgement arrives late and does not refund spent', async () => {
+  it('releases a known primary after a fallback commit loses its acknowledgement', async () => {
     const s = setup(), start = s.budget.start.bind(s.budget)
-    vi.spyOn(s.budget, 'start').mockImplementation(async (...args) => { const permit = await start(...args); await wait(7000); return permit })
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(5001); expect((await result).status).toBe(504)
-    await vi.advanceTimersByTimeAsync(3000)
-    expect(s.provider).not.toHaveBeenCalled()
-    expect([...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('req_')))![1]).toMatchObject({ state: 'unknown', started: 1, reserved: 0 })
-  })
-  it('does not dispatch if native context becomes unavailable after the charged start', async () => {
-    const s = setup(), start = s.budget.start.bind(s.budget)
-    let valid = true
-    const time = createImageRequestTime(() => valid ? 30000 : NaN)!
-    vi.spyOn(s.budget, 'start').mockImplementation(async (...args) => { const permit = await start(...args); valid = false; return permit })
-    const result = await createReceiptOcrHandler(s.deps)(s.request(), time)
-    expect(result.status).toBe(504); expect(s.provider).not.toHaveBeenCalled()
-    expect([...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('req_')))![1]).toMatchObject({ state: 'failed', started: 1, reserved: 0 })
-    expect(s.store.docs.get(guardPath('leases'))?.slots).toEqual([])
-  })
-  it('fails closed on a start transaction error without invoking the provider', async () => {
-    const s = setup(); vi.spyOn(s.budget, 'start').mockRejectedValue(Error('synthetic unavailable'))
-    expect((await createReceiptOcrHandler(s.deps)(s.request(), s.time)).status).toBe(503)
-    expect(s.provider).not.toHaveBeenCalled()
-  })
-  it('fences late completed work after the handler has quarantined an unknown outcome', async () => {
-    const s = setup(), completed = s.budget.completed.bind(s.budget)
-    vi.spyOn(s.budget, 'completed').mockImplementation(async (...args) => { await wait(22000); await completed(...args) })
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(21001)
-    expect((await result).status).toBeGreaterThanOrEqual(500)
-    const request = [...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('req_')))![1]
-    expect(request).toMatchObject({ state: 'unknown', inFlight: true, started: 1 })
-    await vi.advanceTimersByTimeAsync(2000)
-    expect([...s.store.docs.entries()].find(([p]) => p.startsWith(guardPath('req_')))![1]).toEqual(request)
+    vi.spyOn(s.budget, 'start').mockImplementationOnce(async (...args) => {
+      await start(...args)
+      throw Error('synthetic fallback acknowledgement failure')
+    })
+    s.deps.extract = async (_image, execution) => {
+      await execution.attempt('primary', s.provider)
+      return execution.attempt('fallback', s.provider)
+    }
+    const result = await createReceiptOcrHandler(s.deps)(s.request(), clock(30000))
+    expect(result.status).toBe(503)
     expect(s.provider).toHaveBeenCalledOnce()
-  })
-  it('bounds hanging settlement to 25s, keeping five seconds for platform return', async () => {
-    const s = setup(); vi.spyOn(s.budget, 'finish').mockImplementation(async () => new Promise(() => {}))
-    const result = createReceiptOcrHandler(s.deps)(s.request(), s.time)
-    await vi.advanceTimersByTimeAsync(25001)
-    expect((await result).status).toBeGreaterThanOrEqual(500); expect(s.provider).toHaveBeenCalledOnce()
+    expect(s.entries()).toMatchObject([{ state: 'failed', started: 2, inFlight: false, reserved: 0 }])
+    expect(s.store.docs.get(guardPath('leases'))?.slots).toEqual([])
   })
 })

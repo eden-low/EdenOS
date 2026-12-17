@@ -32,7 +32,7 @@ export function createGeminiReceiptProvider(apiKey: string): ReceiptExtractionPr
           { text: instruction },
         ],
         config: { responseMimeType: 'application/json', responseJsonSchema: schema,
-          abortSignal: options?.signal, httpOptions: { timeout: options?.timeoutMs ?? 15000, retryOptions: { attempts: 1 }, fetch: options?.fetch } },
+          abortSignal: options?.signal, httpOptions: { retryOptions: { attempts: 1 }, fetch: options?.fetch } },
       })
       try {
         return response.text ? JSON.parse(response.text) as unknown : null
