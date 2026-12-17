@@ -20,7 +20,7 @@ export function createBatchTransactionOcrRuntime(): ImageOcrRuntime<BatchScreens
       let lastUsable: BatchScreenshotExtraction | null = null
       for (const [role, model] of [['primary', primaryModel], ['fallback', models.primary]] as const) {
         try {
-          const result = normalizeBatchScreenshotExtraction(await execution.attempt(model, (options) => provider(input, model, options), 15000))
+          const result = normalizeBatchScreenshotExtraction(await execution.attempt(model, (options) => provider(input, model, options)))
           if (result) {
             lastUsable = result
             if (result.rows.length > 0) return result

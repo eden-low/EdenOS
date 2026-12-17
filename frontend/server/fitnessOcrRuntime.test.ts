@@ -31,7 +31,8 @@ describe('fitness extraction server runtime', () => {
     mocked.extract.mockResolvedValue(valid)
     expect(await createFitnessOcrRuntime().extract(input, unitImageExecution)).toEqual(valid)
     expect(mocked.extract).toHaveBeenCalledOnce()
-    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite', expect.objectContaining({ timeoutMs: expect.any(Number) }))
+    expect(mocked.extract).toHaveBeenCalledWith(input, 'gemini-3.1-flash-lite',
+      expect.objectContaining({ signal: expect.any(AbortSignal), fetch: expect.any(Function) }))
   })
 
   it('tries the Receipt primary when the fitness response is unusable', async () => {

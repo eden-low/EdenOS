@@ -33,6 +33,6 @@ export class MemoryGuardStore implements GuardStore {
   }
 }
 export const unitImageExecution: ImageExecution = {
-  attempt: (_model, call, timeoutMs = 15000) => call({ signal: new AbortController().signal, timeoutMs,
+  attempt: (_model, call) => call({ signal: new AbortController().signal,
     fetch: async () => { throw Error('Isolated extraction tests forbid provider transport') } }),
 }
