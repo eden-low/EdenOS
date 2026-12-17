@@ -8,6 +8,10 @@ export function createFirestoreImageAiStore(db: Firestore): GuardStore {
         const snapshot = await transaction.get(db.doc(path))
         return { data: snapshot.data(), time: snapshot.readTime.toMillis() }
       },
+      async getAll(paths) {
+        const snapshots = await transaction.getAll(...paths.map(path => db.doc(path)))
+        return snapshots.map(snapshot => ({ data: snapshot.data(), time: snapshot.readTime.toMillis() }))
+      },
       set: (path, data) => { transaction.set(db.doc(path), data) },
     }), { maxAttempts: 3 }).catch((error: unknown) => {
       if (error instanceof ImageAiError) throw error

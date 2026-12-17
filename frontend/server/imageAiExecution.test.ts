@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { applicationLeaseMs, createImageAiBudget, guardPath, leaseCooldownMs } from './imageAiBudget'
+import { createImageAiBudget, guardPath } from './imageAiBudget'
 import { createImageExecution } from './imageAiExecution'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 import { createGeminiReceiptProvider } from './geminiReceiptProvider'
@@ -23,8 +23,9 @@ describe('guarded model execution and actual SDK transport', () => {
     vi.useFakeTimers()
     const { budget, handle, execution } = await session()
     let signal: AbortSignal | undefined
-    const result = execution.attempt('mock', async (options) => { signal = options.signal; return new Promise<never>(() => undefined) })
-    const assertion = expect(result).rejects.toMatchObject({ code: 'ai-timeout' })
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => undefined)))
+    const result = execution.attempt('mock', async (options) => { signal = options.signal; return options.fetch('https://transport.invalid/') })
+    const assertion = expect(result).rejects.toMatchObject({ code: 'provider-unknown', status: 504 })
     await vi.advanceTimersByTimeAsync(15001); await assertion
     expect(signal?.aborted).toBe(true)
     await budget.finish(handle, 'failed')
@@ -105,7 +106,7 @@ describe('guarded model execution and actual SDK transport', () => {
     })).rejects.toMatchObject({ code: 'ai-timeout' })
     expect(transport).toHaveBeenCalledOnce()
     await budget.finish(handle, 'failed')
-    expect(store.docs.get(guardPath(`req_${handle.requestId}`))).toMatchObject({ state: 'unknown', started: 1, reserved: 0 })
+    expect(store.docs.get(guardPath(`req_${handle.requestId}`))).toMatchObject({ state: 'failed', started: 1, reserved: 0 })
   })
   it('only hands a permit to the transport once, even when the SDK callback is invoked twice', async () => {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }))
@@ -135,7 +136,7 @@ describe('guarded model execution and actual SDK transport', () => {
     await budget.finish(handle, 'failed')
     expect(store.docs.get(guardPath(`day_${handle.day}`))).toMatchObject({ spent: 1, reserved: 0 })
   })
-  it('fences a paused SDK callback after cooldown admits a replacement for the same UID', async () => {
+  it('seals an unsent SDK callback before settlement and admits a replacement without cooldown', async () => {
     vi.useFakeTimers()
     const { budget, handle, execution } = await session()
     const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }))
@@ -155,16 +156,16 @@ describe('guarded model execution and actual SDK transport', () => {
     await timedOut
     await budget.finish(handle, 'failed')
 
-    store.now += applicationLeaseMs + leaseCooldownMs
+    store.now = Date.now()
     const replacement = await session()
-    await expect(sendsLate()).rejects.toMatchObject({ code: 'ai-timeout' })
+    await expect(sendsLate()).rejects.toMatchObject({ code: 'provider-unknown' })
     resumeWorker()
     expect(transport).not.toHaveBeenCalled()
     const result = await replacement.execution.attempt('new', options => options.fetch('https://transport.invalid/new'))
     expect(result.status).toBe(204)
     await replacement.budget.finish(replacement.handle, 'done')
     expect(transport).toHaveBeenCalledExactlyOnceWith('https://transport.invalid/new', expect.anything())
-    expect(store.docs.get(guardPath(`req_${handle.requestId}`))).toMatchObject({ state: 'unknown', started: 1, reserved: 0 })
+    expect(store.docs.get(guardPath(`req_${handle.requestId}`))).toMatchObject({ state: 'failed', started: 1, reserved: 0 })
     expect(store.docs.get(guardPath(`day_${replacement.handle.day}`))?.spent).toBe(2)
   })
 })

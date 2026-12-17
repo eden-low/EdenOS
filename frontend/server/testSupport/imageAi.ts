@@ -16,8 +16,13 @@ export class MemoryGuardStore implements GuardStore {
   transact<T>(work: (tx: GuardTransaction) => Promise<T>): Promise<T> {
     const result = this.queue.then(async () => {
       const pending = new Map<string, GuardData>()
+      const get = async (path: string) => {
+        this.reads++
+        return { data: structuredClone(this.docs.get(path)), time: this.now }
+      }
       const value = await work({
-        get: async (path) => { this.reads++; return { data: structuredClone(this.docs.get(path)), time: this.now } },
+        get,
+        getAll: (paths) => Promise.all(paths.map(get)),
         set: (path, data) => { pending.set(path, structuredClone(data)) },
       })
       pending.forEach((data, path) => { this.docs.set(path, data); this.writes++ })

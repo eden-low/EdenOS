@@ -2,13 +2,13 @@ export const imageAiMessages = {
   'ai-forbidden': 'Image AI is available to approved Google accounts. You can enter this manually.',
   'ai-disabled': 'Image AI is currently unavailable. You can enter this manually.',
   'ai-quota': 'Your image AI allowance is currently unavailable. Please try later or enter manually.',
-  'ai-busy': 'Image AI has an active request or cooling execution lease. Wait for the lease and five-minute cooldown, then start a new image request, or enter manually.',
+  'ai-busy': 'Another image request has not cleared yet. Try again later or enter it manually.',
   'budget-unavailable': 'Image AI could not safely check its allowance. Please enter manually for now.',
-  'ai-timeout': 'Image AI took too long. A retry will not automatically start another paid request. You can enter manually.',
+  'ai-timeout': 'Image reading timed out. Choose the image again to start a fresh request, or enter it manually.',
   'provider-unknown': 'The image request has an uncertain outcome. It will not be automatically repeated. You can start a new image request after its execution lease and five-minute cooldown, or enter manually.',
   'request-key': 'Update EdenOS or choose the image again before using image AI. Manual entry is still available.',
   'request-conflict': 'This image request no longer matches. Please enter manually or choose the intended image again.',
-  'request-in-progress': 'This image request is already being processed. Please wait or enter manually.',
+  'request-in-progress': 'This upload is still being processed. If it already timed out, choose the image again, or enter it manually.',
   'request-processed': 'This image request was already processed. Its result cannot be recovered here. Enter manually, or choose the image again to explicitly start a new request that may use another allowance.',
 } as const
 export type ImageAiCode = keyof typeof imageAiMessages

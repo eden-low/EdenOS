@@ -14,7 +14,7 @@ const errorMessages = {
   invalid: 'This image could not be read. Try another photo or enter the expense manually.',
   auth: 'Your session could not be verified. Try again after reconnecting.',
   'not-configured': 'Receipt reading is not available yet. You can enter this expense manually.',
-  provider: 'Receipt reading is temporarily unavailable. Try again or enter manually.',
+  provider: 'Receipt reading failed. Choose the receipt image again or enter the expense manually.',
   network: 'Could not reach receipt reading. Check your connection and try again.',
 } as const
 
