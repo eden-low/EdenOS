@@ -11,11 +11,12 @@ import { testImagePolicy } from '../server/testSupport/imageAi'
 if (!/^127\.0\.0\.1:\d{4,5}$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '')) throw Error('Local Firestore Emulator is required')
 const app = initializeApp({ projectId: 'demo-edenos-rules' }, 'image-ai-isolated-tests')
 const db = getFirestore(app), raw = createFirestoreImageAiStore(db)
-let callbacks = 0, reads = 0, writes = 0
+let callbacks = 0, reads = 0, writes = 0, readOperations = 0
 const store: GuardStore = { transact: (work) => raw.transact((tx) => {
   callbacks++
   const tracked: GuardTransaction = {
-    get: (path) => { reads++; return tx.get(path) },
+    get: (path) => { reads++; readOperations++; return tx.get(path) },
+    getAll: (paths) => { reads += paths.length; readOperations++; return tx.getAll(paths) },
     set: (path, data) => { writes++; tx.set(path, data) },
   }
   return work(tracked)
@@ -24,7 +25,7 @@ const events: Record<string, unknown>[] = []
 async function reset(policy: ImagePolicy = testImagePolicy()) {
   await db.recursiveDelete(db.collection('_imageAiGuard'))
   await db.doc(guardPath('policy')).set(policy)
-  callbacks = 0; reads = 0; writes = 0
+  callbacks = 0; reads = 0; writes = 0; readOperations = 0
 }
 async function request(uid: string, operation: ImageOperation = 'receipt-ocr', key = `${Date.now()}.${randomUUID()}`) {
   const b = createImageAiBudget(store)
@@ -45,6 +46,9 @@ async function simulateElapsedLease(handles: Reservation[], cooled: boolean) {
 try {
   await reset()
   const { b, r } = await request('alice')
+  assert.equal(reads, 6)
+  assert.equal(readOperations, 4)
+  events.push({ test: 'reserve-batched-read', reads, readOperations, writes, callbacks })
   let providerCalls = 0
   await createImageExecution(b, r, Date.now() + 30000).attempt('mock-only', async () => { providerCalls++; return 'synthetic' })
   await b.finish(r, 'done')
@@ -146,6 +150,32 @@ try {
   })())
   assert.equal(dispatched, 0)
   events.push({ test: 'lost-commit-acknowledgement', providerCalls: dispatched })
+
+  await reset()
+  const old = await request('alice')
+  const oldDoc = db.doc(guardPath(`req_${old.r.requestId}`))
+  // 只在 demo 夹具缩短预检；旧 start 的模型截止时间仍有效，必须与新 reserve 争抢。
+  await oldDoc.update({ preflightUntil: Date.now() - 1 })
+  const [lateStart, freshReserve] = await Promise.allSettled([
+    old.b.start(old.r, 'late-old'),
+    request('alice', 'fitness-screenshot'),
+  ])
+  assert.notEqual(lateStart.status, freshReserve.status)
+  if (freshReserve.status === 'fulfilled') {
+    const winner = freshReserve.value
+    const beforeLease = (await db.doc(guardPath('leases')).get()).data()
+    await assert.rejects(old.b.start(old.r, 'late-old'))
+    await old.b.finish(old.r, 'failed')
+    assert.deepEqual((await db.doc(guardPath('leases')).get()).data(), beforeLease)
+    assert.equal(beforeLease!.slots[0].owner, winner.r.owner)
+    assert.equal((await oldDoc.get()).data()!.state, 'failed')
+    assert.equal((await db.doc(guardPath(`day_${winner.r.day}`)).get()).data()!.spent, 0)
+  } else {
+    assert.equal((await oldDoc.get()).data()!.inFlight, true)
+    assert.equal((await db.doc(guardPath(`day_${old.r.day}`)).get()).data()!.spent, 1)
+    assert.equal((await db.collection('_imageAiGuard').where('spentUnchanged', '==', true).get()).size, 0)
+  }
+  events.push({ test: 'preflight-expiry-contends-with-late-start', singleWinner: true, replacementWon: freshReserve.status === 'fulfilled' })
 
   await reset()
   const startedRequest = await request('alice')

@@ -56,39 +56,49 @@ export function createImageExecution(budget: ImageAiBudget, handle: Reservation,
         Math.max(Date.now() - wallStart, performance.now() - monotonicStart)
       if (permit.requestId !== handle.requestId || permit.owner !== handle.owner ||
         !Number.isFinite(permit.validForMs)) throw new ImageAiError('budget-unavailable')
-      const timeoutMs = typeof time === 'number' ? Math.min(maximumMs, deadline - Date.now()) : time.beforeProvider(maximumMs)
-      if (timeoutMs <= 0 || permitTimeLeft() <= 0) throw new ImageAiError('ai-timeout', 504)
       const controller = new AbortController()
-      const attemptDeadline = Date.now() + timeoutMs
-      const attemptTimeLeft = remainingUntil(attemptDeadline)
-      const timer = setTimeout(() => controller.abort(), timeoutMs)
-      let dispatched = false
-      const fetchOnce: typeof fetch = async (input, init) => {
-        if (dispatched) throw new ImageAiError('provider-unknown')
-        dispatched = true
-        if (typeof time !== 'number') time.beforeProvider(maximumMs)
-        if (controller.signal.aborted || init?.signal?.aborted || attemptTimeLeft() <= 0 || permitTimeLeft() <= 0) {
-          throw new ImageAiError('ai-timeout', 504)
-        }
-        // 在 SDK 的实际传输入口消费一次许可，期间不等待其他异步工作。
-        return fetch(input, { ...init, redirect: 'error' })
-      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let sendOpen = true, enteredTransport = false
+      let result
       try {
-        let result
-        try { result = await until(call({ signal: controller.signal, timeoutMs, fetch: fetchOnce }), attemptDeadline) }
-        catch (error) {
-          if (controller.signal.aborted || (error instanceof ImageAiError && error.code === 'ai-timeout')) {
+        const timeoutMs = typeof time === 'number' ? Math.min(maximumMs, deadline - Date.now()) : time.beforeProvider(maximumMs)
+        if (timeoutMs <= 0 || permitTimeLeft() <= 0) throw new ImageAiError('ai-timeout', 504)
+        const attemptDeadline = Date.now() + timeoutMs
+        const attemptTimeLeft = remainingUntil(attemptDeadline)
+        timer = setTimeout(() => controller.abort(), timeoutMs)
+        const fetchOnce: typeof fetch = async (input, init) => {
+          if (!sendOpen) throw new ImageAiError('provider-unknown')
+          sendOpen = false
+          if (typeof time !== 'number') time.beforeProvider(maximumMs)
+          if (controller.signal.aborted || init?.signal?.aborted || attemptTimeLeft() <= 0 || permitTimeLeft() <= 0) {
             throw new ImageAiError('ai-timeout', 504)
           }
-          if (!knownProviderResponse(error)) throw new ImageAiError('provider-unknown')
-          const completionDeadline = typeof time === 'number' ? deadline : time.deadline('model', true)
-          await until(budget.completed(handle, permit), completionDeadline)
-          throw error
+          // 通过所有检查后才进入原生传输，中间没有异步间隔。
+          enteredTransport = true
+          return fetch(input, { ...init, redirect: 'error' })
         }
-        const completionDeadline = typeof time === 'number' ? deadline : time.deadline('model', true)
+        result = await until(call({ signal: controller.signal, timeoutMs, fetch: fetchOnce }), attemptDeadline)
+      } catch (error) {
+        // 先永久关闭回调，再用匹配许可结算已证明未调用原生 fetch 的尝试。
+        sendOpen = false
+        const timedOut = controller.signal.aborted || (error instanceof ImageAiError && error.code === 'ai-timeout')
+        if (enteredTransport && (timedOut || !knownProviderResponse(error))) {
+          throw new ImageAiError('provider-unknown', timedOut ? 504 : 503)
+        }
+        const completionDeadline = typeof time === 'number' ? deadline
+          : enteredTransport ? time.deadline('model', true) : time.deadline('response')
         await until(budget.completed(handle, permit), completionDeadline)
-        return result
-      } finally { clearTimeout(timer); controller.abort() }
+        if (timedOut) throw new ImageAiError('ai-timeout', 504)
+        if ((error instanceof ImageAiError && error.code !== 'provider-unknown') || knownProviderResponse(error)) throw error
+        throw new ImageAiError('provider')
+      } finally {
+        sendOpen = false
+        clearTimeout(timer)
+        controller.abort()
+      }
+      const completionDeadline = typeof time === 'number' ? deadline : time.deadline('model', true)
+      await until(budget.completed(handle, permit), completionDeadline)
+      return result
     },
   }
 }

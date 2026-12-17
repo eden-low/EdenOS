@@ -41,7 +41,7 @@ window.fetch=async (url,options)=>{
   const batch={rows:[{date:'2026-12-10',time:'10:00',description:'Synthetic Lunch',amountSen:1400,amountSign:'negative',currency:'MYR',sourceText:'-RM14.00',transactionKind:'payment',dateInferred:false,uncertain:false,issues:[]}],totalVisibleRows:1,partial:false,issues:[]}
   return new Response(JSON.stringify(String(url).endsWith('receipt-ocr')?receipt:String(url).endsWith('fitness-screenshot')?fitness:batch),{status:200,headers:{'Content-Type':'application/json'}})
  }
- const status=window.imageAiTest.code==='request-key'?400:window.imageAiTest.code==='ai-forbidden'?403:window.imageAiTest.code==='ai-quota'?429:503
+ const status={ 'request-key':400, 'ai-forbidden':403, 'ai-quota':429, 'request-in-progress':409, 'ai-timeout':504 }[window.imageAiTest.code]??503
  return new Response(JSON.stringify({code:window.imageAiTest.code}),{status,headers:{'Content-Type':'application/json'}})
 }
 window.showImageOperation=(operation,code)=>{
@@ -63,7 +63,7 @@ function SuccessFlow({operation}){
  const flow=operation==='batch-transactions-screenshot'?React.createElement(BatchImportDialog,{open:true,onClose:()=>{}}):React.createElement(CaptureSheet,null,React.createElement('button',{id:'start-capture'},'Capture'))
  return React.createElement(RecordsContext.Provider,{value:records},flow)
 }
-window.showSuccessOperation=operation=>{window.imageAiTest={calls:[],code:'success'};root.render(React.createElement(SuccessFlow,{key:operation,operation}))}
+window.showSuccessOperation=operation=>{window.imageAiTest={calls:[],code:'ai-timeout'};root.render(React.createElement(SuccessFlow,{key:operation,operation}))}
 `
 const server = await createServer({
   configFile: false, root: frontend, cacheDir: path.join(output, '.vite'),
@@ -95,14 +95,15 @@ try {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
   await session.send('Page.navigate', { url: origin + '/__image-ai-check' })
   await session.waitFor('window.showImageOperation', 'local synthetic harness')
+  const chooseSyntheticImage = `new Promise(resolve=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=80;canvas.getContext('2d').fillRect(0,0,200,80);canvas.toBlob(blob=>{const transfer=new DataTransfer();transfer.items.add(new File([blob],'synthetic.png',{type:'image/png'}));const input=document.querySelector('input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));resolve()})})`
   for (const width of [390, 1440]) {
     await session.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 })
     for (const operation of ['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot']) {
-      const cases = legacy ? [['request-key', 'temporarily unavailable']] : [['ai-forbidden', 'approved Google accounts'], ['ai-quota', 'allowance is currently unavailable'], ['provider-unknown', 'uncertain outcome'], ['request-key', 'Update EdenOS']]
+      const cases = legacy ? [['request-key', 'temporarily unavailable']] : [['ai-forbidden', 'approved Google accounts'], ['ai-quota', 'allowance is currently unavailable'], ['provider-unknown', 'uncertain outcome'], ['request-in-progress', 'still being processed'], ['request-key', 'Update EdenOS']]
       for (const [code, message] of cases) {
         await session.evaluate(`window.showImageOperation(${JSON.stringify(operation)},${JSON.stringify(code)})`)
         await session.waitFor('document.querySelector("input[type=file]") && !document.querySelector("img")', 'fresh image form')
-        await session.evaluate(`new Promise(resolve=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=80;canvas.getContext('2d').fillRect(0,0,200,80);canvas.toBlob(blob=>{const transfer=new DataTransfer();transfer.items.add(new File([blob],'synthetic.png',{type:'image/png'}));const input=document.querySelector('input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));resolve()})})`)
+        await session.evaluate(chooseSyntheticImage)
         await session.waitFor('document.querySelector("img")', 'synthetic image prepared')
         const clickLast = `Array.from(document.querySelectorAll('main button')).at(-1).click()`
         await session.evaluate(clickLast)
@@ -140,16 +141,24 @@ try {
         await session.click(`[aria-label="${label}"]`)
       }
       await session.waitFor('document.querySelector("input[type=file]")', 'success image input')
-      await session.evaluate(`new Promise(resolve=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=80;canvas.getContext('2d').fillRect(0,0,200,80);canvas.toBlob(blob=>{const transfer=new DataTransfer();transfer.items.add(new File([blob],'synthetic.png',{type:'image/png'}));const input=document.querySelector('input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));resolve()})})`)
+      await session.evaluate(chooseSyntheticImage)
       await session.waitFor('document.querySelector("img")', 'success preview')
-      await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>['Continue','Extract Transactions'].includes(button.textContent)&&!button.disabled).click()`)
+      const readImage = `Array.from(document.querySelectorAll('button')).find(button=>['Continue','Extract Transactions'].includes(button.textContent)&&!button.disabled)`
+      await session.evaluate(`${readImage}.click()`)
+      await session.waitFor('document.body.textContent.includes("Choose the image again to start a fresh request")', 'recoverable first upload timeout')
+      await session.evaluate('window.imageAiTest.code="success"')
+      await session.evaluate(chooseSyntheticImage)
+      await session.waitFor(readImage, 'replacement ready without cooldown')
+      await session.evaluate(`${readImage}.click()`)
       if (operation === 'receipt-ocr') {
         await session.waitFor('Array.from(document.querySelectorAll("button")).some(button=>button.textContent==="Review")', 'receipt editable candidate')
         await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Review').click()`)
       }
       const confirm = operation === 'receipt-ocr' ? 'Confirm expense' : operation === 'fitness-screenshot' ? 'Confirm exercise' : 'Confirm Transactions'
       await session.waitFor(`Array.from(document.querySelectorAll('button')).some(button=>button.textContent.startsWith(${JSON.stringify(confirm)}))`, 'original OCR review screen: ' + operation)
-      assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
+      const keys = await session.evaluate('window.imageAiTest.calls.map(call=>call.key)')
+      assert.equal(keys.length, 2)
+      assert(keys.every(Boolean) && keys[0] !== keys[1])
       await delay(350)
       const layout = await session.evaluate(`(()=>{const dialog=document.querySelector('[role=dialog]');const r=dialog.getBoundingClientRect(),s=getComputedStyle(dialog);return{bounds:{x:r.x,y:r.y,width:r.width,height:r.height},width:innerWidth,height:innerHeight,scrollX,scrollY,translate:s.translate,transform:s.transform,top:s.top,left:s.left,animation:s.animationName}})()`)
       assert(layout.bounds.x >= -1 && layout.bounds.y >= -1)
@@ -158,7 +167,8 @@ try {
       assert(await session.evaluate(`document.body.innerText.includes(${JSON.stringify(expected)})||Array.from(document.querySelectorAll('input,textarea')).some(input=>input.value.includes(${JSON.stringify(expected)}))`))
       // 固定对话框使用视口截图；整页截图会临时扩展viewport并重新触发其入场动画。
       await session.shot(path.join(output, `${width}-${operation}-review.png`))
-      results.push({ width, operation, code: 'success', originalReviewReached: true, reviewWithinViewport: true, noRecordConfirmation: true, layout })
+      results.push({ width, operation, code: 'success', recoveredFirstTimeout: true, freshUploadKey: true,
+        originalReviewReached: true, reviewWithinViewport: true, noRecordConfirmation: true, layout })
     }
   }
   assert.deepEqual(session.errors, [])

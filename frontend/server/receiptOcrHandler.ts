@@ -64,7 +64,8 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const preflight = requestTime.deadline('preflight', true)
         const context = dependencies.getBudget(); budget = context.budget
         handle = await until(budget.reserve({ uid: identity.uid, scope: context.scope, operation, key,
-          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), remainingMs: requestTime.deadline('model', true) - Date.now(), correlation }), preflight)
+          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), remainingMs: requestTime.deadline('model', true) - Date.now(),
+          preflight: { deadline: preflight, check: () => requestTime.deadline('preflight', true) }, correlation }), preflight)
         requestTime.deadline('preflight', true)
         const modelDeadline = requestTime.deadline('model', true)
         const result = await until(dependencies.extract({ image: bytes, mimeType }, createImageExecution(budget, handle, requestTime)), modelDeadline)

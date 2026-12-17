@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { applicationLeaseMs, createImageAiBudget, guardPath, ImageAiError, leaseCooldownMs,
   type ImageScope, type Reservation } from './imageAiBudget'
 import { createImageExecution } from './imageAiExecution'
@@ -75,6 +75,40 @@ describe('atomic execution lease retirement without cost refund', () => {
     expect(request(old)).toMatchObject({ state: 'failed', started: 0, reserved: 0 })
     expect(day(old)).toMatchObject({ spent: 0, reserved: 2 })
     expect(store.docs.get(audits()[0])).toMatchObject({ providerOutcome: 'not-in-flight', reclaimedReserved: 2 })
+  })
+  it('releases a legacy unstarted reservation at its deadline across Kuching midnight', async () => {
+    store.now = Date.parse('2026-12-31T15:59:40Z')
+    const old = await reserve('alice', 'staging')
+    expect(request(old).preflightUntil).toBeUndefined()
+    store.now = Number(request(old).deadline) - 1
+    await expect(reserve('alice', 'staging')).rejects.toMatchObject({ code: 'ai-busy' })
+    store.now++
+    const replacement = await reserve('alice', 'staging')
+    expect(replacement.day).not.toBe(old.day)
+    expect(replacement.month).not.toBe(old.month)
+    const beforeLease = structuredClone(store.docs.get(guardPath('leases')))
+    await expect(budget().start(old, 'old')).rejects.toMatchObject({ code: 'request-conflict' })
+    await budget().finish(old, 'failed')
+    expect(store.docs.get(guardPath('leases'))).toEqual(beforeLease)
+    expect(day(old)).toMatchObject({ spent: 0, reserved: 0, stagingSpent: 0, stagingReserved: 0 })
+    expect(day(replacement)).toMatchObject({ spent: 0, reserved: 2, stagingSpent: 0, stagingReserved: 2 })
+    expect(store.docs.get(guardPath(`month_${old.month}`))?.reserved).toBe(0)
+    expect(store.docs.get(guardPath(`uid_${old.uidHash}_${old.day}`))?.reserved).toBe(0)
+    expect(store.docs.get(audits()[0])).toMatchObject({ cooldownMs: 0, reclaimedReserved: 2, spentUnchanged: true })
+  })
+  it('expires a completed attempt with a lost finish without refunding the charged attempt', async () => {
+    const old = await reserve()
+    const permit = await budget().start(old, 'known-result')
+    await budget().completed(old, permit)
+    store.now = Number(request(old).deadline)
+    const replacement = await reserve()
+    expect(request(old)).toMatchObject({ state: 'failed', started: 1, reserved: 0 })
+    expect(day(old)).toMatchObject({ spent: 1, reserved: 2 })
+    const beforeLease = structuredClone(store.docs.get(guardPath('leases')))
+    await expect(budget().completed(old, permit)).rejects.toMatchObject({ code: 'budget-unavailable' })
+    await expect(budget().finish(old, 'done')).rejects.toMatchObject({ code: 'budget-unavailable' })
+    expect(store.docs.get(guardPath('leases'))).toEqual(beforeLease)
+    expect(request(replacement)).toMatchObject({ state: 'active', started: 0, reserved: 2 })
   })
   it('fences every late old worker path without modifying its replacement lease', async () => {
     const old = await reserve(), permit = await budget().start(old, 'crashed')
@@ -162,11 +196,15 @@ describe('atomic execution lease retirement without cost refund', () => {
     expect(request(old).state).toBe('unknown')
   })
   it.each([400, 404, 408, 500, 502, 503, 504, 520])('keeps an unproven HTTP %s charged and unknown without another attempt', async (status) => {
-    const r = await reserve(); let calls = 0
-    await expect(createImageExecution(budget(), r, Date.now() + 30000).attempt('mock', async () => { calls++; throw { status } }))
-      .rejects.toMatchObject({ code: 'provider-unknown' })
-    await budget().finish(r, 'failed')
-    expect(calls).toBe(1); expect(day(r)).toMatchObject({ spent: 1, reserved: 0 })
-    expect(request(r)).toMatchObject({ state: 'unknown', inFlight: true })
+    const r = await reserve()
+    const transport = vi.fn(async () => { throw { status } })
+    vi.stubGlobal('fetch', transport)
+    try {
+      await expect(createImageExecution(budget(), r, Date.now() + 30000).attempt('mock', options => options.fetch('https://transport.invalid/')))
+        .rejects.toMatchObject({ code: 'provider-unknown' })
+      await budget().finish(r, 'failed')
+      expect(transport).toHaveBeenCalledOnce(); expect(day(r)).toMatchObject({ spent: 1, reserved: 0 })
+      expect(request(r)).toMatchObject({ state: 'unknown', inFlight: true })
+    } finally { vi.unstubAllGlobals() }
   })
 })

@@ -6,6 +6,7 @@ export type GuardData = Record<string, unknown>
 export interface GuardSnapshot { data: GuardData | undefined; time: number }
 export interface GuardTransaction {
   get(path: string): Promise<GuardSnapshot>
+  getAll(paths: string[]): Promise<GuardSnapshot[]>
   set(path: string, data: GuardData): void
 }
 export interface GuardStore { transact<T>(work: (tx: GuardTransaction) => Promise<T>): Promise<T> }
@@ -94,7 +95,7 @@ interface Ledger extends Reservation {
   correlation: string
   bodyHash: string; state: 'active' | 'done' | 'failed' | 'unknown' | 'recovered'
   started: number; reserved: number; inFlight: boolean; deadline: number; leaseUntil: number
-  retainUntilMs?: number; leaseRetiredAt?: number
+  preflightUntil?: number; retainUntilMs?: number; leaseRetiredAt?: number
 }
 function ledger(data: GuardData | undefined): Ledger {
   if (!data) fail()
@@ -103,6 +104,8 @@ function ledger(data: GuardData | undefined): Ledger {
     !['active', 'done', 'failed', 'unknown', 'recovered'].includes(String(data.state)) ||
     typeof data.inFlight !== 'boolean' || typeof data.deadline !== 'number' || !Number.isFinite(data.deadline) ||
     typeof data.leaseUntil !== 'number' || !Number.isFinite(data.leaseUntil) || data.leaseUntil < data.deadline ||
+    (data.preflightUntil !== undefined && (typeof data.preflightUntil !== 'number' ||
+      !Number.isFinite(data.preflightUntil) || data.preflightUntil > data.deadline)) ||
     (data.leaseRetiredAt !== undefined && (typeof data.leaseRetiredAt !== 'number' || !Number.isFinite(data.leaseRetiredAt)))) fail()
   integer(data.started, 2); integer(data.reserved, 2)
   if (Number(data.started) + Number(data.reserved) > 2) fail()
@@ -110,9 +113,9 @@ function ledger(data: GuardData | undefined): Ledger {
 }
 const asData = (value: object) => value as GuardData
 const keys = (r: Reservation) => [guardPath(`day_${r.day}`), guardPath(`month_${r.month}`), guardPath(`uid_${r.uidHash}_${r.day}`)]
-async function counters(tx: GuardTransaction, r: Reservation, now: number, uidSnapshot?: GuardSnapshot) {
+async function counters(tx: GuardTransaction, r: Reservation, now: number) {
   const paths = keys(r)
-  const docs = await Promise.all(paths.map((path, i) => i === 2 && uidSnapshot ? uidSnapshot : tx.get(path)))
+  const docs = await tx.getAll(paths)
   return { paths, values: docs.map((doc, i) => counter(doc.data, now, i === 1 ? 90 : 35)) }
 }
 function remaining(p: ImagePolicy, values: Counter[], scope: ImageScope) {
@@ -139,28 +142,26 @@ function ownsSlot(r: Ledger, slot: Slot) {
   return r.requestId === slot.requestId && r.owner === slot.owner && r.uidHash === slot.uidHash &&
     r.scope === slot.scope && r.leaseUntil === slot.until
 }
-function cachedTransaction(raw: GuardTransaction): GuardTransaction {
-  const reads = new Map<string, Promise<GuardSnapshot>>()
-  return { get(path) {
-    let promise = reads.get(path)
-    if (!promise) { promise = raw.get(path); reads.set(path, promise) }
-    return promise
-  }, set: (path, data) => raw.set(path, data) }
-}
-
 export function createImageAiBudget(store: GuardStore) {
   return {
-    async reserve(input: { uid: string; scope: ImageScope; operation: ImageOperation; key: string; bodyHash: string; remainingMs: number; correlation?: string }): Promise<Reservation> {
+    async reserve(input: { uid: string; scope: ImageScope; operation: ImageOperation; key: string; bodyHash: string;
+      remainingMs: number; correlation?: string; preflight?: { deadline: number; check(): number } }): Promise<Reservation> {
       const match = input.key.match(/^(\d{13})\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i)
       if (!match) throw new ImageAiError('request-key', 400)
       const uidHash = digest(input.uid), requestId = digest(`${input.uid}\0${input.operation}\0${input.key}`)
       // 同一请求的 owner 在事务重试间不变；没有任何 provider 副作用进入事务。
       const owner = randomUUID()
-      return store.transact(async (rawTx) => {
-        const tx = cachedTransaction(rawTx)
+      return store.transact(async (tx) => {
+        function checkPreflight(now: number) {
+          if (!input.preflight) return
+          const deadline = Math.min(input.preflight.deadline, input.preflight.check())
+          if (!Number.isFinite(deadline) || now >= deadline) throw new ImageAiError('ai-timeout', 504)
+          return deadline
+        }
         const policyDoc = await tx.get(guardPath('policy')), now = policyDoc.time
         const policy = readImagePolicy(policyDoc.data)
         authorize(policy, input.scope, uidHash)
+        checkPreflight(now)
         const prior = await tx.get(guardPath(`req_${requestId}`))
         if (prior.data) {
           const r = ledger(prior.data)
@@ -173,42 +174,54 @@ export function createImageAiBudget(store: GuardStore) {
           ...budgetWindow(now), correlation: input.correlation ?? randomUUID(), bodyHash: input.bodyHash, state: 'active', started: 0, reserved: 0,
           inFlight: false, deadline: now + input.remainingMs,
           leaseUntil: now + policy.applicationLease.durationMs }
-        const valuesByPath = new Map<string, Counter>(), dirty = new Set<string>()
-        async function readCounter(path: string, days: number, required = false) {
-          const snapshot = await tx.get(path)
+        const paths = keys(r), dirty = new Set<string>()
+        const uidSnapshot = await tx.get(paths[2])
+        const uid = counter(uidSnapshot.data, now, 35)
+        // 已消费额度可以提前拒绝；预留额度要等可退役租约确认后再判断。
+        if (uid.spent >= policy.limits.uidDaily || (r.scope === 'staging' && uid.stagingSpent >= policy.limits.stagingUidDaily)) throw new ImageAiError('ai-quota', 429)
+        const [dayDoc, monthDoc, leaseDoc] = await tx.getAll([paths[0], paths[1], guardPath('leases')])
+        const snapshots = new Map([[paths[0], dayDoc], [paths[1], monthDoc], [paths[2], uidSnapshot]])
+        const valuesByPath = new Map<string, Counter>([[paths[2], uid]])
+        function readCounter(path: string, days: number, required = false) {
+          const snapshot = snapshots.get(path)
+          if (!snapshot) fail()
           if (required && !snapshot.data) fail()
           let value = valuesByPath.get(path)
           if (!value) { value = counter(snapshot.data, now, days); valuesByPath.set(path, value) }
           return value
         }
-        async function readCounters(request: Reservation, required = false) {
-          const paths = keys(request)
-          return { paths, values: await Promise.all(paths.map((path, i) => readCounter(path, i === 1 ? 90 : 35, required))) }
-        }
-        const uid = await readCounter(guardPath(`uid_${uidHash}_${r.day}`), 35)
-        // spent 不会退还，可便宜地拒绝；reserved 可能来自待退役租约，须先核对它。
-        if (uid.spent >= policy.limits.uidDaily || (r.scope === 'staging' && uid.stagingSpent >= policy.limits.stagingUidDaily)) throw new ImageAiError('ai-quota', 429)
-        const { paths, values } = await readCounters(r)
-        const previous = slots((await tx.get(guardPath('leases'))).data)
-        const expired = previous.filter((slot) => now >= slot.until + leaseCooldownMs)
-        const retirements = await Promise.all(expired.map(async (slot) => {
-          const old = ledger((await tx.get(guardPath(`req_${slot.requestId}`))).data)
+        const values = paths.map((path, i) => readCounter(path, i === 1 ? 90 : 35))
+        const previous = slots(leaseDoc.data)
+        const candidates = previous.filter(slot => now >= slot.until + leaseCooldownMs ||
+          (!slot.inFlight && !slot.quarantined))
+        const oldDocs = candidates.length ? await tx.getAll(candidates.map(slot => guardPath(`req_${slot.requestId}`))) : []
+        const retirements = candidates.flatMap((slot, i) => {
+          const old = ledger(oldDocs[i].data)
           if (!ownsSlot(old, slot) || old.leaseRetiredAt !== undefined ||
             !['active', 'unknown'].includes(old.state) || old.inFlight !== slot.inFlight) fail()
-          const oldCounters = old.reserved > 0 ? await readCounters(old, true) : null
-          return { slot, old, oldCounters, reclaimed: old.reserved }
-        }))
-        // 所有读取先完成，再原子写入旧账本/审计/计数/新租约；模型不进入事务。
-        for (const { old, oldCounters } of retirements) {
-          if (oldCounters) {
-            adjust(oldCounters.values, old.scope, -old.reserved)
-            oldCounters.paths.forEach((path) => dirty.add(path))
+          const cooled = now >= slot.until + leaseCooldownMs
+          const retryAfter = old.started === 0 ? old.preflightUntil ?? old.deadline : old.deadline
+          const endedWithoutInFlight = old.state === 'active' && !slot.inFlight && !slot.quarantined && now >= retryAfter
+          return cooled || endedWithoutInFlight ? [{ slot, old, cooled, reclaimed: old.reserved }] : []
+        })
+        const missingPaths = [...new Set(retirements.flatMap(({ old }) => old.reserved ? keys(old) : []))]
+          .filter(path => !snapshots.has(path))
+        if (missingPaths.length) {
+          const docs = await tx.getAll(missingPaths)
+          missingPaths.forEach((path, i) => snapshots.set(path, docs[i]))
+        }
+        // 旧请求失效、预留返还和新租约同一事务提交；旧 worker 的 start 竞争同一账本及租约。
+        for (const { old } of retirements) {
+          if (old.reserved) {
+            const oldPaths = keys(old)
+            adjust(oldPaths.map((path, i) => readCounter(path, i === 1 ? 90 : 35, true)), old.scope, -old.reserved)
+            oldPaths.forEach(path => dirty.add(path))
           }
           old.reserved = 0; old.state = old.inFlight ? 'unknown' : 'failed'; old.leaseRetiredAt = now
           if (!old.inFlight) old.retainUntilMs = now + retentionMs
           else delete old.retainUntilMs
         }
-        const active = previous.filter((slot) => !expired.includes(slot))
+        const active = previous.filter(slot => !retirements.some(entry => entry.slot === slot))
         const available = remaining(policy, values, input.scope)
         if (available < 1) throw new ImageAiError('ai-quota', 429)
         if (active.length >= policy.limits.globalConcurrent || active.filter((s) => s.uidHash === uidHash).length >= policy.limits.uidConcurrent ||
@@ -218,12 +231,15 @@ export function createImageAiBudget(store: GuardStore) {
         r.reserved = Math.min(2, available)
         adjust(values, r.scope, r.reserved)
         paths.forEach((path) => dirty.add(path))
+        // 事务读取和重试消耗前置时间；已发出提交才迟到的写入由下次 reserve 处理。
+        const preflightUntil = checkPreflight(now)
+        if (preflightUntil !== undefined) r.preflightUntil = Math.min(preflightUntil, r.deadline)
         for (const path of dirty) tx.set(path, asData(valuesByPath.get(path)!))
-        for (const { slot, old, reclaimed } of retirements) {
+        for (const { slot, old, cooled, reclaimed } of retirements) {
           tx.set(guardPath(`req_${old.requestId}`), asData(old))
           tx.set(guardPath(`retirement_${slot.requestId}_${slot.owner}`), {
             requestId: slot.requestId, owner: slot.owner, at: now, leaseUntil: slot.until,
-            cooldownMs: leaseCooldownMs, reclaimedReserved: reclaimed, started: old.started,
+            cooldownMs: cooled ? leaseCooldownMs : 0, reclaimedReserved: reclaimed, started: old.started,
             providerOutcome: old.inFlight ? 'unknown' : 'not-in-flight', spentUnchanged: true,
           })
         }

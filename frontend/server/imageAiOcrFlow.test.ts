@@ -21,7 +21,7 @@ beforeEach(() => {
   store = new MemoryGuardStore(); store.docs.set(guardPath('policy'), testImagePolicy() as unknown as Record<string, unknown>)
   mocked.budget = createImageAiBudget(store); vi.stubEnv('GEMINI_API_KEY', 'test-only-not-a-credential')
 })
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 const cases: Array<[ImageOperation, () => ReceiptOcrDependencies<unknown>, unknown, Record<string, unknown>]> = [
   ['receipt-ocr', createReceiptOcrRuntime, { merchant: 'Synthetic Cafe', amountSen: 1270, receiptDate: '2026-12-10', category: 'food',
     purchaseContext: 'meal', amountEvidence: 'TOTAL RM 12.70', dateEvidence: '2026-12-10', ambiguousAmount: false }, { merchant: 'Synthetic Cafe', amountSen: 1270 }],
@@ -74,6 +74,24 @@ describe('three original OCR routers with guarded real SDK and mock transport', 
     const daily = [...store.docs.entries()].find(([path]) => path.startsWith(guardPath('day_')))![1]
     expect(daily).toMatchObject({ spent: 2, reserved: 0 })
   })
+  it.each(cases)('%s allows two consecutive uploads after a confirmed provider rejection', async (operation, runtime, output, expected) => {
+    const fetcher = vi.fn(async () => sdkResponse(output))
+      .mockResolvedValueOnce(Response.json({ error: { code: 400, message: 'synthetic rejection', status: 'INVALID_ARGUMENT' } }, { status: 400 }))
+    vi.stubGlobal('fetch', fetcher)
+    const handler = createReceiptOcrHandler(runtime(), operation)
+    const failed = await handler(input())
+    expect(failed.status).toBe(503)
+    expect(await failed.json()).toEqual({ code: 'provider' })
+    expect(store.docs.get(guardPath('leases'))?.slots).toEqual([])
+    for (let upload = 0; upload < 2; upload++) {
+      const fresh = await handler(input())
+      expect(fresh.status).toBe(200)
+      expect(await fresh.json()).toMatchObject(expected)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    const daily = [...store.docs.entries()].find(([path]) => path.startsWith(guardPath('day_')))![1]
+    expect(daily).toMatchObject({ spent: 3, reserved: 0 })
+  })
   it.each(cases)('%s completes normally, then recovers a different request after an uncertain gateway outcome', async (operation, runtime, output, expected) => {
     const fetcher = vi.fn(async () => sdkResponse(output)); vi.stubGlobal('fetch', fetcher)
     const handler = createReceiptOcrHandler(runtime(), operation)
@@ -87,6 +105,8 @@ describe('three original OCR routers with guarded real SDK and mock transport', 
     expect(fetcher).toHaveBeenCalledTimes(2)
     const lease = (store.docs.get(guardPath('leases'))!.slots as Array<{ requestId: string; until: number }>)[0]
     store.now = lease.until + leaseCooldownMs - 1
+    // 夹具同时推进 Cloud Firestore 快照时间及 worker 墙钟。
+    vi.spyOn(Date, 'now').mockImplementation(() => store.now)
     expect((await handler(input())).status).toBe(429)
     expect(fetcher).toHaveBeenCalledTimes(2)
     store.now++
