@@ -10,8 +10,10 @@ export interface GuardTransaction {
   set(path: string, data: GuardData): void
 }
 export interface GuardStore { transact<T>(work: (tx: GuardTransaction) => Promise<T>): Promise<T> }
+export type ImageRequestState = 'not-sent' | 'ended' | 'running' | 'unknown' | 'retired'
 export class ImageAiError extends Error {
-  constructor(readonly code: string, readonly status = 503, readonly retryAfter = 60) { super(code) }
+  constructor(readonly code: string, readonly status = 503, readonly retryAfter?: number,
+    readonly requestState?: ImageRequestState) { super(code) }
 }
 export const guardPath = (id: string) => `_imageAiGuard/${id}`
 export const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
@@ -92,6 +94,7 @@ export interface Reservation extends ImageRequestOwner {
 }
 export interface DispatchPermit {
   requestId: string; owner: string; attempt: number; validForMs: number
+  cooldownRemainingMs: number
 }
 export interface ImageAdmission {
   uid: string; scope: ImageScope; operation: ImageOperation; key: string; bodyHash: string; correlation?: string
@@ -105,12 +108,14 @@ interface Ledger extends Reservation {
   bodyHash: string; state: 'active' | 'done' | 'failed' | 'unknown' | 'recovered'
   started: number; reserved: number; inFlight: boolean; deadline: number; leaseUntil: number
   preflightUntil?: number; retainUntilMs?: number; leaseRetiredAt?: number
+  terminalOutcome?: 'not-sent' | 'ended'
 }
 function ledger(data: GuardData | undefined): Ledger {
   if (!data) fail()
   if (!['requestId', 'owner', 'uidHash', 'operation', 'scope', 'bodyHash'].every((key) => typeof data[key] === 'string') ||
     !/^\d{4}-\d{2}-\d{2}$/.test(String(data.day)) || !/^\d{4}-\d{2}$/.test(String(data.month)) ||
     !['active', 'done', 'failed', 'unknown', 'recovered'].includes(String(data.state)) ||
+    (data.terminalOutcome !== undefined && data.terminalOutcome !== 'not-sent' && data.terminalOutcome !== 'ended') ||
     typeof data.inFlight !== 'boolean' || typeof data.deadline !== 'number' || !Number.isFinite(data.deadline) ||
     typeof data.leaseUntil !== 'number' || !Number.isFinite(data.leaseUntil) || data.leaseUntil < data.deadline ||
     (data.preflightUntil !== undefined && (typeof data.preflightUntil !== 'number' ||
@@ -151,11 +156,36 @@ function ownsSlot(r: Ledger, slot: Slot) {
   return r.requestId === slot.requestId && r.owner === slot.owner && r.uidHash === slot.uidHash &&
     r.scope === slot.scope && r.leaseUntil === slot.until
 }
+export function retrySeconds(waitMs: number) {
+  return Math.max(1, Math.ceil(waitMs / 1000))
+}
+function slotState(slot: Slot, now: number): 'running' | 'unknown' {
+  return slot.quarantined || (slot.inFlight && now >= slot.until) ? 'unknown' : 'running'
+}
+function slotWait(slot: Slot, now: number) {
+  return slotState(slot, now) === 'unknown'
+    ? slot.until + leaseCooldownMs - now
+    : Math.min(5000, slot.until - now)
+}
+function concurrencyError(active: Slot[], p: ImagePolicy, r: ImageRequestOwner, additional: number, now: number) {
+  function waitFor(group: Slot[], limit: number) {
+    const releaseIndex = group.length + additional - limit - 1
+    return releaseIndex < 0 ? undefined : group.map(slot => ({ waitMs: slotWait(slot, now), state: slotState(slot, now) }))
+      .sort((a, b) => a.waitMs - b.waitMs)[releaseIndex]
+  }
+  // A new request needs room in every applicable bucket. A fallback already owns a slot.
+  const waits = [waitFor(active, p.limits.globalConcurrent),
+    waitFor(active.filter(s => s.uidHash === r.uidHash), p.limits.uidConcurrent),
+    r.scope === 'staging' ? waitFor(active.filter(s => s.scope === 'staging'), p.limits.stagingConcurrent) : undefined]
+  const longest = waits.filter(wait => wait !== undefined).sort((a, b) => b.waitMs - a.waitMs)[0]
+  if (longest) return new ImageAiError('ai-busy', 429, retrySeconds(longest.waitMs), longest.state)
+}
 function dispatchPermit(r: Ledger, now: number): DispatchPermit {
   // 马来西亚预算日 UTC+08。已发送的尝试仍可跨日结算。
   const dayEnd = Date.parse(`${r.day}T00:00:00+08:00`) + 86400_000
   return { requestId: r.requestId, owner: r.owner, attempt: r.started,
-    validForMs: Math.min(r.deadline, r.leaseUntil, dayEnd) - now }
+    validForMs: Math.min(r.deadline, r.leaseUntil, dayEnd) - now,
+    cooldownRemainingMs: r.leaseUntil + leaseCooldownMs - now }
 }
 export function createImageAiBudget(store: GuardStore) {
   function admitRequest(input: ImageAdmission, handle: ImageRequestOwner, remainingMs: number,
@@ -170,15 +200,30 @@ export function createImageAiBudget(store: GuardStore) {
         if (!Number.isFinite(deadline) || now >= deadline) throw new ImageAiError('ai-timeout', 504)
         return deadline
       }
-      const policyDoc = await tx.get(guardPath('policy')), now = policyDoc.time
+      const [policyDoc, prior] = await tx.getAll([guardPath('policy'), guardPath(`req_${requestId}`)])
+      const now = policyDoc.time
       const policy = readImagePolicy(policyDoc.data)
       authorize(policy, input.scope, uidHash)
       checkPreflight(now)
-      const prior = await tx.get(guardPath(`req_${requestId}`))
       if (prior.data) {
         const r = ledger(prior.data)
         if (r.bodyHash !== input.bodyHash) throw new ImageAiError('request-conflict', 409)
-        throw new ImageAiError(r.state === 'active' ? 'request-in-progress' : 'request-processed', 409)
+        if (r.leaseRetiredAt !== undefined || r.state === 'recovered') {
+          throw new ImageAiError('request-processed', 409, undefined, 'retired')
+        }
+        if (r.state === 'unknown' || r.state === 'active') {
+          const snapshot = await tx.get(guardPath('leases'))
+          const slot = slots(snapshot.data).find(s => ownsSlot(r, s))
+          if (!slot || slot.inFlight !== r.inFlight || slot.quarantined !== (r.state === 'unknown')) fail()
+          const current = snapshot.time
+          if (current >= slot.until + leaseCooldownMs ||
+            (!slot.inFlight && !slot.quarantined && current >= (r.started ? r.deadline : r.preflightUntil ?? r.deadline))) {
+            throw new ImageAiError('request-processed', 409, undefined, 'retired')
+          }
+          throw new ImageAiError(r.state === 'unknown' ? 'request-processed' : 'request-in-progress', 409,
+            retrySeconds(slotWait(slot, current)), slotState(slot, current))
+        }
+        throw new ImageAiError('request-processed', 409, undefined, r.terminalOutcome ?? (r.started ? 'ended' : 'not-sent'))
       }
       if (Number(match[1]) < now - 86400_000 || Number(match[1]) > now + 300_000) throw new ImageAiError('request-key', 400)
       if (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > 45000) throw new ImageAiError('ai-timeout', 504)
@@ -236,10 +281,8 @@ export function createImageAiBudget(store: GuardStore) {
       const active = previous.filter(slot => !retirements.some(entry => entry.slot === slot))
       const available = remaining(policy, values, input.scope)
       if (available < 1) throw new ImageAiError('ai-quota', 429)
-      if (active.length >= policy.limits.globalConcurrent || active.filter((s) => s.uidHash === uidHash).length >= policy.limits.uidConcurrent ||
-        (input.scope === 'staging' && active.filter((s) => s.scope === 'staging').length >= policy.limits.stagingConcurrent)) {
-        throw new ImageAiError('ai-busy', 429, 30)
-      }
+      const busy = concurrencyError(active, policy, handle, 1, leaseDoc.time)
+      if (busy) throw busy
       const startsNow = model !== undefined
       r.reserved = startsNow ? 0 : Math.min(2, available)
       r.started = startsNow ? 1 : 0
@@ -291,9 +334,10 @@ export function createImageAiBudget(store: GuardStore) {
           (fallback && (r.started !== 1 || r.reserved !== 0 || previous.attempt !== r.started ||
             previous.owner !== r.owner || previous.requestId !== r.requestId))) throw new ImageAiError('request-conflict', 409)
         // 跨自然日后不再从旧窗口发起新尝试，避免午夜或月初借用前一日额度。
-        if (now >= Math.min(r.deadline, r.leaseUntil) || budgetWindow(now).day !== r.day) throw new ImageAiError('ai-timeout', 504)
-        if (active.length > p.limits.globalConcurrent || active.filter((s) => s.uidHash === r.uidHash).length > p.limits.uidConcurrent ||
-          (r.scope === 'staging' && active.filter((s) => s.scope === 'staging').length > p.limits.stagingConcurrent)) throw new ImageAiError('ai-busy', 429)
+        const preflight = fallback ? Infinity : r.preflightUntil ?? Infinity
+        if (now >= Math.min(r.deadline, r.leaseUntil, preflight) || budgetWindow(now).day !== r.day) throw new ImageAiError('ai-timeout', 504)
+        const busy = concurrencyError(active, p, r, 0, now)
+        if (busy) throw busy
         if (fallback ? remaining(p, values, r.scope) < 1 : r.reserved < 1 || remaining(p, values, r.scope) < 0) throw new ImageAiError('ai-quota', 429)
         if (check) r.deadline = Math.min(r.deadline, check())
         if (now >= r.deadline) throw new ImageAiError('ai-timeout', 504)
@@ -330,14 +374,15 @@ export function createImageAiBudget(store: GuardStore) {
           const now = snap.time
           const stopped: Ledger = { ...handle, ...budgetWindow(now), state: 'failed', started: 0, reserved: 0,
             inFlight: false, deadline: now, leaseUntil: now, bodyHash: proof.admission.bodyHash,
-            correlation: proof.admission.correlation ?? randomUUID(), retainUntilMs: now + retentionMs }
+            correlation: proof.admission.correlation ?? randomUUID(), retainUntilMs: now + retentionMs,
+            terminalOutcome: 'not-sent' }
           tx.set(guardPath(`req_${handle.requestId}`), asData(stopped))
           return
         }
         if (proof?.outcome === 'unsent' && snap.data?.owner !== handle.owner) return
         const r = ledger(snap.data)
         owned(r, handle)
-        if (r.state !== 'active' || snap.time >= r.leaseUntil) {
+        if (r.state !== 'active' || (!proof && snap.time >= r.leaseUntil)) {
           if (state === 'done' && r.state !== 'done') fail()
           return
         }
@@ -358,6 +403,8 @@ export function createImageAiBudget(store: GuardStore) {
         // 超时/崩溃不能证明供应商停止。spent 不退；占位到期并冷却后才另行退役。
         r.state = r.inFlight ? 'unknown' : state
         if (!r.inFlight) r.retainUntilMs = snap.time + retentionMs
+        if (proof?.outcome === 'unsent') r.terminalOutcome = 'not-sent'
+        if (proof?.outcome === 'ended') r.terminalOutcome = 'ended'
         slot.quarantined = r.inFlight
         tx.set(guardPath(`req_${r.requestId}`), { ...r, finishedAt: snap.time })
         tx.set(guardPath('leases'), { slots: r.inFlight ? active : active.filter((s) => s !== slot) })

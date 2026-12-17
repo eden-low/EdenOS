@@ -87,7 +87,7 @@ describe('receipt image input and lifetime', () => {
     fireEvent.change(screen.getByLabelText('Choose receipt image'), { target: { files: [image('image/jpeg')] } })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Choose the receipt image again'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Keep this image to try again'))
     expect(screen.getByAltText('Receipt preview')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(readReceiptImage).toHaveBeenCalledTimes(2))

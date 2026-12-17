@@ -1,4 +1,4 @@
-import { imageAiCodes, requestImageAi, type ImageAiCode, type ImageAiResponse } from './imageAiTransport'
+import { imageAiCodes, ImageAiTransportTimeout, requestImageAi, type ImageAiCode, type ImageAiRequestMode, type ImageAiResponse } from './imageAiTransport'
 import { firebaseInitialization } from '../lib/firebase'
 import { combineLocalDateTime, toLocalTimeInput } from '../lib/date'
 import type { ReceiptCandidate, ReceiptExtractionResponse } from '../types/receipt'
@@ -11,9 +11,16 @@ export type ReceiptOcrErrorCode = ImageAiCode
 export class ReceiptOcrError extends Error {
   readonly code: ReceiptOcrErrorCode
 
-  constructor(code: ReceiptOcrErrorCode) {
+  readonly status?: number
+  readonly retryAfter?: number
+  readonly requestState?: ImageAiResponse['requestState']
+
+  constructor(code: ReceiptOcrErrorCode, response?: ImageAiResponse) {
     super(code)
     this.code = code
+    this.status = code === 'provider-unknown' ? response?.status : undefined
+    this.retryAfter = response?.retryAfter
+    this.requestState = response?.requestState
   }
 }
 
@@ -21,17 +28,17 @@ const serverCodes = new Set<ReceiptOcrErrorCode>([
   ...imageAiCodes, 'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
 ])
 
-export async function readReceiptImage(image: Blob, signal?: AbortSignal): Promise<ReceiptCandidate> {
+export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?: ImageAiRequestMode): Promise<ReceiptCandidate> {
   if (firebaseInitialization.status !== 'ready') throw new ReceiptOcrError('auth')
   const user = firebaseInitialization.services.auth.currentUser
   if (!user) throw new ReceiptOcrError('auth')
 
   let response: ImageAiResponse
   try {
-    response = await requestImageAi('receipt-ocr', image, user, signal)
+    response = await requestImageAi('receipt-ocr', image, user, signal, mode)
   } catch (error) {
     if (signal?.aborted) throw error
-    throw new ReceiptOcrError('network')
+    throw new ReceiptOcrError(error instanceof ImageAiTransportTimeout ? 'ai-timeout' : 'network')
   }
 
   const result: unknown = response.value
@@ -39,7 +46,7 @@ export async function readReceiptImage(image: Blob, signal?: AbortSignal): Promi
     const code = result && typeof result === 'object' && 'code' in result ? result.code : null
     throw new ReceiptOcrError(typeof code === 'string' && serverCodes.has(code as ReceiptOcrErrorCode)
       ? code as ReceiptOcrErrorCode
-      : 'provider')
+      : 'provider', response)
   }
   if (!result || typeof result !== 'object' ||
       !('merchant' in result) || !('amountSen' in result) ||

@@ -49,7 +49,7 @@ try {
   const baselineStarted = performance.now()
   const { b, r } = await request('alice')
   assert.equal(reads, 6)
-  assert.equal(readOperations, 4)
+  assert.equal(readOperations, 3)
   events.push({ test: 'reserve-batched-read', reads, readOperations, writes, callbacks })
   let providerCalls = 0
   const permit = await b.start(r, 'mock-only')
@@ -94,12 +94,20 @@ try {
   providerCalls = 0
   let running = 0, maximumRunning = 0
   const results = await Promise.allSettled(p.scopes.production.allowedUids.map(async (uid, i) => {
-    const { b: adapter, r: handle } = await request(uid, (['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot'] as const)[i % 3])
-    const permit = await adapter.start(handle, 'mock-only')
-    providerCalls++; running++; maximumRunning = Math.max(maximumRunning, running)
-    await new Promise((resolve) => setTimeout(resolve, 10)); running--
-    await adapter.completed(handle, permit)
-    await adapter.finish(handle, 'done')
+    const execution = createImageExecution(createImageAiBudget(store), { uid, scope: 'production',
+      operation: (['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot'] as const)[i % 3],
+      key: Date.now() + '.' + randomUUID(), bodyHash: digest('synthetic') }, createImageRequestTime(() => 30000)!)
+    try {
+      await execution.attempt('mock-only', async () => {
+        providerCalls++; running++; maximumRunning = Math.max(maximumRunning, running)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        running--
+      })
+    } catch (error) {
+      await execution.finish('failed')
+      throw error
+    }
+    await execution.finish('done')
   }))
   const totals = await db.collection('_imageAiGuard').where('spent', '>=', 0).get()
   const daily = totals.docs.find((doc) => doc.id.startsWith('day_'))?.data()
@@ -161,15 +169,24 @@ try {
 
   // Emulator 中才注入提交后失去响应，验证不把不确定提交转换为模型调用。
   await reset()
-  const flaky: GuardStore = { async transact(work) { const value = await raw.transact(work); void value; throw Error('synthetic lost commit acknowledgement') } }
+  let loseFirstAcknowledgement = true
+  const flaky: GuardStore = { async transact(work) {
+    const result = await raw.transact(work)
+    if (loseFirstAcknowledgement) {
+      loseFirstAcknowledgement = false
+      throw Error('synthetic lost commit acknowledgement')
+    }
+    return result
+  } }
   let dispatched = 0
-  await assert.rejects((async () => {
-    const g = createImageAiBudget(flaky)
-    const handle = await g.reserve({ uid: 'alice', scope: 'production', operation: 'receipt-ocr',
-      key: `${Date.now()}.${randomUUID()}`, bodyHash: 'synthetic', remainingMs: 45000 })
-    await createImageExecution(g, handle, Date.now() + 30000).attempt('mock-only', async () => { dispatched++; return 'synthetic' })
-  })())
+  const lostInput = { uid: 'alice', scope: 'production', operation: 'receipt-ocr',
+    key: Date.now() + '.' + randomUUID(), bodyHash: digest('synthetic') } as const
+  const lostExecution = createImageExecution(createImageAiBudget(flaky), lostInput, createImageRequestTime(() => 30000)!)
+  await assert.rejects(lostExecution.attempt('mock-only', async () => { dispatched++ }))
+  assert.equal(await lostExecution.finish('failed'), 'not-sent')
   assert.equal(dispatched, 0)
+  assert.deepEqual((await db.doc(guardPath('leases')).get()).data()?.slots, [])
+  assert.equal((await db.doc(guardPath('day_' + budgetWindow(Date.now()).day)).get()).data()?.spent, 1)
   events.push({ test: 'lost-commit-acknowledgement', providerCalls: dispatched })
 
   await reset()
@@ -185,20 +202,15 @@ try {
     old.b.start(old.r, 'late-old'),
     createImageAiBudget(store).admit(freshInput, freshOwner, 'new', () => Date.now() + 30000),
   ])
-  assert.notEqual(lateStart.status, freshReserve.status)
-  if (freshReserve.status === 'fulfilled') {
-    const beforeLease = (await db.doc(guardPath('leases')).get()).data()
-    await assert.rejects(old.b.start(old.r, 'late-old'))
-    await old.b.finish(old.r, 'failed')
-    assert.deepEqual((await db.doc(guardPath('leases')).get()).data(), beforeLease)
-    assert.equal(beforeLease!.slots[0].owner, freshOwner.owner)
-    assert.equal((await oldDoc.get()).data()!.state, 'failed')
-    assert.equal((await db.doc(guardPath(`day_${budgetWindow(Date.now()).day}`)).get()).data()!.spent, 1)
-  } else {
-    assert.equal((await oldDoc.get()).data()!.inFlight, true)
-    assert.equal((await db.doc(guardPath(`day_${old.r.day}`)).get()).data()!.spent, 1)
-    assert.equal((await db.collection('_imageAiGuard').where('spentUnchanged', '==', true).get()).size, 0)
-  }
+  assert.equal(lateStart.status, 'rejected')
+  if (freshReserve.status === 'rejected') throw freshReserve.reason
+  const beforeLease = (await db.doc(guardPath('leases')).get()).data()
+  await assert.rejects(old.b.start(old.r, 'late-old'))
+  await old.b.finish(old.r, 'failed')
+  assert.deepEqual((await db.doc(guardPath('leases')).get()).data(), beforeLease)
+  assert.equal(beforeLease!.slots[0].owner, freshOwner.owner)
+  assert.equal((await oldDoc.get()).data()!.state, 'failed')
+  assert.equal((await db.doc(guardPath('day_' + budgetWindow(Date.now()).day)).get()).data()!.spent, 1)
   events.push({ test: 'preflight-expiry-contends-with-late-start', singleWinner: true, replacementWon: freshReserve.status === 'fulfilled' })
 
   await reset()
