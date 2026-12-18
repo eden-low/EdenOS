@@ -122,12 +122,12 @@ describe('same-function runtime diagnostic capability gate', () => {
     const sha = 'a'.repeat(40), parent = 'b'.repeat(40), grant = `${now - 1}.${now + 1000}.${hash}`
     const line = `EdenOS-Receipt-Timing-Grant: ${grant}`
     const env = { NETLIFY: 'true', CONTEXT: 'branch-deploy', BRANCH: 'staging', COMMIT_REF: sha }
-    const read = vi.fn(() => `${sha}\0${parent} ${'c'.repeat(40)}\0Merge timing\r\n${line}\r\n`)
+    const read = vi.fn(() => `${sha} commit 256\ntree ${'d'.repeat(40)}\nparent ${parent}\nparent ${'c'.repeat(40)}\n\nMerge timing\r\n${line}\r\n`)
     expect(receiptTimingGrantForBuild(env, read)).toBe(grant)
     expect(receiptTimingGrantForBuild({ ...env, BRANCH: 'main' }, read)).toBeNull()
     expect(receiptTimingGrantForBuild({ ...env, CONTEXT: 'deploy-preview' }, read)).toBeNull()
     expect(receiptTimingGrantForBuild({ ...env, COMMIT_REF: parent }, read)).toBeNull()
-    expect(receiptTimingGrantForBuild(env, () => `${sha}\0${parent}\0${line}`)).toBeNull()
+    expect(receiptTimingGrantForBuild(env, () => `${sha} commit 128\nparent ${parent}\n\n${line}`)).toBeNull()
     expect(receiptTimingGrantForBuild(env, () => read() + line)).toBeNull()
   })
   it.each([

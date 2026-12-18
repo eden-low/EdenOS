@@ -20,11 +20,16 @@ export function imageAiScopeForBuild(env: NodeJS.ProcessEnv): 'production' | 'st
 
 /** A checked-out Staging merge can carry a short-lived digest. The probe token is never part of the build. */
 export function receiptTimingGrantForBuild(env: NodeJS.ProcessEnv, readCommit = () => execFileSync('git',
-  ['show', '-s', '--format=%H%x00%P%x00%B', 'HEAD'], { encoding: 'utf8', timeout: 2000, maxBuffer: 65536 })): string | null {
+  ['cat-file', '--batch'], { input: 'HEAD\n', encoding: 'utf8', timeout: 2000, maxBuffer: 65536 })): string | null {
   if (!isStagingDiagnosticsBuild(env) || !env.COMMIT_REF || !/^[a-f0-9]{40}$/.test(env.COMMIT_REF)) return null
   try {
-    const [head, parents, message] = readCommit().split('\0')
-    if (head !== env.COMMIT_REF || !/^[a-f0-9]{40} [a-f0-9]{40}$/.test(parents)) return null
+    const record = readCommit()
+    if (!record.startsWith(`${env.COMMIT_REF} commit `)) return null
+    const separator = record.indexOf('\n\n')
+    if (separator < 0) return null
+    const parents = record.slice(0, separator).match(/^parent [a-f0-9]{40}$/gm) ?? []
+    if (parents.length !== 2) return null
+    const message = record.slice(separator + 2)
     const matches = [...message.matchAll(/^EdenOS-Receipt-Timing-Grant: (\d{13}\.\d{13}\.[a-f0-9]{64})\r?$/gm)]
     return matches.length === 1 ? matches[0][1] : null
   } catch {
