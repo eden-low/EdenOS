@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { imageAiBuildScope } from './imageAiBuildContext'
+import { imageAiBuildScope, imageAiReceiptTimingGrant } from './imageAiBuildContext'
 import type { ImageOperation } from './imageAiBudget'
 import type { createImageAiRuntime } from './imageAiRuntime'
 import { createImageRequestTime, type ImageRequestTime } from './imageAiTiming'
@@ -25,7 +25,7 @@ function sample(context?: ImageLambdaContext) {
       ? { atMs, remainingMs: Math.floor(remainingMs) } : null
   } catch { return null }
 }
-function receiptTimingAuthorized(event: NetlifyLegacyEvent, operation: ImageOperation, grant: string | undefined) {
+function receiptTimingAuthorized(event: NetlifyLegacyEvent, operation: ImageOperation, grant: string | null) {
   if (operation !== 'receipt-ocr' || imageAiBuildScope !== 'staging' || event.httpMethod !== 'POST' || !grant) return false
   const match = /^(\d{13})\.(\d{13})\.([a-f0-9]{64})$/.exec(grant)
   if (!match) return false
@@ -42,7 +42,7 @@ export function createImageAiFunction(fetchHandler: (request: Request, time?: Im
   return async (event: NetlifyLegacyEvent, context?: ImageLambdaContext): Promise<NetlifyLegacyResponse> => {
     if (!Object.keys(event.headers).some(key => key.toLowerCase() === diagnosticHeader)) {
       // 在鉴权或请求读取前采样。能力凭据仅控制日志，普通 OCR 鉴权仍独立执行。
-      const trace = receiptTimingAuthorized(event, operation, env.IMAGE_AI_RECEIPT_TIMING_GRANT)
+      const trace = receiptTimingAuthorized(event, operation, imageAiReceiptTimingGrant)
         ? createImageAiTimingTrace(randomUUID()) : undefined
       const time = createImageRequestTime(() => context?.getRemainingTimeInMillis?.() ?? NaN, trace)
       const result = await createNetlifyLegacyHandler(request =>
