@@ -1,4 +1,5 @@
 import { ImageAiError } from './imageAiBudget'
+import type { ImageAiTimingTrace } from './imageAiTimingTrace'
 
 // Keep time for accounting and the platform response within the browser's existing request window.
 const platformMarginMs = 5000, settlementMs = 4000, maximumResponseMs = 45000
@@ -12,7 +13,7 @@ export interface ImageRequestTime {
 }
 
 /** 仅接受服务端原生 context；单调时钟使回拨或增长的样本不能延长入场预算。 */
-export function createImageRequestTime(readRemaining?: () => number): ImageRequestTime | null {
+export function createImageRequestTime(readRemaining?: () => number, trace?: ImageAiTimingTrace): ImageRequestTime | null {
   const entered = performance.now()
   function read(): number | null {
     try {
@@ -21,11 +22,23 @@ export function createImageRequestTime(readRemaining?: () => number): ImageReque
     } catch { return null }
   }
   const initial = read()
+  if (trace) {
+    trace.platformMarginMs = platformMarginMs
+    trace.settlementReserveMs = settlementMs
+    trace.responseCapMs = maximumResponseMs
+  }
+  if (trace && initial !== null) {
+    trace.entryRemainingMs = Math.floor(initial)
+    const responseBudget = Math.min(maximumResponseMs, initial - platformMarginMs)
+    trace.entryResponseBudgetMs = Math.max(0, Math.floor(responseBudget))
+    trace.entryModelBudgetMs = Math.max(0, Math.floor(responseBudget - settlementMs))
+  }
   if (initial === null || initial <= platformMarginMs + settlementMs) return null
   let platformEnd = entered + initial
   const responseCap = entered + maximumResponseMs
   return { deadline(phase, requireLive = false) {
     const live = read(), now = performance.now()
+    if (trace) trace.lastSampleRemainingMs = live === null ? undefined : Math.floor(live)
     if (live === null && requireLive) throw new ImageAiError('ai-timeout', 504)
     if (live !== null) platformEnd = Math.min(platformEnd, now + live)
     const left = Math.min(responseCap, platformEnd - platformMarginMs) -
