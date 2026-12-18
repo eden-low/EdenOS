@@ -13,6 +13,7 @@ export interface ReceiptExtractionInput {
 
 export interface ReceiptExtractionProvider {
   extract(input: ReceiptExtractionInput, model: string, options?: ModelCallOptions): Promise<unknown>
+  extractPrimary?(input: ReceiptExtractionInput, model: string, options?: ModelCallOptions): Promise<unknown>
 }
 
 export interface ValidatedReceiptExtraction {
@@ -132,14 +133,18 @@ export async function extractReceipt(
   input: ReceiptExtractionInput,
   models: ReceiptModelConfig,
   execution?: ImageExecution,
+  { singleAttempt = false }: { singleAttempt?: boolean } = {},
 ): Promise<ReceiptExtractionResult> {
-  const invoke = (model: string) => execution
-    ? execution.attempt(model, (options) => provider.extract(input, model, options))
-    : provider.extract(input, model)
+  const invoke = (model: string, method: 'extract' | 'extractPrimary') => {
+    const extract = provider[method] ?? provider.extract
+    return execution
+      ? execution.attempt(model, (options) => extract.call(provider, input, model, options))
+      : extract.call(provider, input, model)
+  }
   try {
-    return normalized(validateReceiptExtraction(await invoke(models.primary)), false)
+    return normalized(validateReceiptExtraction(await invoke(models.primary, 'extractPrimary')), false)
   } catch (error) {
-    if (!isRecoverableProviderError(error)) throw error
+    if (singleAttempt || !isRecoverableProviderError(error)) throw error
     const details = error as { status?: unknown; code?: unknown }
     console.warn('Receipt extraction switching to fallback model', {
       status: typeof details.status === 'number' ? details.status : undefined,
@@ -148,7 +153,7 @@ export async function extractReceipt(
   }
 
   try {
-    return normalized(validateReceiptExtraction(await invoke(models.fallback)), true)
+    return normalized(validateReceiptExtraction(await invoke(models.fallback, 'extract')), true)
   } catch (error) {
     if (!isRecoverableProviderError(error)) throw error
     throw new ReceiptExtractionUnavailableError()

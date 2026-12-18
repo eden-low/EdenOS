@@ -12,9 +12,9 @@ export function createReceiptOcrRuntime(): ImageOcrRuntime {
   return {
     verifyToken: guard.verifyToken, getBudget: guard.getBudget, inspectAdmin: guard.inspectAdmin,
     isConfigured: () => guard.configured() && provider !== null,
-    async extract(input, execution) {
+    async extract(input, execution, options) {
       if (!provider) throw new Error('Receipt provider is not configured')
-      return extractReceipt(provider, input, models, execution)
+      return extractReceipt(provider, input, models, execution, options)
     },
   }
 }
