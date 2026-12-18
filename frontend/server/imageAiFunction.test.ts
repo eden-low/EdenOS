@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { createImageAiFunction, type ImageLambdaContext } from './imageAiFunction'
+import { createReceiptOcrHandler } from './receiptOcrHandler'
 import type { NetlifyLegacyEvent } from './netlifyLegacyAdapter'
 const build = vi.hoisted(() => ({ scope: 'staging' as string | null }))
 vi.mock('./imageAiBuildContext', () => ({ get imageAiBuildScope() { return build.scope } }))
@@ -112,5 +113,39 @@ describe('same-function runtime diagnostic capability gate', () => {
     await s.handler(event({ headers: {} }), { getRemainingTimeInMillis: remaining })
     expect(s.ocr).toHaveBeenCalledWith(expect.any(Request), expect.objectContaining({ deadline: expect.any(Function) }))
     expect(s.inspect).not.toHaveBeenCalled()
+  })
+  it.each([
+    { scope: 'staging', operation: 'receipt-ocr', grant: `${now - 1}.${now + 1000}.${hash}`, supplied: token, records: true },
+    { scope: 'staging', operation: 'receipt-ocr', grant: undefined, supplied: token, records: false },
+    { scope: 'staging', operation: 'receipt-ocr', grant: `${now - 2000}.${now - 1}.${hash}`, supplied: token, records: false },
+    { scope: 'staging', operation: 'receipt-ocr', grant: `${now - 1}.${now + 900001}.${hash}`, supplied: token, records: false },
+    { scope: 'staging', operation: 'receipt-ocr', grant: `${now - 1}.${now + 1000}.${hash}`, supplied: 'ab'.repeat(32), records: false },
+    { scope: 'production', operation: 'receipt-ocr', grant: `${now - 1}.${now + 1000}.${hash}`, supplied: token, records: false },
+    { scope: 'staging', operation: 'fitness-screenshot', grant: `${now - 1}.${now + 1000}.${hash}`, supplied: token, records: false },
+  ] as const)('uses a short grant and leaves the normal unauthenticated response unchanged', async ({ scope, operation, grant, supplied, records }) => {
+    build.scope = scope
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const deps = { verifyToken: vi.fn(), isConfigured: vi.fn(), getBudget: vi.fn(), extract: vi.fn() }
+    const ocr = createReceiptOcrHandler(deps, operation)
+    const handler = createImageAiFunction(ocr, operation, { inspectAdmin: vi.fn() }, { IMAGE_AI_RECEIPT_TIMING_GRANT: grant })
+    const safe = await handler(event({ headers: { 'x-edenos-receipt-timing': supplied }, body: 'synthetic-private-image' }),
+      { getRemainingTimeInMillis: () => 30000 })
+    expect(safe.statusCode).toBe(401)
+    expect(JSON.parse(safe.body)).toEqual({ code: 'auth' })
+    expect(deps.verifyToken).not.toHaveBeenCalled()
+    expect(deps.getBudget).not.toHaveBeenCalled()
+    expect(deps.extract).not.toHaveBeenCalled()
+    if (records) {
+      expect(log).toHaveBeenCalledOnce()
+      expect(log.mock.calls[0][0]).toBe('Receipt OCR timing')
+      expect(JSON.parse(log.mock.calls[0][1])).toMatchObject({
+        correlation: expect.stringMatching(/^[a-f0-9-]{36}$/), entryRemainingMs: 30000,
+        entryResponseBudgetMs: 25000, entryModelBudgetMs: 21000, platformMarginMs: 5000,
+        settlementReserveMs: 4000, responseCapMs: 45000, completionRemainingMs: 30000, httpStatus: 401,
+        attempts: [], requestMs: {},
+      })
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(new RegExp(`synthetic-private-|${token}|${hash}`))
+    } else expect(log).not.toHaveBeenCalled()
   })
 })

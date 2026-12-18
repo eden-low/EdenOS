@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createImageRequestTime } from './imageAiTiming'
+import { createImageAiTimingTrace } from './imageAiTimingTrace'
 import { createReceiptOcrHandler } from './receiptOcrHandler'
 import { createImageAiBudget, guardPath } from './imageAiBudget'
 import { type ImageExecution, type ModelCallOptions, mayFallback } from './imageAiExecution'
@@ -113,6 +114,45 @@ describe('platform-bound OCR lifecycle', () => {
     expect(19250 + (readRounds + 1) * 500).toBeGreaterThan(21000)
     expect(transport).toHaveBeenCalledOnce()
     expect(s.entries()).toMatchObject([{ state: 'done', started: 1, reserved: 0 }])
+  })
+  it.each([[30000, 504], [60000, 200]])('records auth, admission, fetch and settlement with a %d ms context', async (window, status) => {
+    const s = setup(), trace = createImageAiTimingTrace('test-correlation'), start = performance.now()
+    const time = createImageRequestTime(() => window - (performance.now() - start), trace)
+    s.deps.verifyToken.mockImplementationOnce(async () => { await wait(500); return { uid: 'alice', google: true } })
+    const transact = s.store.transact.bind(s.store)
+    vi.spyOn(s.store, 'transact').mockImplementationOnce(work => transact(async tx => { await wait(2400); return work(tx) }))
+    const native = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await wait(19500)
+      return Response.json({ synthetic: true })
+    })
+    vi.stubGlobal('fetch', native)
+    s.provider.mockImplementationOnce(async options => {
+      const response = await options.fetch(transportUrl)
+      const data: unknown = await response.json()
+      options.markSdkDecoded?.()
+      return data as { synthetic: boolean }
+    })
+    const response = createReceiptOcrHandler(s.deps)(s.request(), time, trace)
+    await vi.advanceTimersByTimeAsync(23000)
+    expect((await response).status).toBe(status)
+    expect(native).toHaveBeenCalledOnce()
+    expect(trace.entryRemainingMs).toBe(window)
+    expect(trace.requestMs).toMatchObject({ authStart: 0, authEnd: 500, settlementEnd: expect.any(Number) })
+    expect(trace.attempts).toHaveLength(1)
+    const attempt = trace.attempts[0]
+    expect(attempt.atMs).toMatchObject({ admissionStart: 500, admissionCommitAck: 2900, fetchStart: 2900 })
+    expect(attempt.nativeRemainingAtFetchMs).toBe(window - 2900)
+    expect(attempt.modelTimeAtFetchMs).toBe((window === 30000 ? 21000 : 41000) - 2900)
+    if (status === 504) {
+      expect(attempt.atMs.failure).toBe(21000)
+      expect(attempt.atMs.upstreamHeaders).toBeUndefined()
+      expect(s.entries()).toMatchObject([{ state: 'unknown', started: 1, inFlight: true }])
+    } else {
+      expect(attempt.atMs).toMatchObject({ upstreamHeaders: 22400, sdkDecoded: 22400, providerEnd: 22400 })
+      expect(attempt.upstreamStatus).toBe(200)
+      expect(s.entries()).toMatchObject([{ state: 'done', started: 1, inFlight: false }])
+    }
+    expect(JSON.stringify(trace)).not.toMatch(/alice|synthetic|transport\.invalid/)
   })
   it('ends a hanging native request at the shared deadline without retry or refund', async () => {
     const s = setup()
