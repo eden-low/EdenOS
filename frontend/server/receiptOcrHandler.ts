@@ -7,12 +7,13 @@ import type { ImageRequestTime } from './imageAiTiming'
 import type { ImageAiTimingTrace } from './imageAiTimingTrace'
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024
+const singleAttemptHeader = 'x-edenos-receipt-single-attempt'
 const responseHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }
 export interface ReceiptOcrDependencies<T = ReceiptExtractionResult> {
   verifyToken: (token: string) => Promise<ImageIdentity | null>
   isConfigured: () => boolean
   getBudget: () => { budget: ImageAiBudget; scope: ImageScope }
-  extract: (input: ReceiptExtractionInput, execution: ImageExecution) => Promise<T>
+  extract: (input: ReceiptExtractionInput, execution: ImageExecution, options?: { singleAttempt: true }) => Promise<T>
 }
 function json<T>(status: number, value: T | { code: string }, retryAfter?: number, requestState?: ImageRequestState): Response {
   return new Response(JSON.stringify(value), { status,
@@ -50,6 +51,8 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         catch (error) { if (error instanceof ImageAiError) throw error; return json(401, { code: 'auth' }) }
         if (!identity) return json(401, { code: 'auth' })
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
+        const singleAttempt = operation === 'receipt-ocr' && request.headers.has(singleAttemptHeader)
+        if (singleAttempt && (!trace || request.headers.get(singleAttemptHeader) !== 'v1')) return json(403, { code: 'ai-forbidden' })
         if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
         if (trace) trace.requestMs.bodyStart = trace.elapsedMs()
         stage = 'body'
@@ -73,9 +76,13 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (trace) trace.requestMs.bodyEnd = trace.elapsedMs()
         stage = 'extraction'
         const { budget, scope } = dependencies.getBudget()
+        if (singleAttempt && scope !== 'staging') return json(403, { code: 'ai-forbidden' })
         execution = createImageExecution(budget, { uid: identity.uid, scope, operation, key,
           bodyHash: digest(`${mimeType}\0${digest(bytes)}`), correlation }, requestTime, trace)
-        const result = await dependencies.extract({ image: bytes, mimeType }, execution)
+        const input = { image: bytes, mimeType }
+        const result = singleAttempt
+          ? await dependencies.extract(input, execution, { singleAttempt: true })
+          : await dependencies.extract(input, execution)
         if (trace) trace.requestMs.extractionEnd = trace.elapsedMs()
         outcome = 'done'
         return json(200, result)
