@@ -1,4 +1,4 @@
-import { act, render, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { OfflineExerciseWriteError } from '../lib/exerciseWriteError'
@@ -18,6 +18,9 @@ import { useFirebaseAuth } from './useFirebaseAuth'
 import { useRecords } from './useRecords'
 
 vi.mock('../providers/useConnectivity', () => ({ useConnectivity: vi.fn() }))
+vi.mock('../components/capture/OfflineReceiptWorkspace', () => ({
+  OfflineReceiptWorkspace: ({ uid }: { uid: string }) => <div>Device receipt check for {uid}</div>,
+}))
 vi.mock('./useFirebaseAuth', () => ({ useFirebaseAuth: vi.fn() }))
 vi.mock('../repositories/firestoreExpenseRepository', () => ({
   createFirestoreExpenseRepository: vi.fn(),
@@ -91,6 +94,41 @@ beforeEach(() => {
 })
 
 describe('Records provider mutations', () => {
+  it('shows the bounded local fallback without mounting the ledger, then opens the app after a server snapshot', () => {
+    vi.useFakeTimers()
+    try {
+      let publish: (() => void) | undefined
+      vi.mocked(expenseRepository.subscribeExpenses).mockImplementation(observer => {
+        publish = () => observer.next([])
+        return () => undefined
+      })
+      vi.mocked(incomeRepository.subscribeIncomes).mockReturnValue(() => undefined)
+      vi.mocked(exerciseRepository.subscribeExercises).mockReturnValue(() => undefined)
+      render(<RecordsProvider><p>Ledger app</p></RecordsProvider>)
+      expect(screen.getByText('Syncing your records')).toBeTruthy()
+      act(() => vi.advanceTimersByTime(6000))
+      expect(screen.getByText('Device receipt check for test-user')).toBeTruthy()
+      expect(screen.queryByText('Ledger app')).toBeNull()
+      expect(expenseRepository.createExpense).not.toHaveBeenCalled()
+      act(() => publish?.())
+      expect(screen.getByText('Ledger app')).toBeTruthy()
+      expect(screen.queryByText(/Device receipt check/)).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('withholds offline capture when the cloud has explicitly denied workspace access', () => {
+    vi.mocked(useConnectivity).mockReturnValue('offline')
+    vi.mocked(expenseRepository.subscribeExpenses).mockImplementation(observer => {
+      observer.error({ code: 'permission-denied' })
+      return () => undefined
+    })
+    vi.mocked(incomeRepository.subscribeIncomes).mockReturnValue(() => undefined)
+    vi.mocked(exerciseRepository.subscribeExercises).mockReturnValue(() => undefined)
+    render(<RecordsProvider><p>Ledger app</p></RecordsProvider>)
+    expect(screen.getByText('Workspace access could not be verified')).toBeTruthy()
+    expect(screen.queryByText(/Device receipt check|Ledger app/)).toBeNull()
+  })
+
   it('keeps an Expense draft pending until its repository write resolves', async () => {
     const write = deferred()
     vi.mocked(expenseRepository.createExpense).mockReturnValue(write.promise)

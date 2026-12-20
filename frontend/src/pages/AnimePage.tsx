@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PageCompanionDock } from '../components/avatar/PageCompanionDock'
+import { AnimeCinema } from '../components/anime/AnimeCinema'
 import './animePage.css'
 import { AnimeCard } from '../components/anime/AnimeCard'
 import { AnimeCatalogueStatusCard } from '../components/anime/AnimeDiscoverySections'
@@ -13,7 +13,7 @@ import { animePageSize, animeSearchDebounceMs } from '../domain/anime'
 import { createFirestoreAnimeRepository } from '../repositories/firestoreAnimeRepository'
 import { useFirebaseAuth } from '../state/useFirebaseAuth'
 import type { AnimeCatalogueFilters, AnimeSummary } from '../types/anime'
-import { useAnimeText } from '../services/animeI18n'
+import { animeLocaleLanguage, useAnimeText } from '../services/animeI18n'
 
 export function AnimePage() {
   const t = useAnimeText()
@@ -76,20 +76,20 @@ export function AnimePage() {
     } catch { setStatus('error') }
   }
 
-  return <div className="anime-page mx-auto w-full max-w-[92rem] px-4 pb-10 pt-6 sm:px-6 lg:px-8 lg:pt-8">
-    <header className="anime-page-header page-companion-introduction"><div className="page-companion-copy"><p className="section-label text-[var(--accent-soft)]">Eden OS</p><h1 className="page-title mt-2 text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">{t('anime')}</h1><p className="mt-2 max-w-2xl text-sm text-[var(--text-secondary)]">{t('subtitle')}</p></div><PageCompanionDock page="anime" /></header>
+  return <div lang={animeLocaleLanguage()} className="anime-page mx-auto w-full max-w-[92rem] px-4 pb-10 pt-6 sm:px-6 lg:px-8 lg:pt-8">
+    <AnimeCinema />
     <AnimeCatalogueStatusCard repository={repository} />
     <AnimeMediaHome repository={repository} catalogueFallback={items[0]} onOpen={setSelected} />
     <AnimeTrackingPanel repository={repository} onOpen={setSelected} />
-    <section className="anime-catalogue anime-section mt-10 border-t border-[var(--border-subtle)] pt-10" aria-labelledby="anime-catalogue-heading">
-      <p className="section-label text-[var(--accent-soft)]">Browse all</p>
+    <section id="anime-catalogue" tabIndex={-1} className="anime-catalogue anime-section mt-10 border-t border-[var(--border-subtle)] pt-10" aria-labelledby="anime-catalogue-heading">
+      <p className="section-label text-[var(--accent-soft)]">{t('browseAll')}</p>
       <h2 id="anime-catalogue-heading" className="mt-1 text-2xl font-semibold tracking-[-0.03em]">{t('catalogue')}</h2>
-      <p className="mt-2 text-sm text-[var(--text-secondary)]">Search and filter the full catalogue.</p>
+      <p className="mt-2 text-sm text-[var(--text-secondary)]">{t('catalogueIntro')}</p>
       <form className="mt-3" onSubmit={(event) => { event.preventDefault(); if (searchTimer.current) clearTimeout(searchTimer.current); setSearch(queryInput.trim()) }}>
         <SearchField label={t('search')} placeholder={t('search')} value={queryInput} onChange={changeSearchInput} onClear={clearSearch} clearLabel={t('clearSearch')} />
       </form>
       <AnimeFilters value={filters} onChange={setFilters} />
-      {status === 'loading' && items.length === 0 && <div role="status" aria-busy="true" aria-label="Loading Anime catalogue" className="anime-poster-grid mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">{Array.from({ length: 12 }, (_, index) => <div key={index} className="aspect-[2/3] animate-pulse rounded-2xl bg-[var(--surface-primary)]" />)}</div>}
+      {status === 'loading' && items.length === 0 && <div role="status" aria-busy="true" aria-label={t('loadingCatalogue')} className="anime-poster-grid mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">{Array.from({ length: 12 }, (_, index) => <div key={index} className="aspect-[2/3] animate-pulse rounded-2xl bg-[var(--surface-primary)]" />)}</div>}
       {status === 'error' && <div role="alert" className="anime-state-card mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-6"><p>{t('catalogueError')}</p><Button type="button" variant="secondary" className="mt-4" onClick={() => void loadFirst()}>{t('retry')}</Button></div>}
       {status === 'ready' && items.length === 0 && <div className="anime-state-card mt-6 rounded-2xl border border-dashed border-[var(--border-subtle)] p-6 text-center sm:p-8">
         <p className="text-sm font-medium text-[var(--text-secondary)]">{search ? `${t('noSearchResults')} “${search}”` : t('noResults')}</p>

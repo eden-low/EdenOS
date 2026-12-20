@@ -10,6 +10,8 @@ import { useGoalAllocations } from '../state/useGoalAllocations'
 import { PrivacyLockContext, unlockedPrivacyLock } from '../privacy/privacyLockContext'
 
 const animeRepository = vi.hoisted(() => ({ fetchPublishedSince: vi.fn(), countPublishedSince: vi.fn() }))
+const currentAuth = vi.hoisted(() => ({ currentUser: null as { uid: string; displayName: string | null; isAnonymous: boolean } | null }))
+vi.mock('../lib/firebase', () => ({ firebaseInitialization: { status: 'ready', services: { auth: currentAuth } } }))
 vi.mock('../repositories/firestoreAnimeRepository', () => ({ createFirestoreAnimeRepository: () => animeRepository }))
 vi.mock('../state/useFirebaseAuth', () => ({ useFirebaseAuth: () => ({ firestore: {}, uid: 'dashboard-owner' }) }))
 vi.mock('../state/useRecords', () => ({ useRecords: vi.fn() }))
@@ -17,11 +19,16 @@ vi.mock('../state/useUserSettings', () => ({ useUserSettings: vi.fn() }))
 vi.mock('../state/useAnimeProgress', () => ({ useAnimeProgress: vi.fn() }))
 vi.mock('../hooks/useLocalReferenceDate', () => ({ useLocalReferenceDate: vi.fn() }))
 vi.mock('../components/dashboard/DailyContext', () => ({ DailyContext: () => <div>Daily context</div> }))
+vi.mock('../services/weather', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/weather')>(),
+  loadWeather: vi.fn(async () => null),
+}))
 vi.mock('../state/useFinancePlanning', () => ({ useFinancePlanning: vi.fn() }))
 vi.mock('../state/useGoalAllocations', () => ({ useGoalAllocations: vi.fn() }))
 
 describe('Today V2', () => {
   beforeEach(() => {
+    currentAuth.currentUser = null
     localStorage.clear()
     vi.mocked(useLocalReferenceDate).mockReturnValue(new Date(2026, 8, 26, 12))
     vi.mocked(useUserSettings).mockReturnValue({ settings: { bodyWeightKg: null, heightCm: null, monthlyBudgetSen: 1_000, savingsGoalSen: 5_000 }, status: 'loaded' } as ReturnType<typeof useUserSettings>)
@@ -44,6 +51,69 @@ describe('Today V2', () => {
     const { container } = await act(async () => render(<TodayPage onNavigate={vi.fn()} onOpenCommand={vi.fn()} />))
     expect(container.querySelector('.today-atmosphere')?.getAttribute('aria-hidden')).toBe('true')
     expect(container.querySelector('.today-lotus-backdrop')).toBeNull()
+  })
+
+  it('keeps quick actions and daily context in simple mode and restores the preference', async () => {
+    const navigate = vi.fn()
+    const { unmount } = await act(async () => render(<TodayPage onNavigate={navigate} onOpenCommand={vi.fn()} />))
+    expect(screen.getByRole('region', { name: 'Kuching River' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Immersive mode' }))
+    expect(screen.queryByRole('region', { name: 'Kuching River' })).toBeNull()
+    expect(screen.getByText('Daily context')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Capture' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Exercise' }))
+    expect(navigate).toHaveBeenCalledWith('exercise')
+    unmount()
+    await act(async () => render(<TodayPage onNavigate={navigate} onOpenCommand={vi.fn()} />))
+    expect(screen.getByRole('button', { name: 'Immersive mode' }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('uses the integrated layout with avatar, capture, and navigation controls', async () => {
+    const navigate = vi.fn()
+    await act(async () => { render(<TodayPage onNavigate={navigate} onOpenCommand={vi.fn()} />) })
+    expect(screen.getByRole('region', { name: 'Kuching River' }).querySelector('h1')?.textContent).toMatch(/^Good /)
+    expect(screen.getByRole('region', { name: 'Kuching River' }).querySelector('.kuching-river-date')?.textContent).toMatch(/\d/)
+    expect(screen.getByRole('button', { name: 'Avatar appearance' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Capture' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Exercise' }))
+    expect(navigate).toHaveBeenCalledWith('exercise')
+  })
+
+  it.each([
+    ['dashboard-owner', false, 'Synthetic Name'],
+    ['some-other-uid', false, ''],
+    ['dashboard-owner', true, ''],
+  ] as const)('uses the signed-in display name only for the matching non-Guest profile', async (uid, isAnonymous, name) => {
+    currentAuth.currentUser = { uid, isAnonymous, displayName: ' Synthetic Name ' }
+    await act(async () => { render(<TodayPage onNavigate={vi.fn()} onOpenCommand={vi.fn()} />) })
+    const heading = screen.getByRole('region', { name: 'Kuching River' }).querySelector('h1')?.textContent
+    expect(heading?.split(', ')[1] ?? '').toBe(name)
+  })
+
+  it('disregards legacy A/B selection while keeping Compact available', async () => {
+    localStorage.setItem('edenos.today.layout.v1', 'a')
+    await act(async () => { render(<TodayPage onNavigate={vi.fn()} onOpenCommand={vi.fn()} />) })
+    expect(screen.queryByRole('group', { name: 'Today layout' })).toBeNull()
+    expect(screen.getByRole('region', { name: 'Kuching River' }).querySelector('h1')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Immersive mode' }))
+    expect(screen.getByRole('button', { name: 'Immersive mode' }).textContent).toBe('Compact')
+    expect(screen.queryByRole('region', { name: 'Kuching River' })).toBeNull()
+  })
+
+  it('renders the approved desktop title even with an old comparison URL', async () => {
+    const original = window.location.href
+    window.history.replaceState(null, '', '?desktopTop=a')
+    try {
+      const { container } = await act(async () => render(<TodayPage onNavigate={vi.fn()} onOpenCommand={vi.fn()} />))
+      expect(container.querySelector('.today-top[data-immersive] .today-top-title')?.textContent).toBe('Today')
+      const controls = within(screen.getByRole('banner'))
+      expect(controls.getByRole('button', { name: 'Capture' })).toBeTruthy()
+      expect(controls.getByRole('button', { name: 'Exercise' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Immersive mode' }))
+      expect(container.querySelector('.today-top[data-immersive]')).toBeNull()
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
   })
 
   it.each(['empty', 'previous-week'])('shows zero workouts, minutes and metres for a loaded %s week', async (scenario) => {
@@ -105,7 +175,7 @@ describe('Today V2', () => {
   it('prioritizes the four primary domains, preserves signed overspend, and deep-links', async () => {
     const navigate = vi.fn()
     await act(async () => { render(<TodayPage onNavigate={navigate} onOpenCommand={vi.fn()} />) })
-    expect(screen.getByText('Here is what matters today.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /^Good / })).toBeTruthy()
     expect(screen.getByLabelText('Today summary')).toBeTruthy()
     expect(screen.getByText('New Anime titles')).toBeTruthy()
     expect(screen.getByText('3 titles')).toBeTruthy()
