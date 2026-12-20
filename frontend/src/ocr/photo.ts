@@ -59,7 +59,17 @@ export async function prepareCaptureImage(source: Blob, signal?: AbortSignal): P
   const filename = source instanceof File ? source.name : ''
   const heif = /^image\/hei[cf]$/i.test(source.type) ||
     (!source.type || source.type === 'application/octet-stream') && /\.hei[cf]$/i.test(filename)
-  if (!heif) return prepareReceiptImage(source)
+  if (!heif) {
+    const prepared = await prepareReceiptImage(source)
+    signal?.throwIfAborted()
+    // WebKit 连续换图时，文件选择器提供的 File 可能无法再次解码。
+    // 仅复制通过校验且未压缩的小文件（最多 4 MiB）。相机和压缩结果直接复用。
+    if (!(prepared instanceof File) || typeof prepared.arrayBuffer !== 'function') return prepared
+    const bytes = await prepared.arrayBuffer()
+    signal?.throwIfAborted()
+    if (bytes.byteLength !== prepared.size) throw new ReceiptImageInputError('invalid')
+    return new Blob([bytes], { type: prepared.type })
+  }
   if (!source.size) throw new ReceiptImageInputError('invalid')
   if (source.size > RECEIPT_INPUT_MAX_BYTES) throw new ReceiptImageInputError('too-large')
   return prepareReceiptImage(await decodeStillHeif(source, signal))

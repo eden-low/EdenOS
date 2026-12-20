@@ -17,7 +17,7 @@ import { KuchingRiver } from '../experience/KuchingRiver'
 import { useTodayMode } from '../experience/useTodayMode'
 import { kuchingDate, kuchingGreeting } from '../experience/kuchingScene'
 import { firebaseInitialization } from '../lib/firebase'
-import { Button } from '../components/ui/button'
+import { TodayHighlights } from '../components/dashboard/TodayHighlights'
 import { useLocalReferenceDate } from '../hooks/useLocalReferenceDate'
 import { createFirestoreAnimeRepository } from '../repositories/firestoreAnimeRepository'
 import { selectDashboardSummary } from '../selectors/dashboardSelectors'
@@ -32,7 +32,7 @@ import { useGoalAllocations } from '../state/useGoalAllocations'
 import { sumGoalAllocations } from '../domain/financePlanning'
 import { addLocalWeeks, startOfLocalWeek } from '../lib/date'
 
-export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: AppPage) => void; onOpenCommand: () => void }) {
+export function TodayPage({ onNavigate }: { onNavigate: (page: AppPage) => void }) {
   const {
     expenses,
     incomes,
@@ -112,19 +112,15 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
     calendar: <CalendarCard referenceDate={referenceDate} />,
   }
   return (
-    <div className="core-page today-dashboard relative mx-auto w-full max-w-[76rem] px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8" data-today-layout="b">
+    <div className="core-page today-dashboard relative" data-today-layout="b">
       {immersive && <TodayAtmosphere />}
       <div className="today-dashboard-content relative z-1">
         <div className="today-top" data-immersive={immersive || undefined}>
           {immersive && <p className="today-top-title">Today</p>}
-          <div className="today-top-controls flex flex-wrap items-center justify-end gap-2 max-lg:-mt-[3.75rem] max-lg:pl-12">
-            <Button type="button" variant="secondary" aria-label="Immersive mode" aria-pressed={immersive} className="px-3 aria-pressed:border-[var(--accent-soft)]" onClick={toggleMode}>{immersive ? 'Immersive' : 'Compact'}</Button>
-            <AvatarProfileDialog key={uid} uid={uid} />
-          </div>
-          <DashboardHeader greeting={kuchingGreeting(referenceDate)} greetingName={greetingName} displayDate={kuchingDate(referenceDate)} hideIntroduction={immersive} onOpenCommand={onOpenCommand} onOpenExercise={() => onNavigate('exercise')} />
+          {immersive && <KuchingRiver key={uid} greetingName={greetingName} />}
+          <DashboardHeader greeting={kuchingGreeting(referenceDate)} greetingName={greetingName} displayDate={kuchingDate(referenceDate)}
+            hideIntroduction={immersive} onToggleScene={toggleMode} onOpenExercise={() => onNavigate('exercise')} />
         </div>
-        {immersive && <KuchingRiver key={uid} greetingName={greetingName} />}
-        <DailyContext referenceDate={referenceDate} />
         <TodaySummary
           availableSen={availableSen}
           allocationsSen={allocationsSen}
@@ -136,11 +132,19 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
           exerciseReady={exerciseReady}
           animeReady={anime.status === 'ready'}
         />
-        <DashboardEditor dashboard={dashboardPreferences} />
+        <DailyContext referenceDate={referenceDate} />
+        <TodayHighlights
+          expenses={expenses} incomes={incomes} exercises={exerciseRecords} date={referenceDate}
+          ready={financeReady && exerciseReady}
+          unavailable={[expenseStatus, incomeStatus, exerciseStatus].includes('error')}
+          hidden={dashboardPreferences.preferences.hidden} onNavigate={onNavigate}
+          watching={animeProgress.some(item => item.trackingStatus === 'watching')}
+        />
         <section aria-labelledby="today-sections" className="mt-5 sm:mt-6">
-          <div className="mb-3 flex items-end justify-between gap-4">
-            <div><p className="section-label">Your day</p><h2 id="today-sections" className="mt-1 text-xl font-semibold tracking-[-0.03em]">The details, in priority order</h2></div>
-            <p className="hidden text-xs text-[var(--text-muted)] sm:block">Open a section for the full picture</p>
+          <div className="dashboard-customize">
+            <h2 id="today-sections">Dashboard</h2>
+            <AvatarProfileDialog key={uid} uid={uid} />
+            <DashboardEditor dashboard={dashboardPreferences} />
           </div>
           <div className="dashboard-widget-grid">{dashboardPreferences.preferences.order.filter((section) => !dashboardPreferences.preferences.hidden.includes(section)).map((section) => <div key={section} data-dashboard-section={section}>{sections[section]}</div>)}</div>
         </section>

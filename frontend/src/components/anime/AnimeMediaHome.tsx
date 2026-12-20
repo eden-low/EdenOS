@@ -7,6 +7,7 @@ import type { AnimeProgress, AnimeSummary } from '../../types/anime'
 import { Button } from '../ui/button'
 import type { AnimePlayerTarget } from './AnimePlayerDialog'
 import { animeMediaCopy, useAnimeText, type AnimeText } from '../../services/animeI18n'
+import { AnimeCover } from './AnimeCover'
 import { AnimePosterCard } from './AnimePosterCard'
 
 type LoadState = 'loading' | 'ready' | 'error'
@@ -70,15 +71,15 @@ function AnimeHero({ selection, loading, onOpen }: { selection: AnimeHeroSelecti
   const coverUrl = item.coverUrl
   const label = selection.kind === 'progress' ? t('continueWatching') : selection.kind === 'new' ? t('newThisWeek') : selection.kind === 'recent' ? t('recentlyUpdated') : t('fromCatalogue')
   const target = { externalId: item.externalId, title: item.title, coverUrl: item.coverUrl, totalEpisodes: item.totalEpisodes }
-  return <section data-anime-featured aria-label={t('featured')} className={`anime-featured relative min-h-72 min-w-0 overflow-hidden rounded-[1.75rem] border border-[var(--border-subtle)] shadow-[var(--shadow-soft)] sm:min-h-[20rem] ${coverUrl ? 'bg-black text-white' : 'bg-[var(--surface-primary)] text-[var(--text-primary)]'}`}>
-    {coverUrl && <><img src={coverUrl} alt="" className="absolute inset-0 size-full object-cover object-[center_28%] opacity-70" /><div className="absolute inset-0 bg-gradient-to-r from-black/90 via-black/68 to-black/20" /></>}
-    <div className="anime-featured-copy relative flex min-h-72 max-w-2xl flex-col justify-end p-6 sm:min-h-[20rem] sm:p-8 lg:p-10">
-      <p className={`section-label ${coverUrl ? 'text-white/70' : 'text-[var(--accent-soft)]'}`}>{label}</p>
-      <h2 className="mt-3 line-clamp-2 text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">{item.title}</h2>
-      <p className={`mt-3 flex flex-wrap gap-x-3 gap-y-1 text-sm ${coverUrl ? 'text-white/76' : 'text-[var(--text-secondary)]'}`}>
+  return <section data-anime-featured aria-label={t('featured')} className="anime-featured grid min-w-0 items-center gap-4 overflow-hidden rounded-[1.75rem] border p-4 sm:gap-6 sm:p-6">
+    <AnimeCover src={coverUrl} eager className="anime-featured-cover aspect-[2/3] w-full rounded-xl object-cover" />
+    <div className="anime-featured-copy min-w-0">
+      <p className="section-label">{label}</p>
+      <h2 className="mt-2 line-clamp-2 font-semibold tracking-[-0.02em]">{item.title}</h2>
+      <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm">
         {progress ? <><span>{t('episodeNumber', { current: progress.currentEpisode })}</span>{progress.totalEpisodes && <span>{t('seriesPercent', { percent: Math.min(100, Math.round((progress.currentEpisode / progress.totalEpisodes) * 100)) })}</span>}</> : catalogueItem && <HeroMetadata item={catalogueItem} />}
       </p>
-      <Button type="button" aria-label={progress ? t('continueTitle', { title: item.title }) : t('openFeatured', { title: item.title })} className="mt-6 w-fit" onClick={() => onOpen(target)}><Play aria-hidden="true" size={17} fill="currentColor" />{progress ? t('continueWatching') : t('openAnime')}</Button>
+      <Button type="button" aria-label={progress ? t('continueTitle', { title: item.title }) : t('openFeatured', { title: item.title })} className="mt-4 min-h-11 w-fit" onClick={() => onOpen(target)}><Play aria-hidden="true" size={17} fill="currentColor" />{progress ? t('continueWatching') : t('openAnime')}</Button>
     </div>
   </section>
 }
@@ -96,7 +97,7 @@ function DiscoveryRail({ title, items, state, onRetry, onOpen }: { title: string
     {state === 'error' && items.length === 0 && <div role="alert" className="mt-4 rounded-xl bg-[var(--surface-secondary)] p-4 text-sm text-[var(--text-secondary)]"><p>{t('discoverUnavailable')}</p><Button type="button" variant="ghost" className="mt-2" onClick={onRetry}><RefreshCw size={15} />{t('retry')}</Button></div>}
     {state === 'ready' && items.length === 0 && <p className="mt-4 text-sm text-[var(--text-muted)]">{t('noNewTitles')}</p>}
     {items.length > 0 && <div className="anime-scroll mt-4 flex snap-x gap-3 overflow-x-auto pb-1 lg:grid lg:overflow-visible">{items.map((anime) => <button type="button" key={anime.externalId} onClick={() => onOpen(anime)} className="flex min-h-20 min-w-[15rem] snap-start items-center gap-3 rounded-xl bg-[var(--surface-secondary)] p-2.5 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-[var(--focus)] lg:min-w-0">
-      {anime.coverUrl ? <img src={anime.coverUrl} alt="" loading="lazy" className="h-16 w-11 shrink-0 rounded-lg object-cover" /> : <span className="grid h-16 w-11 shrink-0 place-items-center rounded-lg bg-[var(--surface-hover)]"><Film size={16} /></span>}
+      <AnimeCover src={anime.coverUrl} className="h-16 w-11 shrink-0 rounded-lg object-cover" />
       <span className="min-w-0"><strong className="line-clamp-2 text-sm leading-5">{anime.title}</strong><span className="mt-1 block text-xs text-[var(--text-muted)]">{anime.totalEpisodes ? t('episodeCount', { total: anime.totalEpisodes }) : anime.status === 'airing' ? t('airing') : t('updated')}</span></span>
     </button>)}</div>}
   </aside>
@@ -115,7 +116,7 @@ function LandscapeProgressCard({ item, onOpen }: { item: AnimeProgress; onOpen: 
   const t = useAnimeText()
   const progress = item.totalEpisodes ? Math.min(100, Math.max(0, (item.currentEpisode / item.totalEpisodes) * 100)) : null
   return <button type="button" aria-label={t('resumeTitle', { title: item.title })} onClick={() => onOpen({ externalId: item.externalId, title: item.title, coverUrl: item.coverUrl, totalEpisodes: item.totalEpisodes })} className="anime-resume-card group relative aspect-[16/9] snap-start overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] text-left shadow-[var(--shadow-soft)] outline-none focus-visible:ring-3 focus-visible:ring-[var(--focus)]">
-    {item.coverUrl ? <img src={item.coverUrl} alt="" loading="lazy" className="anime-resume-cover absolute inset-0 size-full object-cover object-[center_30%] transition-transform duration-300 group-hover:scale-[1.03]" /> : <span className="anime-resume-cover absolute inset-0 grid place-items-center text-[var(--text-muted)]"><Film size={26} /></span>}
+    <AnimeCover src={item.coverUrl} className="anime-resume-cover absolute inset-0 size-full object-cover object-[center_30%] transition-transform duration-300 group-hover:scale-[1.03]" />
     <span className="anime-resume-shade absolute inset-0 bg-gradient-to-t from-black/94 via-black/34 to-black/5" />
     <span className="anime-resume-copy absolute inset-x-0 bottom-0 block p-4 text-white">
       <span className="flex items-center gap-2"><span className="anime-resume-play grid size-9 shrink-0 place-items-center rounded-full bg-white text-black"><Play size={15} fill="currentColor" /></span><strong className="line-clamp-2 min-w-0 text-base">{item.title}</strong></span>

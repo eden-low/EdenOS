@@ -1,4 +1,4 @@
-import { CloudRain, MapPin, MoonStar, Sun } from 'lucide-react'
+import { CloudRain, MoonStar, Sun } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { cachedWeather, loadWeather, weatherAttributions, weatherCacheTtlMs, type WeatherSummary } from '../services/weather'
 import { isRain, kuchingArtDescriptions, kuchingDate, kuchingGreeting, kuchingSceneImage, kuchingSceneLabels, kuchingTime, resolveKuchingScene, type KuchingSceneId } from './kuchingScene'
@@ -98,7 +98,7 @@ export function KuchingRiver({ greetingName }: { greetingName?: string }) {
   }, [policy, scene, source])
   const SceneIcon = scene === 'rain' ? CloudRain : scene === 'night' || scene === 'stars' ? MoonStar : Sun
   const canToggleNap = scene === 'day' || scene === 'nap'
-  const { desktop, mobile, mobileRatio } = riverFraming[scene]
+  const { desktop, mobile } = riverFraming[scene]
   const frame = useRef<HTMLDivElement>(null)
   const artwork = useRef<HTMLImageElement>(null)
   const [failedImage, setFailedImage] = useState<string>()
@@ -135,41 +135,39 @@ export function KuchingRiver({ greetingName }: { greetingName?: string }) {
     return () => clearTimeout(timer)
   }, [feedback])
 
-  const hitRect = hit && hit.image === image && image !== failedImage ? hit.rect : undefined
+  const showImage = image && failedImage !== image
+  const hitRect = showImage && hit?.image === image ? hit.rect : undefined
   const purr = feedback?.scene === scene ? feedback.text : undefined
   const catLabel = scene === 'day' ? 'Enter afternoon nap' : scene === 'nap' ? 'Return to daylight' : 'Pet the riverside cat'
   const framing = {
     '--art-position': `${desktop[0] * 100}% ${desktop[1] * 100}%`,
     '--art-mobile-position': `${mobile[0] * 100}% ${mobile[1] * 100}%`,
-    '--art-mobile-ratio': mobileRatio,
   } as CSSProperties
 
   return (
-    <section aria-labelledby="kuching-river-title" className="kuching-river" data-scene={scene} data-integrated style={framing}>
+    <section aria-labelledby="kuching-river-title" className="kuching-river" data-scene={scene} data-integrated={showImage || undefined} style={framing}>
       <div className="kuching-river-copy">
         <h1><span className="kuching-river-greeting">{kuchingGreeting(date)}{greetingName && ', '}</span>{greetingName && <span className="kuching-river-name">{greetingName}</span>}</h1>
         <div className="kuching-river-location">
-          <h2 id="kuching-river-title"><MapPin aria-hidden="true" size={14} /> Kuching River</h2>
+          <h2 id="kuching-river-title">Kuching River</h2>
           <span className="kuching-river-date">{kuchingDate(date)}</span>
         </div>
-        <p><SceneIcon aria-hidden="true" size={15} /> {kuchingSceneLabels[scene]} <span aria-hidden="true">·</span> <time>{kuchingTime(date)} MYT</time>
+        <p><span className="river-conditions"><SceneIcon aria-hidden="true" size={15} /> {kuchingSceneLabels[scene]} <span aria-hidden="true">·</span> <time>{kuchingTime(date)} MYT</time></span>
           {isRain(weather?.condition.kind) && <a href={weatherAttributions['open-meteo'].url} target="_blank" rel="noreferrer">Open-Meteo</a>}
         </p>
       </div>
-      <div className="kuching-river-art" ref={frame}>
-        {image && failedImage !== image && <img key={image} ref={artwork} className="kuching-river-image" alt={kuchingArtDescriptions[scene]} src={image} decoding="async" onLoad={measure} onError={() => setFailedImage(image)} />}
+      {showImage && <div className="kuching-river-art" ref={frame}>
+        <img key={image} ref={artwork} className="kuching-river-image" alt={kuchingArtDescriptions[scene]} src={image} decoding="async" onLoad={measure} onError={() => setFailedImage(image)} />
         <div className="kuching-river-effects" aria-hidden="true" />
-        <button type="button" className="kuching-cat-button" data-art-spot={!!hitRect || undefined}
+        {hitRect && <button type="button" className="kuching-cat-button" data-art-spot
           data-petted={!!purr || undefined} style={hitRect}
           aria-label={catLabel}
           onClick={() => {
             if (canToggleNap) setSelection({ automatic: automaticScene, scene: scene === 'day' ? 'nap' : 'day' })
             else setFeedback({ scene, text: catResponse[scene] })
-          }}>
-          {!hitRect && catLabel}
-        </button>
+          }} />}
         <span className={purr ? 'kuching-cat-message' : 'sr-only'} role="status">{purr ?? (selection?.automatic === automaticScene ? kuchingSceneLabels[scene] : '')}</span>
-      </div>
+      </div>}
     </section>
   )
 }

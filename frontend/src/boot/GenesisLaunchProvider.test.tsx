@@ -7,6 +7,7 @@ import { createFirebaseAuthService, type AuthIdentity, type AuthObserver } from 
 import { PwaContext } from '../pwa/pwaContextDefinition'
 import { unlockedPrivacyLock } from '../privacy/privacyLockContext'
 import { AccountDialog } from '../components/account/AccountDialog'
+import * as experienceMedia from '../experience/experienceMedia'
 import { GenesisBoot } from './GenesisBoot'
 import { GenesisLaunchProvider } from './GenesisLaunchProvider'
 import { GenesisLaunchSession, type GenesisLaunchSignals } from './genesisLaunchSession'
@@ -83,6 +84,56 @@ describe('Genesis application startup', () => {
     expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeTruthy()
     expect(service().continueAnonymously).not.toHaveBeenCalled()
     expect(service().signInWithGoogle).not.toHaveBeenCalled()
+  })
+
+  function mockProtectedBoot() {
+    vi.spyOn(experienceMedia, 'sceneMediaPolicy').mockReturnValue({
+      schema: 1, version: 'test', access: 'protected',
+      files: {} as NonNullable<ReturnType<typeof experienceMedia.sceneMediaPolicy>>['files'],
+    })
+    const url = vi.spyOn(experienceMedia, 'longniangBootUrl').mockReturnValue('/media/boot.mp4')
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => new Promise(() => undefined))
+    return url
+  }
+
+  const owner = { ...google, uid: 'synthetic-owner', email: 'owner@example.invalid' }
+  it.each([guest, google, owner])('defers protected video until the restored $uid workspace is ready', (identity) => {
+    const url = mockProtectedBoot()
+    readiness = 'loading'
+    const { rerender } = render(tree())
+    advance()
+    expect(boot()).toBeNull()
+    observe(identity)
+    advance()
+    expect(url).not.toHaveBeenCalled()
+    readiness = 'loaded'
+    rerender(tree())
+    advance()
+    expect(boot()?.querySelector('video')?.getAttribute('src')).toBe('/media/boot.mp4')
+    expect(url).toHaveBeenCalledOnce()
+  })
+
+  it.each([guest, google, owner])('plays and replays protected video after $uid enters the workspace', async (identity) => {
+    const url = mockProtectedBoot()
+    render(tree())
+    observe(null)
+    advance()
+    expect(boot()).toBeNull()
+    expect(url).not.toHaveBeenCalled()
+    if (!identity.isAnonymous) vi.mocked(service().signInWithGoogle).mockResolvedValue(identity)
+    await click(identity.isAnonymous ? 'Continue as guest' : 'Sign in with Google')
+    advance()
+    expect(screen.getByText('Private workspace: ' + identity.uid)).toBeTruthy()
+    expect(boot()?.querySelector('video')).toBeTruthy()
+    await click('Skip')
+    await click('Account settings')
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Boot Animation' }))
+    await click('Replay Boot Animation')
+    advance(180)
+    expect(boot()?.querySelector('video')).toBeTruthy()
+    expect(url).toHaveBeenCalledTimes(2)
+    await click('Skip')
+    expect(boot()).toBeNull()
   })
 
   it.each([google, guest])('reveals restored $uid without a second overlay or delayed workspace initialization', (identity) => {

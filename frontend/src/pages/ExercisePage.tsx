@@ -22,7 +22,7 @@ export function ExercisePage({ onOpenRecords }: { onOpenRecords: () => void }) {
 
   return <Page>
     <ModuleScene scene="exercise" actions={records.exerciseStatus !== 'error' &&
-      <div className="flex flex-wrap gap-2"><Button type="button" variant="secondary" onClick={onOpenRecords}>View records</Button><CaptureSheet><Button type="button"><Plus size={17} />Capture workout</Button></CaptureSheet></div>
+      <div className="flex flex-wrap gap-2"><Button type="button" variant="secondary" onClick={onOpenRecords}>View records</Button><CaptureSheet><Button type="button" className="workout-action"><Plus aria-hidden size={18} strokeWidth={2.5} />Capture workout</Button></CaptureSheet></div>
     }>
       <h1 className="page-title font-semibold">Exercise</h1>
       <p className="max-w-2xl text-sm">Your weekly movement, consistency, and supported personal bests.</p>

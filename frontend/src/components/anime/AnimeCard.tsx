@@ -1,11 +1,10 @@
-import { Film, Play } from 'lucide-react'
-import { useState } from 'react'
+import { Play } from 'lucide-react'
+import { AnimeCover } from './AnimeCover'
 import type { AnimeSummary } from '../../types/anime'
 import { animeMediaCopy, useAnimeText } from '../../services/animeI18n'
 
 export function AnimeCard({ anime, onOpen }: { anime: AnimeSummary; onOpen: (anime: AnimeSummary) => void }) {
   const t = useAnimeText()
-  const [imageFailed, setImageFailed] = useState(false)
   return (
     <button
       type="button"
@@ -14,11 +13,7 @@ export function AnimeCard({ anime, onOpen }: { anime: AnimeSummary; onOpen: (ani
       aria-label={t('openTitle', { title: anime.title })}
     >
       <div className="relative aspect-[2/3] overflow-hidden bg-[var(--surface-secondary)]">
-        {imageFailed || !anime.coverUrl ? (
-          <span className="grid size-full place-items-center text-[var(--text-muted)]"><Film aria-hidden="true" size={30} /></span>
-        ) : (
-          <img src={anime.coverUrl} alt={t('coverTitle', { title: anime.title })} loading="lazy" className="size-full object-cover" onError={() => setImageFailed(true)} />
-        )}
+        <AnimeCover src={anime.coverUrl} alt={t('coverTitle', { title: anime.title })} className="size-full object-cover" />
         <span className="absolute bottom-2 right-2 grid size-9 place-items-center rounded-full bg-black/70 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
           <Play aria-hidden="true" size={16} fill="currentColor" />
         </span>

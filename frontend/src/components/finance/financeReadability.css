@@ -18,7 +18,12 @@
 .cashflow-x-axis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; grid-column: 2; }
 .cashflow-graph { display: block; width: 100%; height: 12rem; min-width: 0; }
 
-.finance-page .finance-period-control { display: flex; flex-wrap: wrap; }
+.finance-page .finance-period-control {
+  display: flex;
+  flex-wrap: wrap;
+  width: min(100%, 21.5rem);
+  padding-block: .3rem;
+}
 .finance-page .finance-period-control input { flex: 1 1 10rem; max-width: 100%; }
 .finance-quick-actions {
   display: grid;
@@ -91,6 +96,14 @@
 }
 .finance-kpi-grid > .finance-summary-card {
   background: linear-gradient(125deg, color-mix(in srgb, #c28556 16%, var(--surface-primary)), var(--surface-primary));
+}
+:root:not([data-theme="light"]) .finance-kpi-grid > .finance-summary-card .metric-value {
+  color: #ffca9f;
+  font-size: clamp(1.7rem, 5.4vw, 2.55rem);
+  letter-spacing: -.04em;
+}
+@container finance-kpis (width < 31.5rem) {
+  .finance-kpi-peers > :last-child { grid-column: 1 / -1; }
 }
 .finance-kpi-grid .finance-summary-card {
   display: grid;

@@ -5,8 +5,17 @@
   --cinema-line: #5c405e;
   --cinema-panel: #21182d;
 }
-.cinema-header { margin-block-end: 1.05rem; }
-.cinema-toolbar { display: flex; justify-content: flex-end; margin-block: -.55rem .45rem; }
+.cinema-header { position: relative; isolation: isolate; margin-block-end: 1.05rem; }
+.cinema-toolbar { position: absolute; top: .45rem; right: .75rem; z-index: 3; }
+.cinema-toolbar .cinema-mode {
+  min-height: 44px;
+  padding-inline: .8rem;
+  background: #120e21a8;
+  color: var(--cinema-copy);
+  border-color: #ffffff29;
+}
+.cinema-toolbar .cinema-mode:hover { background: #352441; }
+.cinema-room:not([data-art]) .cinema-section-label { min-height: 1.75rem; }
 .cinema-room {
   position: relative;
   isolation: isolate;
@@ -90,7 +99,20 @@
   border-color: var(--cinema-line);
   color: var(--cinema-copy);
 }
-.anime-page .anime-home-overview > [data-anime-featured] .anime-featured-copy { min-height: 12.25rem; }
+.anime-featured { grid-template-columns: minmax(0, 1fr) min(35%, 14rem); }
+.anime-featured-cover { grid-area: 1 / 2; justify-self: end; box-shadow: 0 8px 24px #100b1e52; }
+.anime-cover-fallback {
+  display: grid;
+  place-items: center;
+  color: #ffdbb7;
+  background: linear-gradient(145deg, #563449, #342942 56%, #2b253d);
+  box-shadow: inset 0 0 0 1px #ffc58440;
+}
+.anime-cover-fallback svg { width: min(50%, 2rem); height: auto; }
+@container anime-content (width < 32rem) {
+  .anime-page .anime-featured-copy h2 { font-size: clamp(1.25rem, 6cqi, 1.75rem); }
+  .anime-page .anime-featured-copy button { padding-inline: .65rem; }
+}
 .anime-page .anime-home-overview > [data-anime-featured] :is(.section-label, .anime-featured-copy p) { color: var(--cinema-muted); }
 .anime-page .anime-home-overview > aside { background: color-mix(in srgb, var(--surface-primary) 88%, #9b6288); }
 .anime-page :is(#anime-catalogue, #tracking-heading, #continue-watching-heading) { scroll-margin-block-start: 1rem; }
@@ -98,32 +120,26 @@
 .anime-page .anime-filters button { min-height: 44px; }
 
 @media (width < 1024px) {
-  .cinema-toolbar {
-    position: fixed;
-    z-index: 40;
-    top: calc(.75rem + env(safe-area-inset-top));
-    right: calc(.75rem + env(safe-area-inset-right));
-    margin: 0;
-  }
-  .cinema-toolbar .cinema-mode { min-height: 44px; padding-inline: .7rem; background: var(--mobile-nav); }
+  .cinema-toolbar { top: .25rem; right: .5rem; }
+  .cinema-toolbar .cinema-mode { background: none; border-color: transparent; color: var(--cinema-amber); font-size: .8rem; }
+  .cinema-section-label { min-height: 1.75rem; }
   .cinema-art { margin-top: .8rem; }
   .cinema-art img { aspect-ratio: 16 / 9; object-position: 50% 42%; }
-  .cinema-links { margin-top: 1rem; }
-  .cinema-room { padding-inline: clamp(14px, 4vw, 1.1rem); }
-  .cinema-room:not([data-compact]) h1:lang(zh) { font-size: min(clamp(2.15rem, 5vw, 4.45rem), 21cqi); }
-  .cinema-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cinema-links .cinema-primary { grid-column: 1 / -1; }
-  .cinema-links a { padding-inline: clamp(.3rem, 2vw, .75rem); }
+  .cinema-room { padding: 1rem; }
+  .cinema-room h1, .cinema-room[data-compact] h1 {
+    font-size: clamp(1.5rem, 7cqi, 2.1rem);
+    max-width: none;
+    margin-top: .25rem;
+  }
+  .cinema-subtitle { display: none; }
+  .cinema-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; margin-top: .85rem; }
+  .cinema-links a { padding-inline: .25rem; font-size: .82rem; gap: .3rem; }
   .anime-page :is(#anime-catalogue, #tracking-heading, #continue-watching-heading) {
-    scroll-margin-block-start: calc(4rem + env(safe-area-inset-top));
+    scroll-margin-block-start: calc(4.5rem + env(safe-area-inset-top));
   }
 }
-@container anime-content (width < 18rem) {
-  .cinema-links a:not(.cinema-primary) { padding-inline: 4px; }
-  .cinema-links a:not(.cinema-primary) svg { display: none; }
-}
-@container anime-content (width < 9rem) {
-  .cinema-browse-full { display: none; }
+@container anime-content (width < 31rem) {
+  .cinema-links a svg, .cinema-browse-full { display: none; }
   .cinema-browse-short { display: inline; }
 }
 @media (720px <= width < 1024px) and (orientation: landscape) {

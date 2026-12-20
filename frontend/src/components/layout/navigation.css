@@ -1,7 +1,80 @@
-/* With eight destinations, a short desktop window needs a scrollable rail. */
-@media (max-height: 650px) {
-  .desktop-nav { overflow: hidden auto; padding-inline: .375rem; scroll-padding-block: .5rem; }
-  /* Tailwind v4 writes translate independently of transform. */
-  .desktop-nav-items { position: static; transform: none; translate: none; margin-block: 1rem; flex-shrink: 0; }
-  .desktop-nav > div, .desktop-nav > button { flex-shrink: 0; }
+/* One continuous bar for both the eight links and the compact drawer trigger. */
+.eden-shell {
+  --page-pad: calc(max(0px, (100vw - 83rem) / 2) + clamp(1rem, 4.2vw, 3.5rem));
+  --left-pad: max(var(--page-pad), env(safe-area-inset-left));
+  --right-pad: max(var(--page-pad), env(safe-area-inset-right));
+  background: var(--background);
+}
+.eden-skip {
+  position: fixed;
+  inset: 0 auto auto 1rem;
+  transform: translateY(-120%);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  padding: .75rem;
+  z-index: 50;
+}
+.eden-skip:focus { transform: none; }
+.eden-masthead {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  min-height: calc(4rem + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) max(clamp(.8rem, 3.5vw, 3.5rem), env(safe-area-inset-right)) 0 max(clamp(.8rem, 3.5vw, 3.5rem), env(safe-area-inset-left));
+  background: var(--background);
+  border-bottom: 1px solid var(--border-subtle);
+}
+:root:not([data-theme="light"]) .eden-masthead { background: #071628; border-color: #adc9ed19; }
+.eden-masthead button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  cursor: pointer;
+  border-radius: .6rem;
+}
+.eden-masthead button:focus-visible, .today-highlights button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.eden-brand { gap: .5rem; font-size: 1rem; letter-spacing: -.02em; font-weight: 650; white-space: nowrap; }
+.eden-brand img { display: block; flex: none; border-radius: 25%; }
+.desktop-nav { align-self: stretch; display: flex; gap: clamp(.15rem, 1.7vw, 1.7rem); }
+.desktop-nav button { position: relative; padding-inline: .45rem; font-size: .9rem; color: var(--text-secondary); }
+.desktop-nav button[aria-current], .eden-masthead button:hover { color: var(--accent-soft); }
+.desktop-nav button[aria-current] { text-decoration: underline; text-underline-offset: .55rem; }
+.desktop-nav button:hover { background: var(--accent-wash); }
+.eden-utilities { display: flex; justify-content: flex-end; min-width: 7rem; gap: .25rem; }
+.eden-utilities button:hover, .eden-menu-toggle:hover { background: var(--surface-hover); }
+.eden-masthead .eden-menu-toggle { display: none; }
+.eden-shell main { scroll-margin-top: calc(4rem + env(safe-area-inset-top)); }
+.eden-shell main:focus { outline: none; }
+.eden-shell main [id] { scroll-margin-top: calc(4.5rem + env(safe-area-inset-top)); }
+.eden-shell main > :is(.core-page:not(.today-dashboard), .anime-page, .cosmos-page) {
+  padding-inline: var(--left-pad) var(--right-pad);
+  max-width: none;
+}
+.eden-shell main > :has(> .module-scene[data-immersive]) { padding-top: 0; }
+@media (min-width: 880px) and (max-width: 1055px) {
+  .desktop-nav { gap: .1rem; }
+  .desktop-nav button { padding-inline: .38rem; }
+}
+@media (width < 880px) {
+  .desktop-nav { display: none; }
+  .eden-masthead { gap: .35rem; padding-inline: max(.8rem, env(safe-area-inset-left)) max(.8rem, env(safe-area-inset-right)); }
+  .eden-masthead .eden-menu-toggle { display: inline-flex; }
+  .eden-utilities { margin-inline-start: auto; min-width: auto; }
+}
+@media (max-width: 359px) {
+  .eden-masthead { gap: 0; padding-inline: max(.4rem, env(safe-area-inset-left)) max(.4rem, env(safe-area-inset-right)); }
+  .eden-brand { font-size: .94rem; gap: .25rem; }
+  .eden-utilities { gap: 0; }
+}
+@media (max-height: 500px) {
+  .eden-masthead { position: relative; min-height: calc(3.25rem + env(safe-area-inset-top)); }
 }
