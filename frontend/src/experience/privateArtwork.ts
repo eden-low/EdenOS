@@ -1,13 +1,14 @@
 import { findArtwork } from '../../shared/stagingArtwork'
 import { firebaseInitialization } from '../lib/firebase'
-import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
 import { experienceFiles, type ExperienceManifest } from './experienceManifest'
 
+declare const __EDENOS_SITE_ARTWORK__: boolean
+const artworkEnabled = typeof __EDENOS_SITE_ARTWORK__ !== 'undefined' && __EDENOS_SITE_ARTWORK__
 const base = '/media/longniang/protected/'
-export const stagingVisuals = stagingBuildInfo ? base + 'visuals-v1' : undefined
+export const siteVisuals = artworkEnabled ? base + 'visuals-v1' : undefined
 
-export function stagingRiverManifest(): ExperienceManifest | undefined {
-  if (!stagingBuildInfo) return
+export function siteRiverManifest(): ExperienceManifest | undefined {
+  if (!artworkEnabled) return
   const files = {} as ExperienceManifest['files']
   for (const id of Object.keys(experienceFiles) as (keyof typeof experienceFiles)[]) {
     const asset = findArtwork('river-v1/' + experienceFiles[id])
@@ -18,7 +19,7 @@ export function stagingRiverManifest(): ExperienceManifest | undefined {
 }
 
 export function privateArtwork(url?: string) {
-  return stagingBuildInfo && url?.startsWith(base) ? findArtwork(url.slice(base.length)) : undefined
+  return artworkEnabled && url?.startsWith(base) ? findArtwork(url.slice(base.length)) : undefined
 }
 
 // 登录凭据只发给同源固定入口。用户切换、关闭页面及素材异常时直接使用备用界面。

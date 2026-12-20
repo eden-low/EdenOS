@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
-import { serveArtwork, stagingOrigin } from './artworkHandler'
+import { serveArtwork, stagingOrigin, productionOrigin } from './artworkHandler'
 
 const sample = new Uint8Array([1, 2, 3])
 const checksum = createHash('sha256').update(sample).digest('hex')
@@ -20,14 +20,15 @@ function fixture() {
   return { verify, read }
 }
 
-describe('Staging artwork', () => {
+describe.each([stagingOrigin, productionOrigin])('Site artwork on %s', (origin) => {
   it.each([
-    ['https://edenos.netlify.app' + path, 'Bearer guest', 404],
-    [stagingOrigin + path, '', 401],
-    [stagingOrigin + path, 'Bearer expired', 401],
-    [stagingOrigin + path, 'Bearer unknown', 401],
-    [stagingOrigin + path + '&file=other', 'Bearer guest', 404],
-    [stagingOrigin + path.replace('image.webp', 'unknown.webp'), 'Bearer guest', 404],
+    ['https://deploy-preview-52--edenos.netlify.app' + path, 'Bearer guest', 404],
+    ['https://edenos.netlify.app.example.org' + path, 'Bearer guest', 404],
+    [origin + path, '', 401],
+    [origin + path, 'Bearer expired', 401],
+    [origin + path, 'Bearer unknown', 401],
+    [origin + path + '&file=other', 'Bearer guest', 404],
+    [origin + path.replace('image.webp', 'unknown.webp'), 'Bearer guest', 404],
   ] as const)('rejects unavailable files or sessions before storage access (%#)', async (url, authorization, expected) => {
     const deps = fixture()
     const response = await serveArtwork(new Request(url, { headers: { authorization } }), deps)
@@ -39,7 +40,7 @@ describe('Staging artwork', () => {
   it.each(['guest', 'google'])('serves only verified bytes to %s sessions without caching', async (provider) => {
     for (const [file, type] of [['image.webp', 'image/webp'], ['boot.mp4', 'video/mp4']]) {
       const deps = fixture()
-      const request = new Request(stagingOrigin + path.replace('image.webp', file), {
+      const request = new Request(origin + path.replace('image.webp', file), {
         headers: { authorization: 'Bearer ' + provider },
       })
       const result = await serveArtwork(request, deps)
@@ -55,7 +56,7 @@ describe('Staging artwork', () => {
   it('refuses writes and rejects absent or corrupt objects', async () => {
     const deps = fixture()
     const headers = { authorization: 'Bearer guest' }
-    const url = stagingOrigin + path
+    const url = origin + path
     expect((await serveArtwork(new Request(url, { method: 'POST', headers }), deps)).status).toBe(405)
     expect(deps.read).not.toHaveBeenCalled()
     deps.read.mockResolvedValueOnce(null).mockResolvedValueOnce(new Uint8Array([3, 2, 1]).buffer)

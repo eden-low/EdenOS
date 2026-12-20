@@ -3,7 +3,7 @@ import { ArrowRight, BookOpen, ListVideo } from 'lucide-react'
 import { Button } from '../ui/button'
 import { useTodayMode } from '../../experience/useTodayMode'
 import { experienceMediaUrl } from '../../experience/experienceMedia'
-import { stagingVisuals } from '../../experience/privateArtwork'
+import { siteVisuals } from '../../experience/privateArtwork'
 import { useArtworkUrl } from '../../experience/useArtworkUrl'
 import { projectArtSpot } from '../../experience/riverFraming'
 import { detectAnimeLocale, useAnimeText } from '../../services/animeI18n'
@@ -32,8 +32,8 @@ export function AnimeCinema() {
   const chinese = detectAnimeLocale() === 'zh'
   const { immersive, toggleMode } = useTodayMode('edenos.modules.experience.v1')
   const desktop = useSyncExternalStore(watchScreen, desktopScreen)
-  const image = useArtworkUrl(immersive && !configuredArtwork && stagingVisuals
-    ? stagingVisuals + (desktop ? '/cinema-desktop.webp' : '/cinema-mobile.webp')
+  const image = useArtworkUrl(immersive && !configuredArtwork && siteVisuals
+    ? siteVisuals + (desktop ? '/cinema-desktop.webp' : '/cinema-mobile.webp')
     : undefined)
   const artwork = configuredArtwork ?? (image ? { desktop: image, mobile: image } : undefined)
   const [failed, setFailed] = useState(false)

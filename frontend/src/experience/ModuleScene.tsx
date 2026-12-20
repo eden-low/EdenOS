@@ -2,7 +2,7 @@ import { Image, ImageOff, Sparkles, Telescope } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Button } from '../components/ui/button'
 import { useTodayMode } from './useTodayMode'
-import { stagingVisuals } from './privateArtwork'
+import { siteVisuals } from './privateArtwork'
 import { useArtworkUrl } from './useArtworkUrl'
 import './moduleScene.css'
 
@@ -15,7 +15,7 @@ const scenes = {
   about: 'room.webp',
 }
 
-const configuredBase = import.meta.env.VITE_EDEN_MODULE_MEDIA_BASE?.trim() || stagingVisuals
+const configuredBase = import.meta.env.VITE_EDEN_MODULE_MEDIA_BASE?.trim() || siteVisuals
 const mediaBase = configuredBase?.startsWith('/') && !configuredBase.startsWith('//') && !configuredBase.includes('\\')
   ? configuredBase.replace(/\/+$/, '')
   : undefined
