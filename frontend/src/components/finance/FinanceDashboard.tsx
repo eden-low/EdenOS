@@ -8,26 +8,28 @@ import type { FinanceBudget } from '../../types/finance'
 import { FinancialAmount } from '../privacy/FinancialAmount'
 
 export function FinanceKpiGrid({ summary }: { summary: FinanceSummary }) {
-  return <section className="finance-kpi-grid mt-5 grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 xl:grid-cols-4" aria-label="Finance summary">
-    <KpiCard icon={<WalletCards size={18} />} label="Available Money" value={summary.availableSen} tone="violet" context={<>After <FinancialAmount amountSen={summary.goalAllocationsSen} interactive={false} /> goal allocations</>} />
-    <KpiCard icon={<ArrowDownLeft size={18} />} label="Income" value={summary.monthlyIncomeSen} tone="green" context={summary.hasPreviousData ? <Difference current={summary.monthlyIncomeSen} previous={summary.previousIncomeSen} subject="last month" /> : 'Income received this month'} />
-    <KpiCard icon={<ArrowUpRight size={18} />} label="Expenses" value={summary.monthlyExpensesSen} tone="blue" context={summary.hasPreviousData ? <Difference current={summary.monthlyExpensesSen} previous={summary.previousExpensesSen} subject="last month" /> : 'Confirmed spending this month'} />
-    <KpiCard icon={<Landmark size={18} />} label="Net Cashflow" value={summary.netCashflowSen} tone="amber" context={summary.monthlyIncomeSen > 0 ? `${Math.round(summary.savingsRatePercent ?? 0)}% of income after expenses` : 'Income minus actual expenses'} />
+  return <section className="finance-kpi-grid" aria-label="Finance summary">
+    <KpiCard icon={<WalletCards size={18} />} label="Available Money" value={summary.availableSen} tone="violet" context={<>After <FinancialAmount amountSen={summary.goalAllocationsSen} interactive={false} wrapGroups className="finance-summary-number" /> goal allocations</>} />
+    <div className="finance-kpi-peers">
+      <KpiCard icon={<ArrowDownLeft size={18} />} label="Income" value={summary.monthlyIncomeSen} tone="green" context={summary.hasPreviousData ? <Difference current={summary.monthlyIncomeSen} previous={summary.previousIncomeSen} subject="last month" /> : 'Income received this month'} />
+      <KpiCard icon={<ArrowUpRight size={18} />} label="Expenses" value={summary.monthlyExpensesSen} tone="blue" context={summary.hasPreviousData ? <Difference current={summary.monthlyExpensesSen} previous={summary.previousExpensesSen} subject="last month" /> : 'Confirmed spending this month'} />
+      <KpiCard icon={<Landmark size={18} />} label="Net Cashflow" value={summary.netCashflowSen} tone="amber" context={summary.monthlyIncomeSen > 0 ? `${Math.round(summary.savingsRatePercent ?? 0)}% of income after expenses` : 'Income minus actual expenses'} />
+    </div>
   </section>
 }
 
 function KpiCard({ icon, label, value, context, tone }: { icon: ReactNode; label: string; value: number; context: ReactNode; tone: 'violet' | 'green' | 'blue' | 'amber' }) {
   return <article className={`finance-summary-card finance-summary-card-${tone}`} data-finance-kpi={label}>
-    <div className="flex items-start justify-between gap-3"><p className="section-label">{label}</p><span className="finance-summary-icon">{icon}</span></div>
-    <FinancialAmount amountSen={value} className="metric-value mt-3 text-[1.7rem] font-semibold leading-none sm:text-3xl" />
-    <div className="mt-3 min-h-5 text-sm leading-relaxed text-[var(--text-muted)]">{context}</div>
+    <div className="finance-summary-heading"><p className="section-label">{label}</p><span className="finance-summary-icon" aria-hidden="true">{icon}</span></div>
+    <FinancialAmount amountSen={value} wrapGroups className="finance-summary-number metric-value text-[1.7rem] font-semibold leading-none sm:text-3xl" />
+    <div className="min-h-5 text-sm leading-relaxed text-[var(--text-muted)]">{context}</div>
   </article>
 }
 
 function Difference({ current, previous, subject }: { current: number; previous: number; subject: string }) {
   const difference = current - previous
   if (difference === 0) return <span>Unchanged from {subject}</span>
-  return <span><FinancialAmount amountSen={Math.abs(difference)} interactive={false} /> {difference > 0 ? 'higher' : 'lower'} than {subject}</span>
+  return <span><FinancialAmount amountSen={Math.abs(difference)} interactive={false} wrapGroups className="finance-summary-number" /> {difference > 0 ? 'higher' : 'lower'} than {subject}</span>
 }
 
 export function RecentTransactionsCard({ transactions, monthLabel, onSelect, onViewAll }: {

@@ -1,0 +1,162 @@
+.anime-page {
+  --cinema-amber: #ffd0a0;
+  --cinema-copy: #f7edf8;
+  --cinema-muted: #dacbdd;
+  --cinema-line: #5c405e;
+  --cinema-panel: #21182d;
+}
+.cinema-header { margin-block-end: 1.05rem; }
+.cinema-toolbar { display: flex; justify-content: flex-end; margin-block: -.55rem .45rem; }
+.cinema-room {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(1.1rem, 3vw, 2.35rem);
+  border: 1px solid var(--cinema-line);
+  border-radius: var(--card-radius);
+  color: var(--cinema-copy);
+  background: radial-gradient(ellipse at 84% 20%, #79424772, transparent 56%), linear-gradient(118deg, #21172e 12%, #2b1d38 62%, #1f1730);
+}
+.cinema-intro { position: relative; z-index: 1; min-width: 0; }
+.cinema-section-label { font-weight: 650; font-size: .83rem; color: var(--cinema-amber); }
+.cinema-room h1 {
+  margin: .45rem 0 0;
+  max-width: 14ch;
+  font: 500 clamp(2.15rem, 5vw, 4.45rem)/1.08 Georgia, "Times New Roman", serif;
+  letter-spacing: -.043em;
+  overflow-wrap: anywhere;
+}
+.cinema-room h1:lang(zh) { max-width: none; letter-spacing: -.025em; }
+.cinema-room h1:lang(zh) span { display: inline-block; max-width: 100%; }
+.cinema-room[data-compact] h1 { max-width: none; font-size: clamp(1.85rem, 4vw, 2.65rem); }
+.cinema-subtitle { margin-top: .65rem; font-size: .93rem; color: var(--cinema-muted); }
+.cinema-links { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: 1.25rem; }
+.cinema-links a {
+  min-width: 0;
+  min-height: 44px;
+  max-width: 100%;
+  padding: .55rem .8rem;
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.cinema-links a svg { flex: none; }
+.cinema-browse-short { display: none; }
+.cinema-links a:not(.cinema-primary) { border-color: #846483; background: #2e233d; color: #f7edf8; }
+.cinema-links a:not(.cinema-primary):hover { background: #473050; }
+.anime-page :is(.cinema-primary, .anime-featured-copy button) { background: var(--cinema-amber); color: #321722; }
+.anime-page :is(.cinema-primary, .anime-featured-copy button):hover { background: #ffe4c7; color: #321722; }
+
+.cinema-art { position: relative; margin-top: 1rem; overflow: hidden; border-radius: 1rem; }
+.cinema-art picture { display: block; }
+.cinema-art img { display: block; width: 100%; height: auto; aspect-ratio: 3 / 2; object-fit: cover; object-position: center; }
+.cinema-room:not([data-art]) .cinema-art { position: absolute; inset: 0; margin: 0; visibility: hidden; }
+.cinema-cat {
+  position: absolute;
+  z-index: 2;
+  border: 1px solid transparent;
+  border-radius: 45%;
+  cursor: pointer;
+  touch-action: manipulation;
+  background: transparent;
+}
+.anime-page .cinema-cat:focus-visible { outline: 3px solid #ffe5b8; outline-offset: -4px; }
+.cinema-cat:hover { border-color: #ffe2aa70; }
+.cinema-cat[data-petted] { background: #ffd59b16; box-shadow: inset 0 0 16px #ffe0a06a; animation: cinema-cat-glow 460ms ease-out; }
+@keyframes cinema-cat-glow { from { background: #ffd59b50; } to { background: #ffd59b16; } }
+.cinema-cat-message {
+  position: absolute;
+  z-index: 3;
+  inset-block-end: .45rem;
+  left: clamp(.45rem, calc(var(--cinema-cat-center) - 7rem), max(.45rem, calc(100% - 15rem)));
+  max-width: min(14.5rem, calc(100% - .9rem));
+  padding: .45rem .65rem;
+  border: 1px solid #dfb69f;
+  border-radius: .8rem;
+  color: #fff4ee;
+  background: #211528f5;
+  line-height: 1.38;
+  font-size: .77rem;
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+.cinema-cat-message > span { color: var(--cinema-amber); font-weight: 700; }
+
+.anime-page .anime-home-overview { gap: .85rem; }
+.anime-page .anime-home-overview > :is(section, aside) { min-height: 0; }
+.anime-page .anime-home-overview > [data-anime-featured] {
+  background: radial-gradient(ellipse at 90% 5%, #763c5947, transparent 60%), var(--cinema-panel);
+  border-color: var(--cinema-line);
+  color: var(--cinema-copy);
+}
+.anime-page .anime-home-overview > [data-anime-featured] .anime-featured-copy { min-height: 12.25rem; }
+.anime-page .anime-home-overview > [data-anime-featured] :is(.section-label, .anime-featured-copy p) { color: var(--cinema-muted); }
+.anime-page .anime-home-overview > aside { background: color-mix(in srgb, var(--surface-primary) 88%, #9b6288); }
+.anime-page :is(#anime-catalogue, #tracking-heading, #continue-watching-heading) { scroll-margin-block-start: 1rem; }
+.anime-page :is(#anime-catalogue, #tracking-heading, #continue-watching-heading):focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.anime-page .anime-filters button { min-height: 44px; }
+
+@media (width < 1024px) {
+  .cinema-toolbar {
+    position: fixed;
+    z-index: 40;
+    top: calc(.75rem + env(safe-area-inset-top));
+    right: calc(.75rem + env(safe-area-inset-right));
+    margin: 0;
+  }
+  .cinema-toolbar .cinema-mode { min-height: 44px; padding-inline: .7rem; background: var(--mobile-nav); }
+  .cinema-art { margin-top: .8rem; }
+  .cinema-art img { aspect-ratio: 16 / 9; object-position: 50% 42%; }
+  .cinema-links { margin-top: 1rem; }
+  .cinema-room { padding-inline: clamp(14px, 4vw, 1.1rem); }
+  .cinema-room:not([data-compact]) h1:lang(zh) { font-size: min(clamp(2.15rem, 5vw, 4.45rem), 21cqi); }
+  .cinema-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cinema-links .cinema-primary { grid-column: 1 / -1; }
+  .cinema-links a { padding-inline: clamp(.3rem, 2vw, .75rem); }
+  .anime-page :is(#anime-catalogue, #tracking-heading, #continue-watching-heading) {
+    scroll-margin-block-start: calc(4rem + env(safe-area-inset-top));
+  }
+}
+@container anime-content (width < 18rem) {
+  .cinema-links a:not(.cinema-primary) { padding-inline: 4px; }
+  .cinema-links a:not(.cinema-primary) svg { display: none; }
+}
+@container anime-content (width < 9rem) {
+  .cinema-browse-full { display: none; }
+  .cinema-browse-short { display: inline; }
+}
+@media (720px <= width < 1024px) and (orientation: landscape) {
+  .cinema-room[data-art] {
+    display: grid;
+    grid-template-columns: minmax(0, .7fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 1rem;
+    padding: 1rem;
+  }
+  .cinema-room h1 { font-size: clamp(2rem, 4.25vw, 2.65rem); }
+  .cinema-art { margin: 0; }
+  .cinema-art img { aspect-ratio: 5 / 3; max-height: min(17rem, 67dvh); object-position: 50% 45%; }
+}
+@media (width >= 1024px) {
+  .cinema-room[data-art] {
+    display: grid;
+    align-items: center;
+    aspect-ratio: 2100 / 749;
+    grid-template-columns: minmax(0, 33%) minmax(0, 1fr);
+    padding-block: clamp(1.35rem, 2.3vw, 2.8rem);
+    padding-inline: clamp(1.5rem, 2.65vw, 3.25rem);
+  }
+  .cinema-room[data-art] h1 { font-size: clamp(2.45rem, 3.65vw, 4.25rem); }
+  .cinema-room[data-art] h1:lang(zh) { font-size: clamp(1.95rem, 3.02vw, 3.7rem); }
+  .cinema-art { position: absolute; inset: 0; margin: 0; border-radius: 0; }
+  .cinema-art picture { height: 100%; }
+  .cinema-art img { height: 100%; aspect-ratio: 2100 / 749; object-position: 67% center; }
+  .cinema-art::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(90deg, #16112370, #16112320 31%, transparent 42%);
+  }
+}

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AboutPage } from './AboutPage'
 
@@ -42,5 +42,21 @@ describe('About Eden content', () => {
     expect(document.title).toBe('About Eden · EdenOS')
     view.unmount()
     expect(document.title).toBe('EdenOS')
+  })
+
+  it('preserves the six room objects and can invite Iden independently of the wardrobe', () => {
+    render(<AboutPage />)
+    const objects = within(screen.getByRole('group', { name: 'Around the room' }))
+    expect(objects.getAllByRole('button').map(button => button.textContent)).toEqual([
+      'Laptop', 'Notebook', 'Swim goggles', 'Wardrobe', 'Black cat', 'Display shelf',
+    ])
+    fireEvent.click(objects.getByRole('button', { name: 'Black cat' }))
+    expect(screen.getByRole('heading', { name: 'A quiet companion' })).toBeTruthy()
+    const iden = screen.getByRole('switch', { name: 'Iden' })
+    expect(iden.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(iden)
+    expect(iden.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('img', { name: 'Iden' })).toBeTruthy()
+    expect(document.querySelectorAll('[data-wardrobe-choice]')).toHaveLength(13)
   })
 })

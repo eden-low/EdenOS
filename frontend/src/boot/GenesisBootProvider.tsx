@@ -13,7 +13,7 @@ export function GenesisBootProvider({ children, ready, blocked = false, authSess
   const launch = useGenesisLaunch()
   const [enabled, setEnabledState] = useState(readBootPreference)
   const [preferenceSaved, setPreferenceSaved] = useState(true)
-  const [playback, setPlayback] = useState<{ id: number; reduced: boolean; session: BootAuthSession | null } | null>(null)
+  const [playback, setPlayback] = useState<{ id: number; reduced: boolean; session: BootAuthSession | null; replay?: boolean } | null>(null)
   // A new successful auth session gets a new decision without remounting the app.
   const decided = useRef(false)
   const entry = useRef({ session: authSession, home: isBootHomeEntry(window.location) })
@@ -105,12 +105,12 @@ export function GenesisBootProvider({ children, ready, blocked = false, authSess
       replayTimer.current = setTimeout(() => {
         replayTimer.current = null
         markBootSeen()
-        setPlayback({ id: ++sequence.current, reduced: prefersReducedBootMotion(), session: authSession })
+        setPlayback({ id: ++sequence.current, reduced: prefersReducedBootMotion(), session: authSession, replay: true })
       }, 180)
       return true
     },
   }}>
     {children}
-    {playback && canReplay && playback.session === authSession && <GenesisBootSequence key={playback.id} reduced={playback.reduced} onFinish={finish} />}
+    {playback && canReplay && playback.session === authSession && <GenesisBootSequence key={playback.id} reduced={playback.reduced} replay={playback.replay} onFinish={finish} />}
   </BootAnimationContext.Provider>
 }

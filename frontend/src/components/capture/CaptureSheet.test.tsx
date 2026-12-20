@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RecordsContext, type RecordsContextValue } from '../../state/recordsContextDefinition'
@@ -6,10 +6,20 @@ import type { ExpenseData, ExpenseDraft, ExerciseData, ExerciseDraft, RecordDraf
 import type { ReceiptCandidate } from '../../types/receipt'
 import type { FitnessScreenshotCandidate } from '../../types/fitnessScreenshot'
 import { DashboardHeader } from '../dashboard/DashboardHeader'
+import { FirebaseAuthContext, type FirebaseSession } from '../../state/firebaseAuthContextDefinition'
+import { PrivacyLockContext, unlockedPrivacyLock } from '../../privacy/privacyLockContext'
+import { ReceiptCaptureForm } from './ReceiptCaptureForm'
 import { AvatarCaptureContext } from '../avatar/AvatarCaptureContext'
 
 const { readReceiptImage } = vi.hoisted(() => ({
   readReceiptImage: vi.fn(async (): Promise<ReceiptCandidate> => ({ title: 'STARBUCKS', amountSen: 1590, category: 'food' })),
+}))
+const { recognizeLocalReceipt } = vi.hoisted(() => ({
+  recognizeLocalReceipt: vi.fn(async (..._args: unknown[]) => ({
+    engine: 'tess', context: { merchant: 'STARBUCKS', platform: 'receipt', service: 'retail', direction: 'expense' },
+    candidate: { title: 'STARBUCKS', amountSen: 1590, category: 'food' } as ReceiptCandidate,
+    confirmedAmount: { amount: 1590, currency: 'MYR' },
+  })),
 }))
 const { readFitnessScreenshot } = vi.hoisted(() => ({
   readFitnessScreenshot: vi.fn(async (): Promise<FitnessScreenshotCandidate> => ({
@@ -22,6 +32,13 @@ vi.mock('../../services/receiptOcrService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../services/receiptOcrService')>(), readReceiptImage,
 }))
 vi.mock('../../services/fitnessScreenshotService', () => ({ readFitnessScreenshot }))
+vi.mock('../../ocr/photo', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../ocr/photo')>()), editPhoto: vi.fn(async (blob: Blob) => blob),
+}))
+vi.mock('../../ocr/localReceipt', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../ocr/localReceipt')>()),
+  recognizeLocalReceipt,
+}))
 
 const confirmExpenseDraft = vi.fn(async (): Promise<void> => undefined)
 const confirmExerciseDraft = vi.fn(async (): Promise<void> => undefined)
@@ -99,6 +116,7 @@ beforeEach(() => {
   confirmExerciseDraft.mockReset()
   confirmExerciseDraft.mockResolvedValue(undefined)
   readReceiptImage.mockClear()
+  recognizeLocalReceipt.mockClear()
   readFitnessScreenshot.mockClear()
   URL.createObjectURL = vi.fn(() => 'blob:receipt')
   URL.revokeObjectURL = vi.fn()
@@ -348,6 +366,71 @@ describe('Text Capture', () => {
 })
 
 describe('Receipt Capture', () => {
+  it('clears the image and blocks an in-flight result when the account changes', async () => {
+    const account = (uid: string) => ({ uid, firestore: { app: { options: { projectId: 'synthetic-isolation' } } },
+      isAnonymous: false, email: null }) as FirebaseSession
+    const callbacks = { onContinue: vi.fn(), onCancel: vi.fn(), onManual: vi.fn(), onDirtyChange: vi.fn() }
+    const renderAccount = (uid: string) => <FirebaseAuthContext.Provider value={account(uid)}>
+      <ReceiptCaptureForm {...callbacks} />
+    </FirebaseAuthContext.Provider>
+    type Result = Awaited<ReturnType<typeof recognizeLocalReceipt>>
+    let release: (result: Result) => void = () => undefined
+    recognizeLocalReceipt.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    const { rerender } = render(renderAccount('mock-account-a'))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['image'], 'synthetic.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    await waitFor(() => expect(recognizeLocalReceipt).toHaveBeenCalled())
+    const previousSignal = recognizeLocalReceipt.mock.lastCall?.[1] as AbortSignal | undefined
+    rerender(renderAccount('mock-account-b'))
+    expect(previousSignal?.aborted).toBe(true)
+    expect(screen.queryByAltText('Receipt preview')).toBeNull()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:receipt')
+    await act(async () => release({
+      engine: 'tess', context: { merchant: 'SYNTHETIC OLD RESULT', platform: 'receipt', service: 'retail', direction: 'expense' },
+      candidate: { title: 'Synthetic old result', amountSen: 1590, category: 'food' },
+      confirmedAmount: { amount: 1590, currency: 'MYR' },
+    }))
+    expect(screen.queryByText(/SYNTHETIC OLD RESULT/)).toBeNull()
+    expect(callbacks.onContinue).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
+    expect(callbacks.onManual).toHaveBeenCalledOnce()
+    expect(readReceiptImage).not.toHaveBeenCalled()
+  })
+
+  it('releases a pending receipt while the PIN locks and starts empty after unlock', async () => {
+    const callbacks = { onContinue: vi.fn(), onCancel: vi.fn(), onManual: vi.fn(), onDirtyChange: vi.fn() }
+    const view = (locked: boolean) => <PrivacyLockContext.Provider value={{ ...unlockedPrivacyLock, enabled: true, locked }}>
+      <ReceiptCaptureForm {...callbacks} />
+    </PrivacyLockContext.Provider>
+    type Result = Awaited<ReturnType<typeof recognizeLocalReceipt>>
+    let finish: (result: Result) => void = () => undefined
+    recognizeLocalReceipt.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { rerender } = render(view(false))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['image'], 'synthetic.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    await waitFor(() => expect(recognizeLocalReceipt.mock.lastCall?.[1]).toBeInstanceOf(AbortSignal))
+    const signal = recognizeLocalReceipt.mock.lastCall?.[1] as AbortSignal
+    rerender(view(true))
+    expect(signal.aborted).toBe(true)
+    expect(screen.queryByAltText('Receipt preview')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Unlock financial values' })).toBeTruthy()
+    await act(async () => finish({
+      engine: 'tess', context: { merchant: 'SYNTHETIC PIN OLD RESULT', platform: 'receipt', service: 'retail', direction: 'expense' },
+      candidate: { title: 'Synthetic old result', amountSen: 1590, category: 'food' },
+      confirmedAmount: { amount: 1590, currency: 'MYR' },
+    }))
+    rerender(view(false))
+    expect(screen.queryByText(/SYNTHETIC PIN OLD RESULT/)).toBeNull()
+    expect(screen.queryByAltText('Receipt preview')).toBeNull()
+    expect(callbacks.onContinue).not.toHaveBeenCalled()
+  })
+
   it('keeps OCR untrusted through Edit, Review, and explicit Confirm', async () => {
     render(<Harness />)
     fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
@@ -356,7 +439,8 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
     })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Expense' }))
 
     await waitFor(() => expect(screen.getByText('Edit receipt expense')).toBeTruthy())
     expect(screen.getByLabelText('Amount').getAttribute('value')).toBe('15.90')
@@ -379,7 +463,10 @@ describe('Receipt Capture', () => {
   })
 
   it('requires an amount when OCR totals conflict and cleans up on discard', async () => {
-    readReceiptImage.mockResolvedValueOnce({ title: 'SHOP', amountIssue: 'ambiguous' })
+    recognizeLocalReceipt.mockResolvedValueOnce({
+      engine: 'tess', context: { merchant: 'SHOP', platform: 'receipt', service: 'retail', direction: 'expense' },
+      candidate: { title: 'SHOP', amountIssue: 'ambiguous' }, confirmedAmount: undefined!,
+    })
     render(<Harness />)
     fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
     fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
@@ -387,7 +474,8 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
     })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Expense' }))
     await waitFor(() => expect(screen.getByText('Several totals were found. Enter the correct amount.')).toBeTruthy())
     expect(screen.getByLabelText('Amount').getAttribute('value')).toBe('')
     fireEvent.click(screen.getByRole('button', { name: 'Review' }))
@@ -397,6 +485,158 @@ describe('Receipt Capture', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
     expect(confirmExpenseDraft).not.toHaveBeenCalled()
   })
+
+
+  it('clears a failed same-photo retry while preserving the transaction restriction', async () => {
+    recognizeLocalReceipt.mockResolvedValueOnce({
+      engine: 'tess', context: { merchant: 'Synthetic Refund', platform: 'grab', service: 'grab-refund', direction: 'refund' },
+      candidate: { title: 'Synthetic Refund' }, confirmedAmount: { amount: 11885, currency: 'MYR' },
+    }).mockRejectedValueOnce(new Error('Synthetic engine failure'))
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['image'], 'refund.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    await screen.findByText(/118.85/)
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    await screen.findByText(/Local reading could not finish/)
+    expect(screen.queryByText(/118.85/)).toBeNull()
+    expect(screen.getByText(/previous read flagged this photo/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(readReceiptImage).not.toHaveBeenCalled()
+  })
+
+  it('keeps an edited manual amount when an abandoned local read finishes late', async () => {
+    type Result = Awaited<ReturnType<typeof recognizeLocalReceipt>>
+    let finish: (value: Result) => void = () => undefined
+    recognizeLocalReceipt.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    await waitFor(() => expect(recognizeLocalReceipt).toHaveBeenCalledOnce())
+    const signal = recognizeLocalReceipt.mock.lastCall?.[1] as AbortSignal
+    fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
+    const editor = await screen.findByLabelText('Amount') as HTMLInputElement
+    fireEvent.change(editor, { target: { value: '44.95' } })
+    expect(signal.aborted).toBe(true)
+    await act(async () => finish({
+      engine: 'tess', context: { merchant: 'LATE OCR', platform: 'receipt', service: 'retail', direction: 'expense' },
+      candidate: { title: 'LATE OCR', amountSen: 1590, category: 'food' },
+      confirmedAmount: { amount: 1590, currency: 'MYR' },
+    }))
+    expect(editor.value).toBe('44.95')
+    expect(screen.queryByText('LATE OCR')).toBeNull()
+    expect(confirmExpenseDraft).not.toHaveBeenCalled()
+  })
+
+  it('keeps a recognized top-up out of the expense review and cloud paths', async () => {
+    recognizeLocalReceipt.mockResolvedValueOnce({
+      engine: 'tess', context: { merchant: 'Example Wallet', platform: 'grab', service: 'grab-top-up', direction: 'top-up' },
+      candidate: { title: 'Example Wallet', amountSen: 1550 }, confirmedAmount: { amount: 1550, currency: 'MYR' },
+    })
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['image'], 'wallet.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    expect(await screen.findByText(/needs separate review/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('draft-count').textContent).toBe('0')
+  })
+
+  it.each(['pending', 'failed'] as const)('blocks the reviewed expense and cloud reading when the receipt is %s', async settlementStatus => {
+    const read = {
+      engine: 'tess', context: { merchant: 'Example Shop', platform: 'tng', service: 'tng-payment', direction: 'expense' },
+      candidate: { title: 'Example Shop', amountIssue: 'ambiguous' }, confirmedAmount: undefined!, settlementStatus,
+    } as const
+    recognizeLocalReceipt.mockResolvedValueOnce(read).mockRejectedValueOnce(new Error('Synthetic engine failure'))
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['synthetic'], 'wallet.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    expect(await screen.findByText('Payment status: ' + settlementStatus + '.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Enter manually' })).toBeTruthy()
+    expect(screen.getByTestId('draft-count').textContent).toBe('0')
+    expect(readReceiptImage).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    await screen.findByText(/Local reading could not finish/)
+    expect(screen.queryByText('Payment status: ' + settlementStatus + '.')).toBeNull()
+    expect(screen.getByText(/previous read flagged this photo/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('holds an unproven electronic payment for separate review and leaves manual entry available', async () => {
+    const read = {
+      engine: 'tess', context: { merchant: 'Example Shop', platform: 'grab', service: 'grabfood', direction: 'expense' },
+      candidate: { title: 'Example Shop', amountIssue: 'ambiguous' }, confirmedAmount: undefined!,
+      settlementStatus: 'unknown', settlementNeedsReview: true,
+    } as const
+    recognizeLocalReceipt.mockResolvedValueOnce(read)
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['synthetic'], 'wallet.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    expect(await screen.findByText('Payment completion needs confirmation.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Enter manually' })).toBeTruthy()
+    expect(screen.getByTestId('draft-count').textContent).toBe('0')
+  })
+
+  it.each([
+    ['completed', true, 'payment-proof-missing', undefined, false, /needs separate review/],
+    ['unknown', false, 'date-missing', {amount: 3172, currency: 'MYR'}, false, /Amount to check MYR 31.72/],
+    ['completed', false, 'arithmetic-or-amount-conflict', undefined, true, /needs separate review/],
+    ['completed', false, 'engine-conflict', undefined, true, /needs separate review/],
+  ] as const)('keeps a %s receipt with a blocked ordinary entry available for manual review',
+    async (settlementStatus, settlementNeedsReview, withheldReason, reviewAmount, electronicDocument, message) => {
+      const read = {
+        engine: 'tess', context: { merchant: 'Example Grocery', platform: 'receipt', service: 'retail', direction: 'expense' },
+        candidate: { title: 'Example Grocery', amountIssue: 'missing' }, confirmedAmount: undefined!,
+        settlementStatus, settlementNeedsReview, reviewAmount, diagnostics: { withheldReason, electronicDocument },
+      } as const
+      recognizeLocalReceipt.mockResolvedValueOnce(read)
+      render(<Harness />)
+      fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+      fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+        target: { files: [new File(['synthetic'], 'retail.png', { type: 'image/png' })] },
+      })
+      await screen.findByAltText('Receipt preview')
+      fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+      expect(await screen.findByText(message)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
+      expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
+      expect((screen.getByLabelText('Date') as HTMLInputElement).value).toBe('')
+      expect((screen.getByLabelText('Amount', { exact: true }) as HTMLInputElement).value).toBe('')
+      expect(readReceiptImage).not.toHaveBeenCalled()
+      expect(screen.getByTestId('draft-count').textContent).toBe('0')
+    },
+  )
 
   it('releases the selected image when an unconfirmed capture is discarded', async () => {
     render(<Harness />)

@@ -11,6 +11,7 @@ import { InlineError } from '../ui/InlineError'
 interface ExpenseFormProps {
   initialData?: ExpenseData
   receiptCandidate?: ReceiptCandidate
+  startWithEmptyDate?: boolean
   submitLabel: string
   onSubmit: (data: ExpenseData) => void | Promise<void>
   onCancel: () => void
@@ -29,6 +30,7 @@ interface FormErrors {
 export function ExpenseForm({
   initialData,
   receiptCandidate,
+  startWithEmptyDate = false,
   submitLabel,
   onSubmit,
   onCancel,
@@ -50,7 +52,7 @@ export function ExpenseForm({
           : '',
       category: (initialData?.category ?? receiptCandidate?.category ?? (receiptCandidate ? '' : 'food')) as ExpenseCategory | '',
       title: initialData?.title ?? receiptCandidate?.title ?? '',
-      date: toLocalDateInput(initialDate),
+      date: startWithEmptyDate && !initialData ? '' : toLocalDateInput(initialDate),
       time: toLocalTimeInput(initialDate),
       note: initialData?.note ?? '',
     }

@@ -7,6 +7,8 @@ import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '../ui/dialog'
 import { InlineError } from '../ui/InlineError'
 import { triggerPressFeedback } from '../ui/pressFeedback'
+import { OcrCameraSettings } from '../capture/OcrCameraSettings'
+import { useOcrSubject } from '../../ocr/useOcrMode'
 import { ThemeSettings } from './ThemeSettings'
 import { PrivacyLockSettings } from './PrivacyLockSettings'
 import { NetworkSpeedTest } from './NetworkSpeedTest'
@@ -14,13 +16,22 @@ import { GenesisBootSettings } from '../../boot/GenesisBootSettings'
 import { GuestExitWarning } from './GuestExitWarning'
 import { StagingVersionDiagnostics } from '../../pwa/StagingVersionDiagnostics'
 
-export function AccountDialog({ children }: { children: ReactNode }) {
+export function AccountDialog({ children, open: controlledOpen, onOpenChange, onCloseAutoFocus }: {
+  children?: ReactNode
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  onCloseAutoFocus?: (event: Event) => void
+}) {
   const { uid, isAnonymous, email, connectGoogle, continueWithExistingGoogle, discardExistingGoogleChoice, signOutGoogle, reviewGuestExit } = useFirebaseAuth()
-  const [open, setOpen] = useState(false)
-  const [view, setView] = useState<'account' | 'tools'>('account')
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = controlledOpen ?? internalOpen
+  const setOpen = onOpenChange ?? setInternalOpen
+  const ocrSubject = useOcrSubject()
+  const [view, setView] = useState<'account' | 'tools' | 'ocr'>('account')
   const contentRef = useRef<HTMLDivElement>(null)
   const toolsRef = useRef<HTMLButtonElement>(null)
   const backRef = useRef<HTMLButtonElement>(null)
+  const ocrRef = useRef<HTMLButtonElement>(null)
   const previousView = useRef(view)
   const accountScroll = useRef(0)
   const [pending, setPending] = useState<'link' | 'switch' | 'sign-out' | 'guest-review' | null>(null)
@@ -37,9 +48,9 @@ export function AccountDialog({ children }: { children: ReactNode }) {
 
   useLayoutEffect(() => {
     if (open && view !== previousView.current) {
-      const target = view === 'tools' ? backRef.current : toolsRef.current
+      const target = view !== 'account' ? backRef.current : previousView.current === 'ocr' ? ocrRef.current : toolsRef.current
       target?.focus({ preventScroll: true })
-      if (contentRef.current) contentRef.current.scrollTop = view === 'tools' ? 0 : accountScroll.current
+      if (contentRef.current) contentRef.current.scrollTop = view === 'account' ? accountScroll.current : 0
     }
     previousView.current = view
   }, [open, view])
@@ -161,24 +172,24 @@ export function AccountDialog({ children }: { children: ReactNode }) {
         discardExistingGoogleChoice()
       }
     }}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
-      <DialogContent ref={contentRef} variant="account" closeDisabled={pending !== null} className="overscroll-contain sm:w-[min(30rem,calc(100vw-2rem))]">
+      {children && <DialogTrigger asChild>{children}</DialogTrigger>}
+      <DialogContent ref={contentRef} onCloseAutoFocus={onCloseAutoFocus} variant="account" closeDisabled={pending !== null} className="overscroll-contain sm:w-[min(30rem,calc(100vw-2rem))]">
         <div className="pr-11">
-          {view === 'tools' && <Button ref={backRef} type="button" variant="ghost" className="-ml-3 mb-2 px-3" onClick={() => setView('account')}>
+          {view !== 'account' && <Button ref={backRef} type="button" variant="ghost" className="-ml-3 mb-2 px-3" onClick={() => setView('account')}>
             <ArrowLeft aria-hidden="true" size={16} />Back to Account
           </Button>}
           <p className="section-label text-[var(--accent-soft)]">Eden OS</p>
           <DialogTitle className="mt-2 text-2xl font-semibold tracking-[-0.035em] text-[var(--text-primary)]">
-            {view === 'tools' ? 'Tools & Diagnostics' : 'Account'}
+            {view === 'ocr' ? 'OCR & Camera' : view === 'tools' ? 'Tools & Diagnostics' : 'Account'}
           </DialogTitle>
           <DialogDescription className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">
-            {view === 'tools' ? 'Optional checks for this browser. Each tool runs only when you choose.' : isAnonymous
+            {view === 'ocr' ? 'Choose how this device reads receipts.' : view === 'tools' ? 'Optional checks for this browser. Each tool runs only when you choose.' : isAnonymous
               ? 'Connect Google to use this same EdenOS account on another device.'
               : 'Your EdenOS account is connected to Google.'}
           </DialogDescription>
         </div>
 
-        {view === 'tools' ? <>
+        {view === 'ocr' ? <OcrCameraSettings key={ocrSubject} /> : view === 'tools' ? <>
           <NetworkSpeedTest />
           <StagingVersionDiagnostics />
         </> : guestExit ? <>
@@ -275,6 +286,9 @@ export function AccountDialog({ children }: { children: ReactNode }) {
         <ThemeSettings />
         <GenesisBootSettings onReplay={closeAccount} replayDisabled={pending !== null || isConflict || error !== null} />
         <PrivacyLockSettings />
+        <Button ref={ocrRef} type="button" variant="ghost" className="mt-5 w-full justify-between border border-[var(--border-subtle)] px-4" disabled={pending !== null || isConflict || error !== null} onClick={() => { accountScroll.current = contentRef.current?.scrollTop ?? 0; setView('ocr') }}>
+          OCR &amp; Camera<ChevronRight aria-hidden="true" size={16} />
+        </Button>
         <Button ref={toolsRef} type="button" variant="ghost" className="mt-5 w-full justify-between border border-[var(--border-subtle)] px-4" disabled={pending !== null || isConflict || error !== null} onClick={() => { accountScroll.current = contentRef.current?.scrollTop ?? 0; setView('tools') }}>
           <span className="flex items-center gap-2"><Wrench aria-hidden="true" size={16} />Tools & Diagnostics</span>
           <ChevronRight aria-hidden="true" size={16} />

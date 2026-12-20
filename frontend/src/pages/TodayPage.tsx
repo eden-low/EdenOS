@@ -12,6 +12,12 @@ import { TodaySummary } from '../components/dashboard/TodaySummary'
 import { WeeklyReviewCard } from '../components/dashboard/WeeklyReviewCard'
 import { DashboardEditor } from '../components/dashboard/DashboardEditor'
 import { TodayAtmosphere } from '../components/dashboard/TodayAtmosphere'
+import { AvatarProfileDialog } from '../experience/AvatarProfileDialog'
+import { KuchingRiver } from '../experience/KuchingRiver'
+import { useTodayMode } from '../experience/useTodayMode'
+import { kuchingDate, kuchingGreeting } from '../experience/kuchingScene'
+import { firebaseInitialization } from '../lib/firebase'
+import { Button } from '../components/ui/button'
 import { useLocalReferenceDate } from '../hooks/useLocalReferenceDate'
 import { createFirestoreAnimeRepository } from '../repositories/firestoreAnimeRepository'
 import { selectDashboardSummary } from '../selectors/dashboardSelectors'
@@ -41,7 +47,10 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
     retryIncomeSubscription,
     retryExerciseSubscription,
   } = useRecords()
-  const { firestore } = useFirebaseAuth()
+  const { firestore, uid } = useFirebaseAuth()
+  const { immersive, toggleMode } = useTodayMode()
+  const user = firebaseInitialization.status === 'ready' ? firebaseInitialization.services.auth.currentUser : null
+  const greetingName = user && user.uid === uid && !user.isAnonymous ? user.displayName?.trim() : undefined
   const dashboardPreferences = useDashboardPreferences()
   const { items: animeProgress } = useAnimeProgress()
   const referenceDate = useLocalReferenceDate()
@@ -103,10 +112,19 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
     calendar: <CalendarCard referenceDate={referenceDate} />,
   }
   return (
-    <div className="core-page today-dashboard relative mx-auto w-full max-w-[76rem] px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
-      <TodayAtmosphere />
+    <div className="core-page today-dashboard relative mx-auto w-full max-w-[76rem] px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8" data-today-layout="b">
+      {immersive && <TodayAtmosphere />}
       <div className="today-dashboard-content relative z-1">
-        <DashboardHeader greeting={dashboard.greeting} displayDate={dashboard.displayDate} onOpenCommand={onOpenCommand} />
+        <div className="today-top" data-immersive={immersive || undefined}>
+          {immersive && <p className="today-top-title">Today</p>}
+          <div className="today-top-controls flex flex-wrap items-center justify-end gap-2 max-lg:-mt-[3.75rem] max-lg:pl-12">
+            <Button type="button" variant="secondary" aria-label="Immersive mode" aria-pressed={immersive} className="px-3 aria-pressed:border-[var(--accent-soft)]" onClick={toggleMode}>{immersive ? 'Immersive' : 'Compact'}</Button>
+            <AvatarProfileDialog key={uid} uid={uid} />
+          </div>
+          <DashboardHeader greeting={kuchingGreeting(referenceDate)} greetingName={greetingName} displayDate={kuchingDate(referenceDate)} hideIntroduction={immersive} onOpenCommand={onOpenCommand} onOpenExercise={() => onNavigate('exercise')} />
+        </div>
+        {immersive && <KuchingRiver key={uid} greetingName={greetingName} />}
+        <DailyContext referenceDate={referenceDate} />
         <TodaySummary
           availableSen={availableSen}
           allocationsSen={allocationsSen}
@@ -118,7 +136,6 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
           exerciseReady={exerciseReady}
           animeReady={anime.status === 'ready'}
         />
-        <DailyContext referenceDate={referenceDate} />
         <DashboardEditor dashboard={dashboardPreferences} />
         <section aria-labelledby="today-sections" className="mt-5 sm:mt-6">
           <div className="mb-3 flex items-end justify-between gap-4">

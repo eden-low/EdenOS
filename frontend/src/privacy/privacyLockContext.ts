@@ -3,6 +3,7 @@ import { createContext } from 'react'
 export interface PrivacyLockContextValue {
   enabled: boolean
   locked: boolean
+  storageVerified: boolean
   retryAt: number
   setup: (pin: string) => Promise<void>
   unlock: (pin: string) => Promise<boolean>
@@ -15,6 +16,7 @@ export interface PrivacyLockContextValue {
 export const unlockedPrivacyLock: PrivacyLockContextValue = {
   enabled: false,
   locked: false,
+  storageVerified: false,
   retryAt: 0,
   setup: async () => undefined,
   unlock: async () => true,

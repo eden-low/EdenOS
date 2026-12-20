@@ -1,6 +1,7 @@
 /* With eight destinations, a short desktop window needs a scrollable rail. */
 @media (max-height: 650px) {
-  .desktop-nav { overflow-y: auto; }
-  .desktop-nav-items { position: static; transform: none; margin-block: 1rem; flex-shrink: 0; }
+  .desktop-nav { overflow: hidden auto; padding-inline: .375rem; scroll-padding-block: .5rem; }
+  /* Tailwind v4 writes translate independently of transform. */
+  .desktop-nav-items { position: static; transform: none; translate: none; margin-block: 1rem; flex-shrink: 0; }
   .desktop-nav > div, .desktop-nav > button { flex-shrink: 0; }
 }

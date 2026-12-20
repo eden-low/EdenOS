@@ -6,6 +6,37 @@
 .today-dashboard .dashboard-hero { padding: 12px 4px 10px; }
 .today-dashboard .today-header-layout { flex-direction: column; align-items: stretch; gap: 16px; }
 .today-dashboard .today-landing-introduction { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; min-width: 0; flex: 1; border-bottom: 1px solid rgba(189, 168, 225, .16); }
+.today-dashboard .today-landing-introduction[hidden],
+.today-dashboard[data-today-layout="b"] .today-avatar-landing { display: none; }
+.today-dashboard[data-today-layout="b"] .dashboard-hero { padding-block: .5rem; }
+.today-dashboard[data-today-layout="b"] .dashboard-actions { margin-inline-start: auto; }
+.today-dashboard[data-today-layout="b"] .daily-quote,
+.today-dashboard[data-today-layout="b"] .daily-weather { min-height: 4.5rem; }
+body:has(.today-dashboard) .eden-avatar:not([data-sheet]) { visibility: hidden; }
+.today-dashboard .today-compact-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .78em; }
+.today-top-title { display: none; }
+@media (min-width: 1024px) {
+  .today-dashboard .today-top[data-immersive] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(18rem, 25rem);
+    align-items: center;
+    column-gap: .75rem;
+    margin-bottom: .75rem;
+  }
+  .today-dashboard .today-top[data-immersive] .today-top-controls { grid-area: 1 / 2; }
+  .today-dashboard .today-top[data-immersive] .dashboard-hero { grid-area: 1 / 3; padding: 0; }
+  .today-dashboard .today-top[data-immersive] .dashboard-actions { width: 100%; }
+  .today-dashboard .today-top-title {
+    display: block;
+    grid-area: 1 / 1;
+    font-size: 1.45rem;
+    font-weight: 600;
+    letter-spacing: -.035em;
+  }
+}
+@media (max-width: 1023px) {
+  .today-dashboard { padding-inline-start: max(1rem, env(safe-area-inset-left)); padding-inline-end: max(1rem, env(safe-area-inset-right)); }
+}
 .today-dashboard .today-greeting-copy { flex: 1 1 9rem; overflow-wrap: anywhere; }
 .today-dashboard .today-greeting-date { display: flex; align-items: baseline; }
 .today-dashboard .today-greeting-date svg { flex: none; }
@@ -17,30 +48,31 @@
 :root[data-theme="light"] .today-dashboard .today-avatar-contact { background: radial-gradient(ellipse, rgba(61, 48, 91, .2), transparent 72%); }
 :root[data-theme="light"] .today-dashboard .today-avatar-landing::before { background: radial-gradient(ellipse, rgba(255, 250, 239, .55), transparent 72%); }
 body:has(.eden-avatar[data-sheet]) .today-avatar-contact { visibility: hidden; }
-.today-dashboard .dashboard-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 4px; min-width: 0; max-width: 100%; }
+.today-dashboard .dashboard-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr)); gap: 4px; min-width: 0; max-width: 100%; }
 .today-dashboard .dashboard-actions button { min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere; }
-.today-dashboard .dashboard-search-action span { min-width: 0; }
-.today-dashboard .dashboard-search-action svg { flex: none; }
+.today-dashboard .dashboard-actions svg { flex: none; }
 .today-dashboard .dashboard-search-action { min-width: 0; padding-inline: 10px; line-height: 1.4; }
+.today-dashboard .dashboard-actions button { padding-inline: 7px; }
 .today-dashboard .today-summary { gap: 10px; margin-top: 14px; }
 .today-dashboard .dashboard-summary-widget { padding-block: 12px; }
-.today-dashboard .daily-context { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.today-dashboard .daily-context > .daily-weather { border-bottom: 0; border-right: 1px solid var(--border-subtle); padding-inline: 12px; }
-.today-dashboard .daily-quote { padding-inline: 12px; min-height: 128px; }
+.today-dashboard .daily-context { display: grid; grid-template-columns: minmax(0, 1fr); }
+.today-dashboard .daily-context > .daily-weather { border-bottom: 0; padding-inline: 12px; }
+.today-dashboard .daily-quote { grid-row: 1; padding-inline: 12px; min-height: 98px; border-bottom: 1px solid var(--border-subtle); }
 @media (max-width: 359px) {
   .today-dashboard .dashboard-hero { padding-inline: 0; }
+  .today-dashboard .dashboard-actions { width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .today-dashboard .dashboard-actions button { gap: .25rem; padding-inline: 4px; font-size: .8rem; white-space: nowrap; }
   .today-dashboard .today-landing-introduction { gap: 8px; }
   .today-dashboard .today-avatar-landing { width: 88px; height: 180px; }
   .today-dashboard .today-avatar-dock { left: 0; }
   .today-dashboard .today-avatar-contact { left: 9px; }
   .today-dashboard .today-avatar-landing::before { left: -4px; width: 96px; }
-  .today-dashboard .daily-context { grid-template-columns: minmax(0, 1fr); }
-  .today-dashboard .daily-context > .daily-weather { border-right: 0; border-bottom: 1px solid var(--border-subtle); }
 }
 @media (min-width: 640px) {
   .today-dashboard .dashboard-actions { align-self: flex-end; width: min(100%, 25rem); }
   .today-dashboard .daily-context { grid-template-columns: minmax(0, 18rem) minmax(0, 1fr); }
-  .today-dashboard .daily-quote { min-height: 104px; padding-inline: 20px; }
+  .today-dashboard .daily-context > .daily-weather { border-right: 1px solid var(--border-subtle); }
+  .today-dashboard .daily-quote { grid-column: 2; min-height: 104px; padding-inline: 20px; border-bottom: 0; }
 }
 @media (min-width: 1024px) {
   .today-dashboard .today-landing-introduction { gap: 20px; }
@@ -54,11 +86,11 @@ body:has(.eden-avatar[data-sheet]) .today-avatar-contact { visibility: hidden; }
   .today-dashboard .dashboard-actions { align-self: center; width: 25rem; flex: 0 1 25rem; }
 }
 
-/* Keep the retained Capture icon legible in its compact mobile track. */
-.today-dashboard .dashboard-quick-capture { padding-inline: 7px; }
-.today-dashboard .dashboard-quick-capture svg { flex-shrink: 0; }
 /* Content-sized tracks respond to root-font enlargement as well as viewport width. */
-.today-dashboard .today-summary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
+.today-dashboard .today-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 640px) {
+  .today-dashboard .today-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .today-dashboard .dashboard-summary-widget > div,
 .today-dashboard .dashboard-summary-widget > p { white-space: normal; overflow-wrap: anywhere; }
 .today-dashboard .dashboard-widget { overflow-wrap: anywhere; }

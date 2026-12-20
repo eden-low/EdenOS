@@ -11,11 +11,16 @@ vi.mock('./privacyLock', async (importOriginal) => {
   return { ...actual, readPrivacyLockRecord: vi.fn(), createPrivacyLockRecord: vi.fn(), verifyPrivacyPin: vi.fn() }
 })
 
-const record = { version: 1 as const, kdf: 'PBKDF2-SHA-256' as const, iterations: 210000, salt: 'salt', verifier: 'verifier' }
+const record = { version: 1 as const, kdf: 'PBKDF2-SHA-256' as const, iterations: 210000, salt: btoa('s'.repeat(16)), verifier: btoa('v'.repeat(32)) }
+
+function storeDevicePin() {
+  localStorage.setItem(lockService.privacyLockStorageKey, JSON.stringify(record))
+  vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(record)
+}
 
 function Harness() {
   const privacy = usePrivacyLock()
-  return <><output>{privacy.enabled ? privacy.locked ? 'locked' : 'unlocked' : 'disabled'}</output><button onClick={() => void privacy.setup('123456')}>Setup</button><button onClick={() => void privacy.unlock('123456')}>Unlock</button><button onClick={privacy.requestUnlock}>Open unlock dialog</button><button onClick={privacy.lock}>Lock</button></>
+  return <><output>{privacy.enabled ? privacy.locked ? 'locked' : 'unlocked' : 'disabled'}</output><span>{privacy.storageVerified ? 'PIN storage verified' : 'PIN storage unreadable'}</span><button onClick={() => void privacy.setup('123456')}>Setup</button><button onClick={() => void privacy.unlock('123456')}>Unlock</button><button onClick={privacy.requestUnlock}>Open unlock dialog</button><button onClick={privacy.lock}>Lock</button></>
 }
 
 describe('PrivacyLockProvider', () => {
@@ -35,15 +40,31 @@ describe('PrivacyLockProvider', () => {
   })
 
   it('starts a fresh session locked when a verifier exists', async () => {
-    vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(record)
+    storeDevicePin()
     render(<PrivacyLockProvider><Harness /></PrivacyLockProvider>)
     expect(screen.getByText('locked')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
     await waitFor(() => expect(screen.getByText('unlocked')).toBeTruthy())
   })
 
+  it('locks when a peer tab changes the PIN and keeps amounts masked for damaged settings', async () => {
+    render(<PrivacyLockProvider><Harness /><FinancialAmount amountSen={1250} /></PrivacyLockProvider>)
+    expect(screen.getByText('RM 12.50')).toBeTruthy()
+    storeDevicePin()
+    fireEvent(window, new StorageEvent('storage', { key: lockService.privacyLockStorageKey }))
+    expect(screen.getByText('locked')).toBeTruthy()
+    expect(screen.queryByText('RM 12.50')).toBeNull()
+    localStorage.setItem(lockService.privacyLockStorageKey, 'unreadable')
+    vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(null)
+    fireEvent(window, new StorageEvent('storage', { key: lockService.privacyLockStorageKey }))
+    expect(screen.getByText('PIN storage unreadable')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock financial value' }))
+    expect(screen.getByText(/Your device PIN settings could not be verified/)).toBeTruthy()
+    expect(screen.queryByLabelText('PIN')).toBeNull()
+  })
+
   it('allows all avatar gestures without unmasking money or bypassing the PIN dialog', async () => {
-    vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(record)
+    storeDevicePin()
     vi.mocked(lockService.verifyPrivacyPin).mockClear()
     vi.mocked(lockService.verifyPrivacyPin).mockImplementation(async (pin) => pin === '123456')
     render(<PrivacyLockProvider><Harness /><FinancialAmount amountSen={1250} /><AboutInteractiveAvatar /></PrivacyLockProvider>)
@@ -72,7 +93,7 @@ describe('PrivacyLockProvider', () => {
   })
 
   it('masks the numeric PIN in the unlock dialog and preserves valid and invalid submit behavior', async () => {
-    vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(record)
+    storeDevicePin()
     vi.mocked(lockService.verifyPrivacyPin).mockImplementation(async (pin) => pin === '123456')
     render(<PrivacyLockProvider><Harness /></PrivacyLockProvider>)
 
@@ -99,7 +120,7 @@ describe('PrivacyLockProvider', () => {
 
   it('locks after the app returns from an extended background period', async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-09-20T10:00:00Z'))
-    vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(record)
+    storeDevicePin()
     let visibility: DocumentVisibilityState = 'visible'
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
     render(<PrivacyLockProvider><Harness /></PrivacyLockProvider>)

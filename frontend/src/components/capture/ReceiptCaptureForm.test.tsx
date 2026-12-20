@@ -20,6 +20,7 @@ beforeEach(() => {
   revokeUrl.mockClear()
   URL.createObjectURL = createUrl
   URL.revokeObjectURL = revokeUrl
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
 function renderForm() {
@@ -36,11 +37,21 @@ function image(type: string) {
 }
 
 describe('receipt image input and lifetime', () => {
+  it('identifies on-device OCR as Beta and offers Smart on a new device', async () => {
+    renderForm()
+    expect(screen.getByText('OCR Beta.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'OCR & Camera' }))
+    const smart = screen.getByRole<HTMLInputElement>('radio', { name: /^Smart/ })
+    expect(smart.checked).toBe(true)
+    await screen.findByText(/Check the merchant, amount and date/)
+    expect(readReceiptImage).not.toHaveBeenCalled()
+  })
+
   it.each(['image/jpeg', 'image/png'])('accepts %s uploads through the same read path', async (type) => {
     const { onContinue } = renderForm()
     fireEvent.change(screen.getByLabelText('Choose receipt image'), { target: { files: [image(type)] } })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use Gemini (cloud)' }))
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith(expect.objectContaining({ amountSen: 123 })))
     expect(readReceiptImage).toHaveBeenCalledOnce()
   })
@@ -86,10 +97,10 @@ describe('receipt image input and lifetime', () => {
       onManual={onManual} onDirtyChange={vi.fn()} />)
     fireEvent.change(screen.getByLabelText('Choose receipt image'), { target: { files: [image('image/jpeg')] } })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use Gemini (cloud)' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Keep this image to try again'))
     expect(screen.getByAltText('Receipt preview')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry cloud reading' }))
     await waitFor(() => expect(readReceiptImage).toHaveBeenCalledTimes(2))
     fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
     expect(onManual).toHaveBeenCalledOnce()

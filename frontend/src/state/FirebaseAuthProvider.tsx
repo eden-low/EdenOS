@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BootAuthContext } from '../boot/bootAuthContext'
 import { BootAuthSessions } from '../boot/bootAuthSession'
 import { useGenesisLaunchAuth } from '../boot/genesisLaunchContext'
@@ -8,6 +8,7 @@ import { firebaseInitialization } from '../lib/firebase'
 import { classifyGoogleAuthError } from '../lib/googleAuthError'
 import { getGuestDataSummary } from '../repositories/guestAccountRepository'
 import { readLocalAnimeProgress } from '../services/animeProgressLocalStorage'
+import { ConnectivityContext } from '../providers/connectivityContextDefinition'
 import { createFirebaseAuthService, type AuthIdentity } from '../services/firebaseAuthService'
 import type { GuestDataSummary } from '../types/account'
 import { FirebaseAuthContext, type FirebaseSession } from './firebaseAuthContextDefinition'
@@ -38,6 +39,8 @@ function accountDiagnostic(event: string, details: Record<string, unknown>): voi
 }
 
 export function FirebaseAuthProvider({ children }: { children: ReactNode }) {
+  const connectivity = useContext(ConnectivityContext)
+  const [authWaitExpired, setAuthWaitExpired] = useState(false)
   const [authentication, setAuthenticationState] = useState<AuthenticationState>(
     createInitialAuthenticationState,
   )
@@ -93,7 +96,18 @@ export function FirebaseAuthProvider({ children }: { children: ReactNode }) {
     }
   }, [authService, setAuthentication])
 
+  useEffect(() => {
+    if (authentication.status !== 'initializing') return
+    const timer = window.setTimeout(() => setAuthWaitExpired(true), 6000)
+    return () => window.clearTimeout(timer)
+  }, [authentication.status])
+
   if (authentication.status === 'initializing') {
+    if (connectivity === 'offline' || authWaitExpired) {
+      return <AppStatusScreen status="offline" title="Checking workspace access"
+        message="Your saved Eden OS session could not be confirmed yet. Reconnect to verify access or sign in again."
+        onRetry={() => window.location.reload()} />
+    }
     return (
       <AppStatusScreen
         status="loading"
@@ -115,6 +129,8 @@ export function FirebaseAuthProvider({ children }: { children: ReactNode }) {
   }
 
   if (authentication.status === 'unauthenticated') {
+    if (connectivity === 'offline') return <AppStatusScreen status="offline" title="Sign in to open your workspace"
+      message="No verified Eden OS session was restored. Connect to the internet and sign in to use receipt capture." />
     return (
       <AuthChoiceScreen
         onContinueAnonymous={async () => {

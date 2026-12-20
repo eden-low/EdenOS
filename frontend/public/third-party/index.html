@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Third-party licenses · EdenOS</title>
+  <style>
+    body { margin: 0 auto; padding: 2rem 1.25rem; max-width: 48rem; font: 1rem/1.6 system-ui, sans-serif; overflow-wrap: break-word; }
+    h1, h2 { line-height: 1.25; }
+    section { margin: 2rem 0; }
+    a { text-underline-offset: .2em; }
+  </style>
+</head>
+<body>
+  <main>
+    <p><a href="/about">Back to About Eden</a></p>
+    <h1>Third-party licenses</h1>
+    <p>EdenOS includes these attributions for its local receipt reader. The model and language files are optional distribution resources.</p>
+    <p><a href="/THIRD_PARTY_NOTICES.txt">Additional EdenOS third-party notices</a></p>
+
+    <section aria-labelledby="paddle">
+      <h2 id="paddle">PaddleOCR</h2>
+      <p>PaddleOCR.js 0.4.2 and PP-OCRv6 Tiny detection and recognition weights are licensed under Apache-2.0. EdenOS adapts the worker to load versioned local resources, separates the OpenCV WASM binary and releases the worker after recognition.</p>
+      <ul>
+        <li><a href="ocr/PaddleOCR-Apache-2.0.txt">PaddleOCR Apache-2.0 license</a></li>
+        <li><a href="https://github.com/PaddlePaddle/PaddleOCR">PaddleOCR upstream</a></li>
+        <li><a href="https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx">PP-OCRv6 Tiny detection model card</a></li>
+        <li><a href="https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx">PP-OCRv6 Tiny recognition model card</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="tesseract">
+      <h2 id="tesseract">Tesseract</h2>
+      <p>Tesseract.js and Tesseract.js Core 7.0.0, and English, Malay and simplified Chinese data from tessdata_fast revision 6572757, are licensed under Apache-2.0.</p>
+      <ul>
+        <li><a href="ocr/tesseract-js.txt">Tesseract.js license</a></li>
+        <li><a href="ocr/tesseract-core.txt">Tesseract.js Core license</a></li>
+        <li><a href="ocr/tessdata-fast-APACHE.txt">tessdata_fast license</a></li>
+        <li><a href="https://github.com/tesseract-ocr/tessdata_fast/tree/65727574dfcd264acbb0c3e07860e4e9e9b22185">tessdata_fast source revision</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="opencv">
+      <h2 id="opencv">OpenCV</h2>
+      <p>OpenCV.js 4.10.0-release.1 and OpenCV 4.10.0 are licensed under Apache-2.0.</p>
+      <ul>
+        <li><a href="ocr/opencv.txt">OpenCV license</a></li>
+        <li><a href="ocr/OpenCV-4.10.0-ThirdParty.txt">OpenCV third-party notices</a></li>
+        <li><a href="https://github.com/opencv/opencv/tree/4.10.0">OpenCV source release</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="ort">
+      <h2 id="ort">ONNX Runtime</h2>
+      <p>ONNX Runtime Web and Common 1.31.1, and the ONNX Runtime 1.24.3 components included with the worker, are licensed under MIT.</p>
+      <ul>
+        <li><a href="ocr/ORT-1.31.1-MIT.txt">ONNX Runtime 1.31.1 license</a></li>
+        <li><a href="ocr/ORT-1.31.1-ThirdPartyNotices.txt">ONNX Runtime 1.31.1 third-party notices</a></li>
+        <li><a href="ocr/ORT-1.24.3-MIT.txt">ONNX Runtime 1.24.3 license</a></li>
+        <li><a href="ocr/ORT-1.24.3-ThirdPartyNotices.txt">ONNX Runtime 1.24.3 third-party notices</a></li>
+        <li><a href="https://github.com/microsoft/onnxruntime">ONNX Runtime upstream</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="other">
+      <h2 id="other">Clipper and js-yaml</h2>
+      <p>Clipper 6.4.2 is licensed under Boost Software License 1.0. js-yaml 4.3.3 is licensed under MIT.</p>
+      <ul>
+        <li><a href="ocr/Clipper-Boost-1.0.txt">Clipper license</a></li>
+        <li><a href="ocr/js-yaml.txt">js-yaml license</a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

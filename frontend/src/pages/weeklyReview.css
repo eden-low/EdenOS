@@ -6,7 +6,22 @@
 .weekly-review-page .review-week-selector { flex-direction: row; flex-wrap: wrap; }
 .weekly-review-page .review-week-dates { flex: 1 1 18rem; }
 .weekly-review-page .review-week-actions { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; }
-.weekly-review-page .review-week-actions button { flex: 1 1 7rem; white-space: normal; height: auto; }
-.weekly-review-page .review-context-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
+.weekly-review-page .review-week-actions button {
+  flex: 0 0 auto;
+  min-inline-size: max-content;
+  min-height: 44px;
+  height: auto;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.weekly-review-page .review-week-actions svg { flex: none; }
+.review-overview { display: grid; gap: 1rem; align-items: start; margin-top: 1.5rem; }
+.review-overview > section[aria-labelledby="weekly-reflection-heading"] {
+  margin-top: 0;
+  background: linear-gradient(130deg, color-mix(in srgb, #bd8397 16%, var(--surface-primary)), var(--surface-primary));
+}
+@media (min-width: 1024px) {
+  .review-overview { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); }
+}
 .weekly-review-page .review-context-grid > section { min-width: 0; }
 .weekly-review-page form button { max-width: 100%; white-space: normal; height: auto; }

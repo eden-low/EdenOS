@@ -3,11 +3,10 @@
 .finance-page .page-companion-introduction { display: flex; flex-wrap: wrap; align-items: center; }
 .finance-page .page-companion-copy { flex: 1 1 10em; overflow-wrap: anywhere; }
 .finance-page .page-companion-landing { flex: 0 0 88px; margin-inline-start: auto; }
-.finance-page .finance-kpi-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
 .finance-page .finance-visuals { grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); }
 .finance-page .finance-details { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
 .finance-page .finance-story { grid-column: auto; }
-.finance-page .metric-value, .finance-page .finance-money-pair { overflow-wrap: anywhere; }
+.finance-page .finance-money-pair { overflow-wrap: anywhere; }
 .finance-page .finance-transaction-row { display: flex; flex-wrap: wrap; }
 .finance-page .finance-transaction-row > span:first-child { flex-shrink: 0; }
 .finance-page .finance-transaction-row > span:nth-child(2) { flex: 1 1 8rem; }
@@ -21,6 +20,28 @@
 
 .finance-page .finance-period-control { display: flex; flex-wrap: wrap; }
 .finance-page .finance-period-control input { flex: 1 1 10rem; max-width: 100%; }
+.finance-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+  width: 100%;
+  min-width: 0;
+}
+.finance-quick-actions > button {
+  min-height: max(44px, 2.75rem);
+  min-width: 0;
+  height: auto;
+  padding: .5rem .75rem;
+  line-height: 1.35;
+}
+.finance-quick-actions svg { flex: none; }
+.finance-quick-actions > button > span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 359px) {
+  .finance-quick-actions > button { gap: .35rem; padding-inline: .5rem; }
+}
+@media (min-width: 768px) {
+  .finance-quick-actions { display: flex; flex-wrap: wrap; width: auto; }
+}
 .finance-page .expense-donut-visual { width: min(10rem, 100%); height: auto; aspect-ratio: 1; }
 .cashflow-scroll { max-width: 100%; overflow-x: auto; padding: 2px; scrollbar-width: thin; }
 .cashflow-scroll:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
@@ -42,7 +63,7 @@
 .finance-page .finance-archived-row > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 
 /* Let actions and icons move to the next line before squeezing headings. */
-.finance-page .finance-card-heading, .finance-page .finance-summary-card > div:first-child { flex-wrap: wrap; }
+.finance-page .finance-card-heading { flex-wrap: wrap; }
 .finance-page .finance-card-heading > div { flex: 1 1 10rem; min-width: 0; }
 .finance-page .finance-card-heading > :is(a, button) { max-width: 100%; flex-shrink: 0; }
 .finance-page .finance-budget-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
@@ -57,4 +78,48 @@
   .finance-page .expense-donut-visual { aspect-ratio: auto; }
   .finance-page .expense-donut-visual > svg { height: auto; aspect-ratio: 1; }
   .finance-page .expense-donut-visual > div { position: static; margin-top: .75rem; }
+}
+.finance-kpi-grid, .finance-kpi-peers {
+  display: grid;
+  align-content: start;
+  gap: .75rem;
+  min-width: 0;
+}
+.finance-kpi-grid { container: finance-kpis / inline-size; }
+.finance-kpi-peers {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}
+.finance-kpi-grid > .finance-summary-card {
+  background: linear-gradient(125deg, color-mix(in srgb, #c28556 16%, var(--surface-primary)), var(--surface-primary));
+}
+.finance-kpi-grid .finance-summary-card {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: .75rem;
+}
+.finance-summary-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  align-self: start;
+  gap: .5rem;
+  min-height: 2.5rem;
+}
+.finance-page .finance-summary-heading .section-label { overflow-wrap: normal; }
+.finance-summary-card .metric-value {
+  min-width: 0;
+  max-width: 100%;
+  justify-self: start;
+  align-self: start;
+}
+.finance-summary-number { overflow-wrap: anywhere; }
+@container finance-kpis (width < 11rem) {
+  .finance-summary-heading { grid-template-columns: minmax(0, 1fr); }
+}
+@supports (grid-template-rows: subgrid) {
+  .finance-kpi-peers > .finance-summary-card {
+    min-height: 0;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
 }
