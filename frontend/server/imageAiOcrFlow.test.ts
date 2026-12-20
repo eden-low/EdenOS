@@ -82,6 +82,8 @@ describe('three original OCR routers with guarded real SDK and mock transport', 
     const failed = await handler(input())
     expect(failed.status).toBe(503)
     expect(await failed.json()).toEqual({ code: 'provider' })
+    expect(failed.headers.get('X-Image-AI-Request-State')).toBe('ended')
+    expect(failed.headers.get('Retry-After')).toBeNull()
     expect(store.docs.get(guardPath('leases'))?.slots).toEqual([])
     for (let upload = 0; upload < 2; upload++) {
       const fresh = await handler(input())
@@ -102,20 +104,59 @@ describe('three original OCR routers with guarded real SDK and mock transport', 
     fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 502, message: 'synthetic gateway', status: 'UNAVAILABLE' } }), { status: 502 }))
     const failed = await handler(input(uncertainKey))
     expect(failed.status).toBe(503); expect(await failed.json()).toEqual({ code: 'provider-unknown' })
+    expect(failed.headers.get('X-Image-AI-Request-State')).toBe('unknown')
+    expect(Number(failed.headers.get('Retry-After'))).toBeGreaterThan(300)
     expect(fetcher).toHaveBeenCalledTimes(2)
     const lease = (store.docs.get(guardPath('leases'))!.slots as Array<{ requestId: string; until: number }>)[0]
     store.now = lease.until + leaseCooldownMs - 1
     // 夹具同时推进 Cloud Firestore 快照时间及 worker 墙钟。
     vi.spyOn(Date, 'now').mockImplementation(() => store.now)
-    expect((await handler(input())).status).toBe(429)
+    const duplicate = await handler(input(uncertainKey))
+    expect(duplicate.status).toBe(409)
+    expect(duplicate.headers.get('Retry-After')).toBe('1')
+    expect(duplicate.headers.get('X-Image-AI-Request-State')).toBe('unknown')
+    const blocked = await handler(input())
+    expect(blocked.status).toBe(429)
+    expect(blocked.headers.get('Retry-After')).toBe('1')
+    expect(blocked.headers.get('X-Image-AI-Request-State')).toBe('unknown')
     expect(fetcher).toHaveBeenCalledTimes(2)
     store.now++
     const fresh = await handler(input())
     expect(fresh.status).toBe(200); expect(await fresh.json()).toMatchObject(expected)
-    expect((await handler(input(uncertainKey))).status).toBe(409)
+    const retired = await handler(input(uncertainKey))
+    expect(retired.status).toBe(409)
+    expect(retired.headers.get('X-Image-AI-Request-State')).toBe('retired')
+    expect(retired.headers.get('Retry-After')).toBeNull()
     expect(fetcher).toHaveBeenCalledTimes(3)
     expect(store.docs.get(guardPath(`req_${lease.requestId}`))).toMatchObject({ state: 'unknown', inFlight: true, reserved: 0, leaseRetiredAt: store.now })
     const daily = [...store.docs.entries()].find(([path]) => path.startsWith(guardPath('day_')))![1]
     expect(daily).toMatchObject({ spent: 3, reserved: 0 })
+  })
+  it('separates an in-progress duplicate from other operations blocked by the same shared lease', async () => {
+    const [operation, runtime, output] = cases[0]
+    let resolveProvider!: (response: Response) => void, enterTransport!: () => void
+    const provider = new Promise<Response>(resolve => { resolveProvider = resolve })
+    const entered = new Promise<void>(resolve => { enterTransport = resolve })
+    vi.stubGlobal('fetch', vi.fn(() => { enterTransport(); return provider }))
+    const receipt = createReceiptOcrHandler(runtime(), operation)
+    const key = `${store.now}.${randomUUID()}`
+    const first = receipt(input(key))
+    await entered
+    try {
+      const duplicate = await receipt(input(key))
+      expect(duplicate.status).toBe(409)
+      expect(duplicate.headers.get('Retry-After')).toBe('5')
+      expect(duplicate.headers.get('X-Image-AI-Request-State')).toBe('running')
+      for (const [otherOperation, otherRuntime] of cases.slice(1)) {
+        const blocked = await createReceiptOcrHandler(otherRuntime(), otherOperation)(input())
+        expect(blocked.status).toBe(429)
+        expect(await blocked.json()).toEqual({ code: 'ai-busy' })
+        expect(blocked.headers.get('Retry-After')).toBe('5')
+        expect(blocked.headers.get('X-Image-AI-Request-State')).toBe('running')
+      }
+    } finally {
+      resolveProvider(sdkResponse(output))
+      expect((await first).status).toBe(200)
+    }
   })
 })

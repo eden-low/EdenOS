@@ -43,13 +43,16 @@ function App() {
 
   return (
     <EdenAvatarProvider enabled={activePage !== 'about'} page={activePage}>
-    <div className="min-h-[100dvh] text-[var(--text-primary)]">
-      <DesktopNavigation key={`desktop:${activePage}`} activePage={activePage} onNavigate={navigate} />
-
-      <main className={`min-w-0 ${activePage === 'today' ? 'pb-[calc(1.5rem+env(safe-area-inset-bottom))]' : 'pb-[calc(6.5rem+env(safe-area-inset-bottom))]'} pt-[calc(3.25rem+env(safe-area-inset-top))] lg:ml-28 lg:pb-8 lg:pt-0`}>
+    <div className="eden-shell min-h-[100dvh] text-[var(--text-primary)]">
+      <a href="#main-content" className="eden-skip">Skip to content</a>
+      <div className="eden-masthead">
+        <MobileNavigation key={activePage} activePage={activePage} onNavigate={navigate} />
+        <DesktopNavigation onOpenCommand={() => setCommandOpen(true)} key={`desktop:${activePage}`} activePage={activePage} onNavigate={navigate} />
+      </div>
+      <main id="main-content" tabIndex={-1} className="min-w-0 pb-[calc(1.5rem+env(safe-area-inset-bottom))] lg:pb-8">
         <Suspense key={activePage} fallback={<div className="mx-auto max-w-[92rem] px-4 py-8 text-sm text-[var(--text-muted)]">Opening…</div>}>
           {activePage === 'today' ? (
-            <TodayPage onNavigate={navigate} onOpenCommand={() => setCommandOpen(true)} />
+            <TodayPage onNavigate={navigate} />
           ) : activePage === 'expenses' ? (
             <ExpensesPage onOpenRecords={() => navigate('records')} />
           ) : activePage === 'exercise' ? (
@@ -68,7 +71,6 @@ function App() {
         </Suspense>
       </main>
 
-      <MobileNavigation key={`mobile:${activePage}`} activePage={activePage} onNavigate={navigate} />
       <PwaUpdatePrompt />
       {commandOpen && <Suspense fallback={null}><CommandPalette open onClose={() => setCommandOpen(false)} onNavigate={navigate} onAnimeSearch={searchAnime} /></Suspense>}
     </div>

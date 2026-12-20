@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { AppPage } from '../components/layout/Navigation'
 import { AnimeHomeCard } from '../components/dashboard/AnimeHomeCard'
 import { DashboardHeader } from '../components/dashboard/DashboardHeader'
+import { TodayWeatherProvider } from '../components/dashboard/TodayWeatherProvider'
 import { DailyContext } from '../components/dashboard/DailyContext'
 import { ExerciseCard } from '../components/dashboard/ExerciseCard'
 import { RecentActivity } from '../components/dashboard/RecentActivity'
@@ -12,6 +13,12 @@ import { TodaySummary } from '../components/dashboard/TodaySummary'
 import { WeeklyReviewCard } from '../components/dashboard/WeeklyReviewCard'
 import { DashboardEditor } from '../components/dashboard/DashboardEditor'
 import { TodayAtmosphere } from '../components/dashboard/TodayAtmosphere'
+import { AvatarProfileDialog } from '../experience/AvatarProfileDialog'
+import { KuchingRiver } from '../experience/KuchingRiver'
+import { useTodayMode } from '../experience/useTodayMode'
+import { kuchingDate, kuchingGreeting } from '../experience/kuchingScene'
+import { firebaseInitialization } from '../lib/firebase'
+import { TodayHighlights } from '../components/dashboard/TodayHighlights'
 import { useLocalReferenceDate } from '../hooks/useLocalReferenceDate'
 import { createFirestoreAnimeRepository } from '../repositories/firestoreAnimeRepository'
 import { selectDashboardSummary } from '../selectors/dashboardSelectors'
@@ -26,7 +33,11 @@ import { useGoalAllocations } from '../state/useGoalAllocations'
 import { sumGoalAllocations } from '../domain/financePlanning'
 import { addLocalWeeks, startOfLocalWeek } from '../lib/date'
 
-export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: AppPage) => void; onOpenCommand: () => void }) {
+export function TodayPage({ onNavigate }: { onNavigate: (page: AppPage) => void }) {
+  return <TodayWeatherProvider><TodayDashboard onNavigate={onNavigate} /></TodayWeatherProvider>
+}
+
+function TodayDashboard({ onNavigate }: { onNavigate: (page: AppPage) => void }) {
   const {
     expenses,
     incomes,
@@ -41,7 +52,10 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
     retryIncomeSubscription,
     retryExerciseSubscription,
   } = useRecords()
-  const { firestore } = useFirebaseAuth()
+  const { firestore, uid } = useFirebaseAuth()
+  const { immersive, toggleMode } = useTodayMode()
+  const user = firebaseInitialization.status === 'ready' ? firebaseInitialization.services.auth.currentUser : null
+  const greetingName = user && user.uid === uid && !user.isAnonymous ? user.displayName?.trim() : undefined
   const dashboardPreferences = useDashboardPreferences()
   const { items: animeProgress } = useAnimeProgress()
   const referenceDate = useLocalReferenceDate()
@@ -103,10 +117,15 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
     calendar: <CalendarCard referenceDate={referenceDate} />,
   }
   return (
-    <div className="core-page today-dashboard relative mx-auto w-full max-w-[76rem] px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
-      <TodayAtmosphere />
+    <div className="core-page today-dashboard relative" data-today-layout="b">
+      {immersive && <TodayAtmosphere />}
       <div className="today-dashboard-content relative z-1">
-        <DashboardHeader greeting={dashboard.greeting} displayDate={dashboard.displayDate} onOpenCommand={onOpenCommand} />
+        <div className="today-top" data-immersive={immersive || undefined}>
+          {immersive && <p className="today-top-title">Today</p>}
+          {immersive && <KuchingRiver key={uid} greetingName={greetingName} />}
+          <DashboardHeader greeting={kuchingGreeting(referenceDate)} greetingName={greetingName} displayDate={kuchingDate(referenceDate)}
+            hideIntroduction={immersive} onToggleScene={toggleMode} onOpenExercise={() => onNavigate('exercise')} />
+        </div>
         <TodaySummary
           availableSen={availableSen}
           allocationsSen={allocationsSen}
@@ -119,11 +138,18 @@ export function TodayPage({ onNavigate, onOpenCommand }: { onNavigate: (page: Ap
           animeReady={anime.status === 'ready'}
         />
         <DailyContext referenceDate={referenceDate} />
-        <DashboardEditor dashboard={dashboardPreferences} />
+        <TodayHighlights
+          expenses={expenses} incomes={incomes} exercises={exerciseRecords} date={referenceDate}
+          ready={financeReady && exerciseReady}
+          unavailable={[expenseStatus, incomeStatus, exerciseStatus].includes('error')}
+          hidden={dashboardPreferences.preferences.hidden} onNavigate={onNavigate}
+          watching={animeProgress.some(item => item.trackingStatus === 'watching')}
+        />
         <section aria-labelledby="today-sections" className="mt-5 sm:mt-6">
-          <div className="mb-3 flex items-end justify-between gap-4">
-            <div><p className="section-label">Your day</p><h2 id="today-sections" className="mt-1 text-xl font-semibold tracking-[-0.03em]">The details, in priority order</h2></div>
-            <p className="hidden text-xs text-[var(--text-muted)] sm:block">Open a section for the full picture</p>
+          <div className="dashboard-customize">
+            <h2 id="today-sections">Dashboard</h2>
+            <AvatarProfileDialog key={uid} uid={uid} />
+            <DashboardEditor dashboard={dashboardPreferences} />
           </div>
           <div className="dashboard-widget-grid">{dashboardPreferences.preferences.order.filter((section) => !dashboardPreferences.preferences.hidden.includes(section)).map((section) => <div key={section} data-dashboard-section={section}>{sections[section]}</div>)}</div>
         </section>

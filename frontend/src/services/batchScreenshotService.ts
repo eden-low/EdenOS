@@ -1,4 +1,4 @@
-import { imageAiCodes, requestImageAi, type ImageAiResponse } from './imageAiTransport'
+import { imageAiCodes, ImageAiTransportTimeout, requestImageAi, type ImageAiRequestMode, type ImageAiResponse } from './imageAiTransport'
 import {
   normalizeBatchScreenshotExtraction,
   screenshotExtractionToCandidates,
@@ -13,9 +13,16 @@ export type BatchScreenshotErrorCode = ReceiptOcrErrorCode | 'no-rows' | 'too-ma
 export class BatchScreenshotError extends Error {
   readonly code: BatchScreenshotErrorCode
 
-  constructor(code: BatchScreenshotErrorCode) {
+  readonly status?: number
+  readonly retryAfter?: number
+  readonly requestState?: ImageAiResponse['requestState']
+
+  constructor(code: BatchScreenshotErrorCode, response?: ImageAiResponse) {
     super(code)
     this.code = code
+    this.status = code === 'provider-unknown' ? response?.status : undefined
+    this.retryAfter = response?.retryAfter
+    this.requestState = response?.requestState
   }
 }
 
@@ -26,22 +33,23 @@ const serverCodes = new Set<BatchScreenshotErrorCode>([
 export async function readBatchTransactionScreenshot(
   image: Blob,
   signal?: AbortSignal,
+  mode?: ImageAiRequestMode,
 ): Promise<BatchScreenshotCandidateResult> {
   if (firebaseInitialization.status !== 'ready') throw new BatchScreenshotError('auth')
   const user = firebaseInitialization.services.auth.currentUser
   if (!user) throw new BatchScreenshotError('auth')
   let response: ImageAiResponse
   try {
-    response = await requestImageAi('batch-transactions-screenshot', image, user, signal)
+    response = await requestImageAi('batch-transactions-screenshot', image, user, signal, mode)
   } catch (error) {
     if (signal?.aborted) throw error
-    throw new BatchScreenshotError('network')
+    throw new BatchScreenshotError(error instanceof ImageAiTransportTimeout ? 'ai-timeout' : 'network')
   }
   const value: unknown = response.value
   if (!response.ok) {
     const code = value && typeof value === 'object' && 'code' in value ? value.code : null
     throw new BatchScreenshotError(typeof code === 'string' && serverCodes.has(code as BatchScreenshotErrorCode)
-      ? code as BatchScreenshotErrorCode : 'provider')
+      ? code as BatchScreenshotErrorCode : 'provider', response)
   }
   const extraction = normalizeBatchScreenshotExtraction(value)
   if (!extraction) throw new BatchScreenshotError('provider')

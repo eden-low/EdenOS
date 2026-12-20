@@ -1,4 +1,4 @@
-import { PageCompanionDock } from '../components/avatar/PageCompanionDock'
+import { ModuleScene } from '../experience/ModuleScene'
 import { Activity, CircleAlert, Flame, Footprints, Plus, Timer, Trophy } from 'lucide-react'
 import { createElement, useMemo, type ReactNode } from 'react'
 import { CaptureSheet } from '../components/capture/CaptureSheet'
@@ -19,16 +19,15 @@ export function ExercisePage({ onOpenRecords }: { onOpenRecords: () => void }) {
   const { settings } = useUserSettings()
   const referenceDate = useLocalReferenceDate()
   const summary = useMemo(() => selectExerciseDashboard(records.exerciseRecords, settings.bodyWeightKg, referenceDate), [records.exerciseRecords, referenceDate, settings.bodyWeightKg])
-  if (records.exerciseStatus === 'error') return <Page><div role="alert" className="dashboard-card p-6"><CircleAlert className="text-[var(--danger)]" /><h2 className="mt-3 text-lg font-semibold">Exercise unavailable</h2><p className="mt-2 text-sm text-[var(--text-secondary)]">{records.exerciseError}</p><Button className="mt-4" onClick={records.retryExerciseSubscription}>Retry</Button></div></Page>
 
   return <Page>
-    <header className="flex flex-col justify-between gap-5 py-2 sm:py-3 lg:flex-row lg:items-end">
-      <div className="page-companion-introduction">
-        <div className="page-companion-copy"><p className="section-label text-[var(--accent-teal)]">Movement</p><h1 className="page-title mt-2 text-[clamp(2rem,5vw,3.35rem)] font-semibold leading-[1.02] tracking-[-0.055em]">Exercise</h1><p className="mt-2 max-w-2xl text-sm text-[var(--text-secondary)] sm:text-base">Your weekly movement, consistency, and supported personal bests.</p></div>
-        <PageCompanionDock page="exercise" />
-      </div>
-      <div className="flex flex-wrap gap-2"><Button type="button" variant="secondary" onClick={onOpenRecords}>View records</Button><CaptureSheet><Button type="button"><Plus size={17} />Capture workout</Button></CaptureSheet></div>
-    </header>
+    <ModuleScene scene="exercise" actions={records.exerciseStatus !== 'error' &&
+      <div className="flex flex-wrap gap-2"><Button type="button" variant="secondary" onClick={onOpenRecords}>View records</Button><CaptureSheet><Button type="button" className="workout-action"><Plus aria-hidden size={18} strokeWidth={2.5} />Capture workout</Button></CaptureSheet></div>
+    }>
+      <h1 className="page-title font-semibold">Exercise</h1>
+      <p className="max-w-2xl text-sm">Your weekly movement, consistency, and supported personal bests.</p>
+    </ModuleScene>
+    {records.exerciseStatus === 'error' ? <div role="alert" className="dashboard-card p-6"><CircleAlert className="text-[var(--danger)]" /><h2 className="mt-3 text-lg font-semibold">Exercise unavailable</h2><p className="mt-2 text-sm text-[var(--text-secondary)]">{records.exerciseError}</p><Button className="mt-4" onClick={records.retryExerciseSubscription}>Retry</Button></div> : <>
 
     <section aria-label="Weekly exercise summary" className="mt-5 grid grid-cols-2 gap-2 sm:mt-6 sm:gap-3 xl:grid-cols-4">
       <Metric icon={<Trophy size={17} />} label="Workouts" value={String(summary.sessions)} detail={summary.sessions === 1 ? 'Session this week' : 'Sessions this week'} />
@@ -48,6 +47,7 @@ export function ExercisePage({ onOpenRecords }: { onOpenRecords: () => void }) {
     </div>
 
     <div className="mt-4"><BodyMetricsCard /></div>
+    </>}
   </Page>
 }
 
@@ -86,7 +86,7 @@ function SmallStat({ label, value }: { label: string; value: string }) {
   return <div className="rounded-xl bg-[var(--surface-secondary)] p-3"><p className="text-xs text-[var(--text-muted)]">{label}</p><p className="mt-1 text-lg font-semibold tracking-[-0.03em]">{value}</p></div>
 }
 
-function Page({ children }: { children: ReactNode }) { return <div className="core-page mx-auto w-full max-w-[80rem] px-4 py-5 sm:px-6 lg:px-8">{children}</div> }
+function Page({ children }: { children: ReactNode }) { return <div className="exercise-page core-page mx-auto w-full max-w-[80rem] px-4 py-5 sm:px-6 lg:px-8">{children}</div> }
 function Metric({ icon, label, value, detail }: { icon: ReactNode; label: string; value: string; detail: string }) {
   return <article className="dashboard-card min-w-0 p-4 sm:p-5"><div className="flex items-center gap-2 text-xs font-medium text-[var(--text-muted)]"><span className="text-[var(--accent-teal)]">{icon}</span><span>{label}</span></div><p className="mt-4 truncate text-xl font-semibold tracking-[-0.04em] sm:text-2xl">{value}</p><p className="mt-1 min-h-8 text-[11px] leading-4 text-[var(--text-muted)] sm:text-xs">{detail}</p></article>
 }

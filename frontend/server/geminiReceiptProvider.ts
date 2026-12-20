@@ -34,6 +34,7 @@ export function createGeminiReceiptProvider(apiKey: string): ReceiptExtractionPr
         config: { responseMimeType: 'application/json', responseJsonSchema: schema,
           abortSignal: options?.signal, httpOptions: { retryOptions: { attempts: 1 }, fetch: options?.fetch } },
       })
+      options?.markSdkDecoded?.()
       try {
         return response.text ? JSON.parse(response.text) as unknown : null
       } catch {

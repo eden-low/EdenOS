@@ -40,3 +40,8 @@
   .eden-avatar-eyes-open { animation: none; }
   .eden-avatar-eyes-closed { animation: none; opacity: 0; }
 }
+
+/* Keep Capture focused on the sheet while preserving the page companion lifecycle. */
+body:has([data-eden-capture][data-state="open"]) .eden-avatar[data-sheet] {
+  visibility: hidden;
+}

@@ -1,3 +1,4 @@
+import { sceneMediaPolicy } from '../experience/experienceMedia'
 import type { BootAuthSession } from './bootAuthSession'
 import { bootSessionKey, isBootHomeEntry, markBootSeen, prefersReducedBootMotion, readBootPreference } from './bootStorage'
 
@@ -73,6 +74,10 @@ export class GenesisLaunchSession {
     this.listeners.forEach((listener) => listener())
   }
   start = () => {
+    // 私有视频要等工作区登录、解锁并就绪，届时由 suppressWelcome 触发同一次启动判断。
+    if (sceneMediaPolicy()?.access !== 'protected') this.begin()
+  }
+  private begin() {
     if (this.decided) return
     this.decided = true
     if (this.blocked || this.pending || this.status === 'error' || !isFreshGenesisLaunch(this.signals) ||
@@ -95,7 +100,7 @@ export class GenesisLaunchSession {
   suppressWelcome(session: BootAuthSession | null): boolean {
     // An already-ready auth tree can register its frame first. Resolve startup
     // on that same (post-StrictMode-cleanup) frame before authorizing a welcome.
-    this.start()
+    if (session || sceneMediaPolicy()?.access !== 'protected') this.begin()
     // Startup owns restored-session playback. The first successful sign-in is
     // already welcomed if this launch played, even if Skip/interruption ended it.
     return session?.kind === 'restored' || (!!session && this.played && session === this.firstAuth)

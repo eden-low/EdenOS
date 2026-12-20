@@ -20,6 +20,16 @@
   background: radial-gradient(ellipse at 50% 42%, #171b35 0%, #0c111b 43%, #090c13 78%);
   transition: opacity 600ms ease;
 }
+.genesis-longniang-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; background: #090c13; pointer-events: none; }
+.genesis-boot-screen[data-video-playing] { --genesis-ink: #f5f7fb; }
+.genesis-boot-screen[data-video-playing] { animation-name: genesis-video-dismiss; }
+.genesis-boot-screen[data-video-playing] .genesis-longniang-video { opacity: 1; }
+.genesis-boot-screen[data-video-playing] .genesis-center,
+.genesis-boot-screen[data-video-playing] .genesis-footer,
+.genesis-boot-screen[data-video-playing] .genesis-masthead { visibility: hidden; }
+.genesis-boot-screen[data-video-playing] .genesis-skip { background: #090c13dc; opacity: 1; }
+.genesis-boot-screen[data-video-replay] { animation-name: genesis-video-dismiss; animation-duration: 10s; }
+@keyframes genesis-video-dismiss { 100% { visibility: hidden; pointer-events: none; } }
 .genesis-boot-screen:not([data-stage="genesis"]) { --genesis-ink: #f5f7fb; }
 .genesis-boot-screen:not([data-stage="genesis"]) .genesis-night { opacity: 1; }
 .genesis-masthead, .genesis-skip, .genesis-footer { position: absolute; }

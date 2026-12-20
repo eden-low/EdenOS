@@ -98,7 +98,7 @@ try {
   if (!initialText.includes('Continue as guest')) console.error(`Initial page: ${initialText}\nErrors: ${errors.join(' | ')}`)
   await waitFor(`document.body?.innerText.includes('Continue as guest')`, 'Guest entry')
   await evaluate(`Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('Continue as guest'))?.click()`)
-  await waitFor(`document.body?.innerText.includes('Here is what matters today.')`, 'authenticated Home', 200)
+  await waitFor(`Boolean(document.querySelector('.today-dashboard'))`, 'authenticated Home', 200)
 
   await navigate('http://127.0.0.1:5173/expenses', 'Expenses')
   await waitFor(`document.body?.innerText.includes('No active goals')`, 'empty Finance planning')
@@ -133,7 +133,7 @@ try {
   for (const viewport of viewports) {
     await send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.width < 768 })
     await evaluate(`localStorage.setItem('edenos.theme.v1', '${viewport.theme}'); location.reload()`)
-    await waitFor(`document.body?.innerText.includes('Here is what matters today.')`, `${viewport.width}px Home`)
+    await waitFor(`Boolean(document.querySelector('.today-dashboard'))`, `${viewport.width}px Home`)
     await waitFor(`document.querySelectorAll('[data-dashboard-section]').length === 6`, `${viewport.width}px dashboard sections`, 200)
     const audit = await evaluate(`(() => {
       const visible = (element) => { const rect = element.getBoundingClientRect(); const style = getComputedStyle(element); return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' }
@@ -154,7 +154,7 @@ try {
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
 
   await send('Page.navigate', { url: 'http://127.0.0.1:5173/' })
-  await waitFor(`document.body?.innerText.includes('Here is what matters today.')`, 'Home before dashboard edit')
+  await waitFor(`Boolean(document.querySelector('.today-dashboard'))`, 'Home before dashboard edit')
   await evaluate(`Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('Edit Dashboard'))?.click()`)
   await waitFor(`document.body?.innerText.includes('Reset to default')`, 'Dashboard edit mode')
   const dashboardEdit = await evaluate(`({ moveControls: document.querySelectorAll('button[aria-label^="Move "]').length, hideControls: document.querySelectorAll('button[aria-label^="Hide "]').length })`)

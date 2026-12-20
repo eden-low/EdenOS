@@ -6,6 +6,7 @@ import { matchingFinanceRule } from '../../domain/financeRules'
 import { isIncomeCategory } from '../../domain/income'
 import { formatLongDate, formatTime } from '../../lib/date'
 import { formatDuration, formatMoneyExact } from '../../lib/format'
+import { financeModuleCopy } from '../../lib/financeModuleCopy'
 import { createFirestoreAnimeRepository } from '../../repositories/firestoreAnimeRepository'
 import { useFirebaseAuth } from '../../state/useFirebaseAuth'
 import { useRecords } from '../../state/useRecords'
@@ -33,6 +34,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAnimeSearch }: {
   const { firestore } = useFirebaseAuth()
   const records = useRecords()
   const { rules } = useFinanceRules()
+  const financeCopy = financeModuleCopy()
   const repository = useMemo(() => createFirestoreAnimeRepository(firestore), [firestore])
   const [input, setInput] = useState('')
   const [candidate, setCandidate] = useState<Candidate | null>(null)
@@ -108,7 +110,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAnimeSearch }: {
           <span className="command-search-hint rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">Esc</span>
         </form>
         {intent.kind === 'expense' || intent.kind === 'income' ? <button type="button" onClick={() => { setCandidate(intent); setEditing(false) }} className="mt-3 flex min-h-14 w-full items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-3 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-[var(--focus)]"><Landmark size={18} className="text-[var(--accent-soft)]" /><span className="flex-1"><strong className="block text-sm">Review {intent.kind}</strong><span className="text-xs text-[var(--text-muted)]">Candidate only · confirmation required</span></span><ArrowRight size={16} /></button> : intent.kind === 'exercise' ? <button type="button" onClick={() => setEditing(true)} className="mt-3 flex min-h-14 w-full items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-3 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-[var(--focus)]"><Dumbbell size={18} className="text-[var(--accent-teal)]" /><span className="flex-1"><strong className="block text-sm">Log {intent.activity}</strong><span className="text-xs text-[var(--text-muted)]">Add duration and review</span></span><ArrowRight size={16} /></button> : null}
-        {destinations.length > 0 && <section className="mt-5"><p className="section-label">Go to</p><div className="mt-2 grid gap-1 sm:grid-cols-2">{destinations.map((item) => <button type="button" key={item.page} onClick={() => { onNavigate(item.page); onClose() }} className="flex min-h-11 items-center justify-between rounded-xl px-3 text-left text-sm font-medium outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-[var(--focus)]">{item.label}<ArrowRight size={15} className="text-[var(--text-muted)]" /></button>)}</div></section>}
+        {destinations.length > 0 && <section className="mt-5"><p className="section-label">Go to</p><div className="mt-2 grid gap-1 sm:grid-cols-2">{destinations.map((item) => <button type="button" key={item.page} onClick={() => { onNavigate(item.page); onClose() }} className="flex min-h-11 items-center justify-between rounded-xl px-3 text-left text-sm font-medium outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-[var(--focus)]">{item.page === 'expenses' ? <span lang={financeCopy.lang}>{financeCopy.label}</span> : item.label}<ArrowRight size={15} className="text-[var(--text-muted)]" /></button>)}</div></section>}
         {intent.kind === 'anime-search' && <section className="mt-5"><p className="section-label">Anime</p>{animeStatus === 'loading' ? <p role="status" className="mt-3 text-sm text-[var(--text-muted)]">Searching catalogue…</p> : animeStatus === 'error' ? <p role="alert" className="mt-3 text-sm text-[var(--danger)]">Anime search is temporarily unavailable.</p> : <div className="mt-2 space-y-1">{animeResults.map((anime) => <button type="button" key={anime.externalId} onClick={() => { onAnimeSearch(anime.title); onClose() }} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-[var(--focus)]"><Sparkles size={16} className="text-[var(--accent-soft)]" /><span className="min-w-0 flex-1 truncate text-sm font-medium">{anime.title}</span><span className="text-xs text-[var(--text-muted)]">{anime.year ?? ''}</span></button>)}</div>}<Button type="button" variant="ghost" className="mt-2" onClick={() => { onAnimeSearch(intent.query); onClose() }}>Search Anime for “{intent.query}”</Button></section>}
       </>}
 

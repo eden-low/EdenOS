@@ -3,6 +3,7 @@ node_modules/
 dist/
 .netlify/
 frontend/artifacts/browser-validation/
+/frontend/public/ocr-assets/
 
 # Local environment files
 .env

@@ -58,7 +58,8 @@ describe('dedicated dashboards', () => {
   })
 
   it('shows a scoped retry for an Expense subscription error', () => {
-    vi.mocked(useRecords).mockReturnValue({ expenses: [], incomes: [], exerciseRecords: [], expenseStatus: 'error', expenseError: 'Permission denied', incomeStatus: 'loaded', incomeError: null, retryExpenseSubscription, retryIncomeSubscription } as unknown as ReturnType<typeof useRecords>)
+    const loaded = vi.mocked(useRecords)()
+    vi.mocked(useRecords).mockReturnValue({ ...loaded, expenses: [], expenseStatus: 'error', expenseError: 'Permission denied' })
     render(<ExpensesPage onOpenRecords={vi.fn()} />)
     expect(screen.getByRole('alert').textContent).toContain('Permission denied')
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))

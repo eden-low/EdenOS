@@ -1,5 +1,7 @@
 import { Component, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useArtworkUrl } from '../experience/useArtworkUrl'
+import { longniangBootUrl } from '../experience/experienceMedia'
 
 type Stage = 'genesis' | 'core' | 'ready' | 'welcome' | 'enter'
 const stageNames: Record<Stage, string> = { genesis: 'Genesis', core: 'Core Awakening', ready: 'System Ready', welcome: 'Welcome Back', enter: 'Enter Your Universe' }
@@ -11,8 +13,17 @@ class VisualBoundary extends Component<{ children: ReactNode; onFailure: () => v
   render() { return this.state.failed ? null : this.props.children }
 }
 
-function Sequence({ reduced, onFinish }: { reduced: boolean; onFinish: () => void }) {
+type SequenceProps = { reduced: boolean; onFinish: () => void; replay?: boolean }
+
+function Sequence({ reduced, onFinish, replay = false }: SequenceProps) {
   const [stage, setStage] = useState<Stage>(reduced ? 'welcome' : 'genesis')
+  const [source] = useState(() => reduced ? undefined : longniangBootUrl(
+    window.matchMedia?.('(max-width: 767px), (max-width: 950px) and (pointer: coarse)').matches ?? window.innerWidth < 768,
+  ))
+  const videoUrl = useArtworkUrl(source)
+  const [videoPlaying, setVideoPlaying] = useState(false)
+  const playing = useRef(false)
+  const video = useRef<HTMLVideoElement>(null)
   const skip = useRef<HTMLButtonElement>(null)
   const id = useId()
 
@@ -25,12 +36,25 @@ function Sequence({ reduced, onFinish }: { reduced: boolean; onFinish: () => voi
   }, [])
 
   useEffect(() => {
+    const player = video.current
+    if (!player || !videoUrl) return
+    let active = true
+    const startupDeadline = window.setTimeout(() => {
+      if (!playing.current) onFinish()
+    }, replay ? 3500 : 1800)
+    player.playbackRate = replay ? 1 : 1.25
+    void player.play().catch(() => { if (active) onFinish() })
+    return () => { active = false; window.clearTimeout(startupDeadline) }
+  }, [onFinish, replay, videoUrl])
+
+  useEffect(() => {
     const timers = reduced ? [setTimeout(onFinish, 600)] : [
       setTimeout(() => setStage('core'), 1200),
       setTimeout(() => setStage('ready'), 3200),
       setTimeout(() => setStage('welcome'), 4800),
       setTimeout(() => setStage('enter'), 6800),
-      setTimeout(onFinish, 8000),
+      setTimeout(() => { if (!replay || !playing.current) onFinish() }, 8000),
+      ...(replay ? [setTimeout(onFinish, 10_000)] : []),
     ]
     const keyboard = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); onFinish() }
@@ -48,13 +72,26 @@ function Sequence({ reduced, onFinish }: { reduced: boolean; onFinish: () => voi
       if (media?.removeEventListener) media.removeEventListener('change', motionChanged)
       else media?.removeListener?.(motionChanged)
     }
-  }, [onFinish, reduced])
+  }, [onFinish, reduced, replay])
 
   return createPortal(<section className="genesis-boot-screen" data-stage={stage} data-reduced-motion={reduced}
+    data-video-playing={videoPlaying || undefined} data-video-replay={videoPlaying && replay || undefined}
     role="dialog" aria-modal="false" aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`}>
     <h2 id={`${id}-title`} className="sr-only">EdenOS welcome</h2>
     <p id={`${id}-description`} className="sr-only">Optional welcome animation. Skip or press Escape to continue to your workspace.</p>
     <div className="genesis-night" aria-hidden="true" />
+    {videoUrl && <video
+      ref={video}
+      className="genesis-longniang-video"
+      src={videoUrl}
+      muted
+      playsInline
+      preload="none"
+      aria-hidden="true"
+      onPlaying={() => { playing.current = true; setVideoPlaying(true) }}
+      onEnded={onFinish}
+      onError={onFinish}
+    />}
     <header className="genesis-masthead" aria-hidden="true"><span>EDEN OS</span><span>YOUR PERSONAL UNIVERSE</span></header>
     <button ref={skip} type="button" className="genesis-skip" onClick={onFinish}>Skip <span aria-hidden="true">↗</span></button>
     <div className="genesis-center">
@@ -88,6 +125,6 @@ function Sequence({ reduced, onFinish }: { reduced: boolean; onFinish: () => voi
   </section>, document.body)
 }
 
-export function GenesisBootSequence(props: { reduced: boolean; onFinish: () => void }) {
+export function GenesisBootSequence(props: SequenceProps) {
   return <VisualBoundary onFailure={props.onFinish}><Sequence {...props} /></VisualBoundary>
 }

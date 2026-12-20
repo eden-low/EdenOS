@@ -1,7 +1,4 @@
 .anime-page { container: anime-content / inline-size; }
-.anime-page-header { padding-bottom: 1.5rem; }
-.anime-page-header .page-companion-copy { overflow-wrap: anywhere; }
-.anime-page-header p:last-child { max-width: 54ch; line-height: 1.75; }
 .anime-page .anime-home-overview { margin-top: .5rem; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .anime-page .anime-section { margin-top: clamp(2rem, 4vw, 3rem); }
 .anime-page :is(.anime-tracking, .anime-catalogue) { padding-top: clamp(1.5rem, 3vw, 2.25rem); }
@@ -40,5 +37,4 @@
 @container anime-content (min-width: 44rem) { .anime-page .anime-poster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @container anime-content (min-width: 68rem) { .anime-page .anime-poster-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 @container anime-content (min-width: 62rem) { .anime-page .anime-home-overview { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); } }
-@container anime-content (width < 18rem) { .anime-page-header { grid-template-columns: minmax(0, 1fr); } .anime-page-header .page-companion-landing { justify-self: end; } }
 @media (prefers-reduced-motion: reduce) { .anime-page *, .anime-page *::before, .anime-page *::after { animation: none !important; transition: none !important; scroll-behavior: auto; } }
