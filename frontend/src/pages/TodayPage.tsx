@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { AppPage } from '../components/layout/Navigation'
 import { AnimeHomeCard } from '../components/dashboard/AnimeHomeCard'
 import { DashboardHeader } from '../components/dashboard/DashboardHeader'
+import { TodayWeatherProvider } from '../components/dashboard/TodayWeatherProvider'
 import { DailyContext } from '../components/dashboard/DailyContext'
 import { ExerciseCard } from '../components/dashboard/ExerciseCard'
 import { RecentActivity } from '../components/dashboard/RecentActivity'
@@ -33,6 +34,10 @@ import { sumGoalAllocations } from '../domain/financePlanning'
 import { addLocalWeeks, startOfLocalWeek } from '../lib/date'
 
 export function TodayPage({ onNavigate }: { onNavigate: (page: AppPage) => void }) {
+  return <TodayWeatherProvider><TodayDashboard onNavigate={onNavigate} /></TodayWeatherProvider>
+}
+
+function TodayDashboard({ onNavigate }: { onNavigate: (page: AppPage) => void }) {
   const {
     expenses,
     incomes,

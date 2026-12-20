@@ -1,23 +1,18 @@
 import { CloudRain, MoonStar, Sun } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { cachedWeather, loadWeather, weatherAttributions, weatherCacheTtlMs, type WeatherSummary } from '../services/weather'
-import { isRain, kuchingArtDescriptions, kuchingDate, kuchingGreeting, kuchingSceneImage, kuchingSceneLabels, kuchingTime, resolveKuchingScene, type KuchingSceneId } from './kuchingScene'
+import { weatherAttributions } from '../services/weather'
+import { useTodayWeather } from '../components/dashboard/todayWeatherContext'
+import { kuchingArtDescriptions, kuchingDate, kuchingGreeting, kuchingSceneImage, kuchingSceneLabels, kuchingTime, resolveKuchingScene, type KuchingSceneId } from './kuchingScene'
 import { projectArtSpot, riverCatSpot, riverFraming } from './riverFraming'
 import { loadConfiguredScene, sceneMediaPolicy } from './experienceMedia'
 import './kuchingRiver.css'
 
-const waterfront = { latitude: 1.56, longitude: 110.35 }
-const weatherCacheId = 'kuching-river-scene'
 const catResponse = {
   dawn: 'A little morning purr.',
   rain: 'Purring under the shelter.',
   dusk: 'A warm little purr.',
   night: 'A quiet purr by the river.',
   stars: 'A sleepy purr.',
-}
-
-function riverWeatherStorage(): Storage | null {
-  try { return window.sessionStorage } catch { return null }
 }
 
 function useRiverClock() {
@@ -40,39 +35,10 @@ function useRiverClock() {
   return date
 }
 
-function useKuchingWeather() {
-  const [weather, setWeather] = useState<WeatherSummary | null>(() => {
-    const storage = riverWeatherStorage()
-    return storage ? cachedWeather(storage, weatherCacheId) : null
-  })
-  useEffect(() => {
-    const storage = riverWeatherStorage()
-    if (!storage) return
-    let request: AbortController | undefined
-    const refresh = () => {
-      if (document.hidden || request) return
-      const controller = new AbortController()
-      request = controller
-      void loadWeather(storage, weatherCacheId, waterfront, fetch, Date.now(), controller.signal)
-        .then((next) => { if (!controller.signal.aborted) setWeather(next) })
-        .finally(() => { request = undefined })
-    }
-    const initial = setTimeout(refresh, 0)
-    const timer = setInterval(refresh, weatherCacheTtlMs)
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      request?.abort()
-      clearTimeout(initial)
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', refresh)
-    }
-  }, [])
-  return weather
-}
-
 export function KuchingRiver({ greetingName }: { greetingName?: string }) {
   const date = useRiverClock()
-  const weather = useKuchingWeather()
+  const { state } = useTodayWeather()
+  const weather = state.stale ? null : state.weather
   const automaticScene = resolveKuchingScene(date, weather?.condition.kind)
   const [selection, setSelection] = useState<{ automatic: KuchingSceneId; scene: 'day' | 'nap' } | null>(null)
   if (selection && selection.automatic !== automaticScene) setSelection(null)
@@ -153,7 +119,9 @@ export function KuchingRiver({ greetingName }: { greetingName?: string }) {
           <span className="kuching-river-date">{kuchingDate(date)}</span>
         </div>
         <p><span className="river-conditions"><SceneIcon aria-hidden="true" size={15} /> {kuchingSceneLabels[scene]} <span aria-hidden="true">·</span> <time>{kuchingTime(date)} MYT</time></span>
-          {isRain(weather?.condition.kind) && <a href={weatherAttributions['open-meteo'].url} target="_blank" rel="noreferrer">Open-Meteo</a>}
+          {scene === 'rain' && weather && <a href={weatherAttributions[weather.provider].url} target="_blank" rel="noopener noreferrer">
+            {weather.provider === 'openweather' ? 'OpenWeather' : 'Open-Meteo'}
+          </a>}
         </p>
       </div>
       {showImage && <div className="kuching-river-art" ref={frame}>

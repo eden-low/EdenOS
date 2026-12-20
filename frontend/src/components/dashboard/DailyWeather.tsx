@@ -2,13 +2,8 @@ import {
   Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, CloudSnow, CloudSun, Sun,
   type LucideIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  cachedWeather, cancelWeatherRequests, loadWeather, readWeatherSession, rememberWeatherLocation,
-  requestWeatherLocation, weatherAttributions, type WeatherKind, type WeatherSummary,
-} from '../../services/weather'
-import { requestOpenWeather } from '../../services/openWeatherService'
-import { useFirebaseAuth } from '../../state/useFirebaseAuth'
+import { weatherAttributions, type WeatherKind } from '../../services/weather'
+import { useTodayWeather } from './todayWeatherContext'
 
 const weatherIcons: Record<WeatherKind, LucideIcon> = {
   clear: Sun,
@@ -23,65 +18,8 @@ const weatherIcons: Record<WeatherKind, LucideIcon> = {
   unknown: CloudSun,
 }
 
-type WeatherState =
-  | { status: 'setup' | 'locating' | 'loading' | 'denied' | 'unavailable'; weather: null }
-  | { status: 'ready'; weather: WeatherSummary }
-
-function initialWeatherState(uid: string): WeatherState {
-  const weather = cachedWeather(sessionStorage, uid)
-  if (weather) return { status: 'ready', weather }
-  return { status: readWeatherSession(sessionStorage, uid) ? 'loading' : 'setup', weather: null }
-}
-
 export function DailyWeather() {
-  const { uid } = useFirebaseAuth()
-  return <DailyWeatherForUser key={uid} uid={uid} />
-}
-
-function DailyWeatherForUser({ uid }: { uid: string }) {
-  const [state, setState] = useState<WeatherState>(() => initialWeatherState(uid))
-  const requestRef = useRef<AbortController | null>(null)
-
-  const startRequest = useCallback((): AbortController => {
-    requestRef.current?.abort()
-    cancelWeatherRequests(uid)
-    const controller = new AbortController()
-    requestRef.current = controller
-    return controller
-  }, [uid])
-
-  useEffect(() => {
-    const saved = readWeatherSession(sessionStorage, uid)
-    if (!saved) return () => cancelWeatherRequests(uid)
-    const controller = startRequest()
-    void loadWeather(sessionStorage, uid, saved.location, fetch, Date.now(), controller.signal, requestOpenWeather).then((weather) => {
-      if (!controller.signal.aborted) setState(weather ? { status: 'ready', weather } : { status: 'unavailable', weather: null })
-    })
-    return () => {
-      controller.abort()
-      cancelWeatherRequests(uid)
-    }
-  }, [startRequest, uid])
-
-  async function enableWeather() {
-    const controller = startRequest()
-    setState({ status: 'locating', weather: null })
-    try {
-      const location = await requestWeatherLocation(navigator.geolocation)
-      if (controller.signal.aborted) return
-      const rounded = rememberWeatherLocation(sessionStorage, uid, location)
-      setState({ status: 'loading', weather: null })
-      const weather = await loadWeather(sessionStorage, uid, rounded, fetch, Date.now(), controller.signal, requestOpenWeather)
-      if (!controller.signal.aborted) {
-        setState(weather ? { status: 'ready', weather } : { status: 'unavailable', weather: null })
-      }
-    } catch (cause) {
-      if (!controller.signal.aborted) {
-        setState({ status: cause === 'denied' ? 'denied' : 'unavailable', weather: null })
-      }
-    }
-  }
-
+  const { state, enableWeather } = useTodayWeather()
   const weather = state.weather
   const attribution = weather ? weatherAttributions[weather.provider] : null
   const Icon = weather ? weatherIcons[weather.condition.kind] : CloudSun
@@ -95,7 +33,7 @@ function DailyWeatherForUser({ uid }: { uid: string }) {
         {weather ? (
           <>
             <p className="mt-0.5 text-sm font-semibold text-[var(--text-primary)]">
-              {Math.round(weather.temperatureC)}°C <span className="font-normal text-[var(--text-secondary)]">· {weather.condition.label}</span>
+              {state.stale && 'Last known · '}{Math.round(weather.temperatureC)}°C <span className="font-normal text-[var(--text-secondary)]">· {weather.condition.label}</span>
             </p>
             <p className="text-xs leading-5 text-[var(--text-secondary)]">
               {weather.provider === 'openweather'
