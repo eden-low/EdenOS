@@ -1,16 +1,16 @@
-﻿import { Sparkles, Telescope } from 'lucide-react'
+import { Image, ImageOff, Sparkles, Telescope } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Button } from '../components/ui/button'
 import { useTodayMode } from './useTodayMode'
 import './moduleScene.css'
 
 const scenes = {
-  expenses: { name: 'Sunlit study', file: 'study.webp' },
-  exercise: { name: 'Outdoor pool', file: 'pool.webp' },
-  records: { name: 'Night library', file: 'records.webp' },
-  review: { name: 'Riverside balcony', file: 'review.webp' },
-  cosmos: { name: 'Observatory', file: null },
-  about: { name: 'Eden’s Room', file: 'room.webp' },
+  expenses: 'study.webp',
+  exercise: 'pool.webp',
+  records: 'records.webp',
+  review: 'review.webp',
+  cosmos: null,
+  about: 'room.webp',
 }
 
 const configuredBase = import.meta.env.VITE_EDEN_MODULE_MEDIA_BASE?.trim()
@@ -24,16 +24,17 @@ export function ModuleScene({ scene, children, actions }: {
   actions?: ReactNode
 }) {
   const { immersive, toggleMode } = useTodayMode('edenos.modules.experience.v1')
-  const { file, name } = scenes[scene]
+  const file = scenes[scene]
   const source = file && mediaBase ? mediaBase + '/' + file : undefined
   const [failedSource, setFailedSource] = useState<string>()
   const showImage = immersive && source && source !== failedSource
   const observatory = immersive && scene === 'cosmos'
 
-  return <header className="module-scene" data-scene={scene} data-immersive={immersive || undefined}>
+  return <header className="module-scene" data-scene={scene} data-immersive={showImage || observatory || undefined}>
     <div className="module-scene-toolbar">
-      <Button type="button" variant="secondary" className="module-scene-mode" aria-pressed={immersive} aria-label="Immersive mode" onClick={toggleMode}>
-        {immersive ? 'Immersive' : 'Compact'}
+      <Button type="button" variant="secondary" className="module-scene-mode" title={immersive ? 'Simple view' : 'Show scene'} aria-pressed={immersive} aria-label="Immersive mode" onClick={toggleMode}>
+        {immersive ? <ImageOff aria-hidden size={17} /> : <Image aria-hidden size={17} />}
+        <span>{immersive ? 'Simple view' : 'Show scene'}</span>
       </Button>
     </div>
     <div className="module-scene-visual">
@@ -45,7 +46,6 @@ export function ModuleScene({ scene, children, actions }: {
       </div>}
       <div className="module-scene-top">
         <div className="module-scene-copy">
-          {immersive && file && !showImage && <p className="module-scene-placeholder">{name} · {scene === 'about' ? '素材占位' : 'Scene placeholder'}</p>}
           {children}
         </div>
       </div>

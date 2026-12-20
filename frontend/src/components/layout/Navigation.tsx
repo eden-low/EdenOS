@@ -1,7 +1,7 @@
-import { CalendarDays, ClipboardCheck, Dumbbell, Layers3, Menu, ReceiptText, Sparkles, Tv, UserRound, Orbit } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
-import { createPortal } from 'react-dom'
+import { CalendarDays, Eye, EyeOff, Search, ClipboardCheck, Dumbbell, Layers3, Menu, ReceiptText, Sparkles, Tv, UserRound, Orbit } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { AccountDialog } from '../account/AccountDialog'
+import { PrivacyLockSettings } from '../account/PrivacyLockSettings'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '../ui/dialog'
 import { usePrivacyLock } from '../../privacy/usePrivacyLock'
 import { financeModuleCopy } from '../../lib/financeModuleCopy'
@@ -25,58 +25,36 @@ function localizedNavItems() {
   return navItems.map(item => item.page === 'expenses' ? { ...item, label: finance.label, lang: finance.lang } : { ...item, lang: undefined })
 }
 
-export function DesktopNavigation({ activePage, onNavigate }: { activePage: AppPage; onNavigate: (page: AppPage) => void }) {
-  const [hovered, setHovered] = useState<HTMLButtonElement | null>(null)
-  const [focused, setFocused] = useState<HTMLButtonElement | null>(null)
-  const target = hovered ?? focused
-  const tooltip = useRef<HTMLSpanElement>(null)
-  const rail = useRef<HTMLElement>(null)
-
-  useLayoutEffect(() => {
-    const hint = tooltip.current
-    const sidebar = rail.current
-    if (!target || !hint || !sidebar) return
-    const position = () => {
-      const bounds = sidebar.getBoundingClientRect()
-      const button = target.getBoundingClientRect()
-      const center = (button.top + button.bottom) / 2
-      hint.hidden = !target.isConnected || !button.height || center < bounds.top || center > bounds.bottom
-      hint.style.left = `${bounds.right + 8}px`
-      hint.style.top = `${Math.min(window.innerHeight - 18, Math.max(18, center))}px`
-    }
-    function dismiss(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return
-      setHovered(null)
-      setFocused(null)
-    }
-    position()
-    sidebar.addEventListener('scroll', position, { passive: true })
-    window.addEventListener('resize', position)
-    window.addEventListener('keydown', dismiss)
-    return () => {
-      sidebar.removeEventListener('scroll', position)
-      window.removeEventListener('resize', position)
-      window.removeEventListener('keydown', dismiss)
-    }
-  }, [target])
-
-  const tooltipHandlers = {
-    onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => setHovered(event.currentTarget),
-    onPointerLeave: () => setHovered(null),
-    onFocus: (event: FocusEvent<HTMLButtonElement>) => setFocused(event.currentTarget),
-    onBlur: () => setFocused(null),
-  }
-  return <aside ref={rail} aria-label="Eden OS controls" className="desktop-nav fixed bottom-5 left-5 top-5 z-40 hidden w-20 flex-col items-center rounded-[1.75rem] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-4 shadow-[var(--shadow-soft)] lg:flex">
-    <div aria-label="Eden OS" className="grid size-11 place-items-center rounded-2xl bg-[var(--accent-primary)] text-sm font-bold text-[var(--text-on-accent)] shadow-[var(--accent-shadow)]">E</div>
-    <nav aria-label="Primary navigation" className="desktop-nav-items absolute top-1/2 flex -translate-y-1/2 flex-col gap-1">
-      {localizedNavItems().map(({ label, icon: Icon, page, lang }) => {
-        const active = page === activePage
-        return <button key={page} type="button" aria-label={label} lang={lang} aria-current={active ? 'page' : undefined} {...tooltipHandlers} onClick={() => onNavigate(page)} className={`grid size-11 place-items-center rounded-2xl outline-none transition-colors focus-visible:ring-3 focus-visible:ring-[var(--focus)] ${active ? 'bg-[var(--accent-wash)] text-[var(--accent-soft)]' : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]'}`}><Icon aria-hidden="true" size={19} strokeWidth={active ? 2.1 : 1.7} /></button>
-      })}
+export function DesktopNavigation({ activePage, onNavigate, onOpenCommand }: { activePage: AppPage; onNavigate: (page: AppPage) => void; onOpenCommand?: () => void }) {
+  const privacy = usePrivacyLock()
+  const privacyAction = privacy.locked ? 'Unlock financial values' : 'Lock financial values'
+  return <>
+    <button className="eden-brand" type="button" onClick={() => onNavigate('today')} aria-label="Eden OS home">
+      <img src="/icons/edenos-icon.svg" width="32" height="32" alt="" />
+      Eden OS
+    </button>
+    <nav aria-label="Primary navigation" className="desktop-nav">
+      {localizedNavItems().map(({ label, page, lang }) => (
+        <button key={page} type="button" lang={lang} aria-current={page === activePage ? 'page' : undefined}
+          onClick={() => onNavigate(page)}>{label}</button>
+      ))}
     </nav>
-    <AccountDialog><button type="button" aria-label="Account" {...tooltipHandlers} onClick={() => { setHovered(null); setFocused(null) }} className="mt-auto grid size-11 place-items-center rounded-2xl text-[var(--text-muted)] outline-none hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:ring-3 focus-visible:ring-[var(--focus)]"><UserRound aria-hidden="true" size={20} /></button></AccountDialog>
-    {target && createPortal(<span ref={tooltip} lang={target.lang || undefined} aria-hidden="true" data-desktop-nav-tooltip className="pointer-events-none fixed z-45 -translate-y-1/2 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] shadow-lg">{target.getAttribute('aria-label')}</span>, document.body)}
-  </aside>
+    <div className="eden-utilities">
+      {onOpenCommand && <button type="button" aria-label="Search or run a command" title="Search" onClick={onOpenCommand}><Search aria-hidden size={19} /></button>}
+      {privacy.enabled ? <button type="button" aria-label={privacyAction} title={privacyAction}
+        onClick={() => privacy.locked ? privacy.requestUnlock() : privacy.lock()}>
+        {privacy.locked ? <EyeOff aria-hidden size={19} /> : <Eye aria-hidden size={19} />}
+      </button> : <Dialog>
+        <DialogTrigger asChild><button type="button" aria-label="Set up Privacy Lock" title="Set up Privacy Lock"><Eye aria-hidden size={19} /></button></DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Device privacy</DialogTitle>
+          <DialogDescription className="mt-2 text-sm text-[var(--text-secondary)]">Manage the PIN on this device.</DialogDescription>
+          <PrivacyLockSettings />
+        </DialogContent>
+      </Dialog>}
+      <AccountDialog><button type="button" aria-label="Account" title="Account"><UserRound aria-hidden size={19} /></button></AccountDialog>
+    </div>
+  </>
 }
 
 export function MobileNavigation({ activePage, onNavigate }: { activePage: AppPage; onNavigate: (page: AppPage) => void }) {
@@ -102,7 +80,7 @@ export function MobileNavigation({ activePage, onNavigate }: { activePage: AppPa
   function navigate(page: AppPage) { onNavigate(page); setOpen(false) }
   return <>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild><button ref={menuTrigger} type="button" aria-label="Open apps" className="fixed left-[calc(0.75rem+env(safe-area-inset-left))] top-[calc(0.75rem+env(safe-area-inset-top))] z-40 grid size-11 place-items-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--mobile-nav)] text-[var(--text-secondary)] shadow-[var(--shadow-soft)] backdrop-blur-xl outline-none focus-visible:ring-3 focus-visible:ring-[var(--focus)] lg:hidden"><Menu aria-hidden="true" size={20} /></button></DialogTrigger>
+      <DialogTrigger asChild><button ref={menuTrigger} type="button" aria-label="Open apps" className="eden-menu-toggle"><Menu aria-hidden="true" size={20} /></button></DialogTrigger>
       <DialogContent variant="drawer" className="flex flex-col" aria-describedby="app-drawer-description"
         onCloseAutoFocus={(event) => {
           if (!handoffToAccount.current) return

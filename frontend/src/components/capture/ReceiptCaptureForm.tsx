@@ -13,7 +13,7 @@ import type { LocalReceipt } from '../../ocr/localReceipt'
 import { useOcrMode, useOcrSubject } from '../../ocr/useOcrMode'
 import { preparedPaddle } from '../../ocr/ocrResources'
 import { usePrivacyLock } from '../../privacy/usePrivacyLock'
-import { OcrCameraSettings } from './OcrCameraSettings'
+import { EnhancedResources, OcrCameraSettings } from './OcrCameraSettings'
 
 const ReceiptCamera = lazy(() => import('./ReceiptCamera').then(module => ({ default: module.ReceiptCamera })))
 
@@ -69,6 +69,10 @@ function ReceiptCaptureForAccount({
   const [cropOpen, setCropOpen] = useState(false)
   const [crop, setCrop] = useState<Crop>(uncropped)
   const [result, setResult] = useState<LocalReceipt | null>(null)
+  const resultPanel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (result) resultPanel.current?.scrollIntoView?.({ block: 'start' })
+  }, [result])
   const [transactionNeedsReview, setTransactionNeedsReview] = useState(false)
   const [cloudChosen, setCloudChosen] = useState(false)
   const retry = useImageAiRetry()
@@ -271,6 +275,8 @@ function ReceiptCaptureForAccount({
     }, 5000) }
   }
 
+  const canReviewExpense = !localOnly && onContinue && result?.context.direction === 'expense' && !transactionNeedsReview && mode !== 'manual'
+
   return (
     <div>
       <input
@@ -298,7 +304,7 @@ function ReceiptCaptureForAccount({
         To paste an image, use Paste Image or Ctrl+V / Cmd+V.
       </p>
       <Button type="button" variant="ghost" aria-expanded={settings} disabled={reading || camera} onClick={() => setSettings(!settings)}>OCR &amp; Camera</Button>
-      {settings && !camera && <OcrCameraSettings embedded allowPreparation={!localOnly} />}
+      {settings && !camera && <OcrCameraSettings embedded />}
       {image && (
         <div className="mt-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3">
           <img src={image.previewUrl} alt="Receipt preview" className="mx-auto max-h-64 max-w-full object-contain" />
@@ -322,25 +328,30 @@ function ReceiptCaptureForAccount({
         The previous read flagged this photo for separate review. You can enter the details manually or try reading again.
       </p>}
       {cloudChosen && <ImageAiRetryNotice seconds={retry.seconds} needsNewRequest={Boolean(image) && retry.needsNewRequest} />}
-      {result && <div className="mt-4 rounded-xl border border-[var(--border-subtle)] p-3" role="status">
+      {result && <div ref={resultPanel} className="mt-4 scroll-mt-2 rounded-xl border border-[var(--border-subtle)] p-3" role="status">
         <p className="text-sm">{result.crossChecked ? 'Tesseract + PaddleOCR v6 Tiny' : result.engine === 'paddle' ? 'PaddleOCR v6 Tiny' : 'Tesseract'} · on this device</p>
         <p>{result.context.counterparty ? 'Counterparty: ' + result.context.counterparty :
-          result.context.merchant || 'Merchant needs confirmation'} · {result.context.platform} · {result.context.service}</p>
+          result.context.merchant || 'Merchant needs confirmation'}
+          {result.context.platform !== 'receipt' && result.context.platform !== 'unknown' && ' · ' + result.context.platform}
+          {result.context.service !== 'unknown' && ' · ' + result.context.service}</p>
         <p>{result.confirmedAmount
           ? `${result.confirmedAmount.currency} ${(result.confirmedAmount.amount / 100).toFixed(2)}`
-          : 'Amount needs confirmation'} · {result.context.direction}</p>
+          : 'Amount needs confirmation'}{result.context.direction !== 'unknown' && ' · ' + result.context.direction}</p>
         {(result.settlementStatus === 'pending' || result.settlementStatus === 'failed') && <p>Payment status: {result.settlementStatus}.</p>}
         {result.reviewAmount && <p>Amount to check {result.reviewAmount.currency} {(result.reviewAmount.amount / 100).toFixed(2)}. Confirm the receipt date manually.</p>}
         {result.settlementNeedsReview && result.settlementStatus === 'unknown' && <p>Payment completion needs confirmation.</p>}
         {transactionNeedsReview && <p>This transaction needs separate review. It will not prefill the expense form.</p>}
         {result.localFallback && <p>{result.localFallback === 'assets-missing'
-          ? 'Read with Lightweight. Enhanced files are not ready on this device.'
+          ? 'This read used Lightweight because Enhanced was not ready.'
           : 'Read with Lightweight. You can retry Enhanced from OCR & Camera, or enter the details manually.'}</p>}
         {result.context.direction === 'unknown' && <p>{result.context.directionAmbiguous
           ? 'Transaction directions conflict. Confirm the receipt type and amount before continuing.'
           : 'Confirm that this is a purchase before entering an expense manually.'}</p>}
       </div>}
-      <div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+      {!camera && (settings || mode === 'smart' || mode === 'enhanced') &&
+        <EnhancedResources inline={!settings} smart={mode === 'smart'} allowPreparation={!localOnly}
+          retryPhoto={result?.localFallback === 'assets-missing' && !result.confirmedAmount && !canReviewExpense} />}
+      <div className="receipt-actions mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <Button type="button" variant="ghost" onClick={() => { clearImage(); onCancel() }}>Back</Button>
         <Button type="button" variant="secondary" onClick={() => {
           const missingReceiptDate = Boolean(result && !result.receiptDate)
@@ -351,7 +362,7 @@ function ReceiptCaptureForAccount({
         {!localOnly && image && mode !== 'manual' && <Button type="button" variant="ghost" onClick={() => void handleCloudRead()}
           disabled={reading || camera || retry.seconds > 0 || Boolean(transactionNeedsReview)}>
           {cloudChosen && retry.needsNewRequest ? 'Start new cloud request' : cloudChosen && hasFailed ? 'Retry cloud reading' : 'Use Gemini (cloud)'}</Button>}
-        {!localOnly && onContinue && result?.context.direction === 'expense' && !transactionNeedsReview && mode !== 'manual'
+        {canReviewExpense
           ? <Button type="button" disabled={reading || camera} onClick={() => { clearImage(); onContinue(result.candidate) }}>Review Expense</Button>
           : mode !== 'manual' && <Button type="button" onClick={() => void handleLocalRead()} disabled={!image || reading || camera}>Read On Device</Button>}
       </div>
