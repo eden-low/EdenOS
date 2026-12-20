@@ -1,5 +1,6 @@
 import { Component, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useArtworkUrl } from '../experience/useArtworkUrl'
 import { longniangBootUrl } from '../experience/experienceMedia'
 
 type Stage = 'genesis' | 'core' | 'ready' | 'welcome' | 'enter'
@@ -16,9 +17,10 @@ type SequenceProps = { reduced: boolean; onFinish: () => void; replay?: boolean 
 
 function Sequence({ reduced, onFinish, replay = false }: SequenceProps) {
   const [stage, setStage] = useState<Stage>(reduced ? 'welcome' : 'genesis')
-  const [videoUrl] = useState(() => reduced ? undefined : longniangBootUrl(
+  const [source] = useState(() => reduced ? undefined : longniangBootUrl(
     window.matchMedia?.('(max-width: 767px), (max-width: 950px) and (pointer: coarse)').matches ?? window.innerWidth < 768,
   ))
+  const videoUrl = useArtworkUrl(source)
   const [videoPlaying, setVideoPlaying] = useState(false)
   const playing = useRef(false)
   const video = useRef<HTMLVideoElement>(null)
