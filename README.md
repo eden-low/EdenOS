@@ -154,6 +154,12 @@ provider configuration, dry runs, bounded first-run steps, and recovery.
 
 For Netlify, add the same six variables under **Site configuration > Environment variables**. Do not commit real Firebase configuration to this repository.
 
+### Staging illustrations and boot video
+
+The Staging branch build uses the 16 entries in `frontend/shared/stagingArtwork.ts`. Keep image and video bytes outside Git and the public build directory. Each Netlify Blob in the site store named by `artworkStore` is keyed by its SHA-256 digest. Use the existing Netlify site binding and Node 24 when building the `@netlify/blobs` function. The Firebase Web project ID must be available to Functions as well as builds.
+
+Only the Staging origin serves these files through `/.netlify/functions/eden-art`. All valid Firebase sessions, including Guest, have access. The browser requests only the active scene and screen variant using an ID token in the authorization header. It releases temporary URLs on unmount. The responses are private and uncached. Offline or missing files fall back to the built-in scene or Genesis animation. Existing manual media settings for other builds are unchanged.
+
 ### Receipt extraction configuration
 
 Receipt Capture sends a transient image to `/.netlify/functions/receipt-ocr`. The Netlify Function is in `frontend/netlify/functions/`; it verifies the user's Firebase ID token, then uses Gemini structured multimodal extraction. The returned fields are validated before becoming an editable Expense candidate. Only the existing Review and Confirm flow can save an Expense. Ordinary `npm run dev` serves only Vite, so use Netlify Dev when testing this endpoint locally.

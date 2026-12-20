@@ -1,3 +1,4 @@
+import { fetchPrivateArtwork, privateArtwork, stagingRiverManifest } from './privateArtwork'
 import { parseExperienceManifest, type ExperienceFileId, type ExperienceManifest } from './experienceManifest'
 
 /** Private media is hosted separately from the app shell and its precache. */
@@ -10,12 +11,12 @@ export function experienceMediaUrl(value: unknown): string | undefined {
 
 const configuredManifest = import.meta.env.VITE_EDEN_EXPERIENCE_MANIFEST
 function readManifest() {
-  try { return configuredManifest ? parseExperienceManifest(configuredManifest) : undefined } catch { return undefined }
+  try { return configuredManifest ? parseExperienceManifest(configuredManifest) : stagingRiverManifest() } catch { return undefined }
 }
 const manifest = readManifest()
 
 export function configuredExperienceUrl(id: ExperienceFileId, legacy: unknown) {
-  return configuredManifest ? manifest?.files[id].url : experienceMediaUrl(legacy)
+  return configuredManifest || manifest ? manifest?.files[id].url : experienceMediaUrl(legacy)
 }
 
 export function sceneMediaPolicy() {
@@ -41,6 +42,12 @@ async function validScene(blob: Blob, asset: ExperienceManifest['files']['day'])
 /** Only immutable, explicitly public scene responses are eligible for an origin-wide cache. */
 export async function loadConfiguredScene(scene: Exclude<ExperienceFileId, 'desktop' | 'mobile'>, config: ExperienceManifest, signal: AbortSignal) {
   const asset = config.files[scene]
+  const privateAsset = privateArtwork(asset.url)
+  if (privateAsset) {
+    const blob = await fetchPrivateArtwork(privateAsset, signal)
+    if (!await validScene(blob, asset)) throw new Error('Scene integrity check failed')
+    return blob
+  }
   const isPublic = config.access === 'public'
   const key = new URL(asset.url, window.location.origin).href
   const cache = isPublic && globalThis.crypto?.subtle && 'caches' in globalThis

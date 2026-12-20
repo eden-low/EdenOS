@@ -2,6 +2,8 @@ import { Image, ImageOff, Sparkles, Telescope } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Button } from '../components/ui/button'
 import { useTodayMode } from './useTodayMode'
+import { stagingVisuals } from './privateArtwork'
+import { useArtworkUrl } from './useArtworkUrl'
 import './moduleScene.css'
 
 const scenes = {
@@ -13,7 +15,7 @@ const scenes = {
   about: 'room.webp',
 }
 
-const configuredBase = import.meta.env.VITE_EDEN_MODULE_MEDIA_BASE?.trim()
+const configuredBase = import.meta.env.VITE_EDEN_MODULE_MEDIA_BASE?.trim() || stagingVisuals
 const mediaBase = configuredBase?.startsWith('/') && !configuredBase.startsWith('//') && !configuredBase.includes('\\')
   ? configuredBase.replace(/\/+$/, '')
   : undefined
@@ -25,7 +27,7 @@ export function ModuleScene({ scene, children, actions }: {
 }) {
   const { immersive, toggleMode } = useTodayMode('edenos.modules.experience.v1')
   const file = scenes[scene]
-  const source = file && mediaBase ? mediaBase + '/' + file : undefined
+  const source = useArtworkUrl(immersive && file && mediaBase ? mediaBase + '/' + file : undefined)
   const [failedSource, setFailedSource] = useState<string>()
   const showImage = immersive && source && source !== failedSource
   const observatory = immersive && scene === 'cosmos'

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useSyncExternalStore, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { ArrowRight, BookOpen, ListVideo } from 'lucide-react'
 import { Button } from '../ui/button'
 import { useTodayMode } from '../../experience/useTodayMode'
 import { experienceMediaUrl } from '../../experience/experienceMedia'
+import { stagingVisuals } from '../../experience/privateArtwork'
+import { useArtworkUrl } from '../../experience/useArtworkUrl'
 import { projectArtSpot } from '../../experience/riverFraming'
 import { detectAnimeLocale, useAnimeText } from '../../services/animeI18n'
 import { cinemaCatSpot, nextCinemaPet, type CinemaPetState } from './cinemaCat'
@@ -12,7 +14,15 @@ const configuredBase = experienceMediaUrl(import.meta.env.VITE_EDEN_ANIME_CINEMA
 const cinemaBase = configuredBase?.startsWith('/') && !/[?#]/.test(configuredBase)
   ? configuredBase.replace(/\/+$/, '')
   : undefined
-const artwork = cinemaBase ? {
+const desktopQuery = '(min-width: 1024px)'
+function watchScreen(notify: () => void) {
+  const media = window.matchMedia?.(desktopQuery)
+  media?.addEventListener?.('change', notify)
+  return () => media?.removeEventListener?.('change', notify)
+}
+const desktopScreen = () => window.matchMedia?.(desktopQuery).matches ?? window.innerWidth >= 1024
+
+const configuredArtwork = cinemaBase ? {
   desktop: cinemaBase + '/cinema-desktop.webp',
   mobile: cinemaBase + '/cinema-mobile.webp',
 } : undefined
@@ -21,6 +31,11 @@ export function AnimeCinema() {
   const t = useAnimeText()
   const chinese = detectAnimeLocale() === 'zh'
   const { immersive, toggleMode } = useTodayMode('edenos.modules.experience.v1')
+  const desktop = useSyncExternalStore(watchScreen, desktopScreen)
+  const image = useArtworkUrl(immersive && !configuredArtwork && stagingVisuals
+    ? stagingVisuals + (desktop ? '/cinema-desktop.webp' : '/cinema-mobile.webp')
+    : undefined)
+  const artwork = configuredArtwork ?? (image ? { desktop: image, mobile: image } : undefined)
   const [failed, setFailed] = useState(false)
   const showArt = immersive && !!artwork && !failed
 
@@ -47,7 +62,7 @@ export function AnimeCinema() {
 }
 
 function CinemaArtwork({ sources, failed, onFailure }: {
-  sources: NonNullable<typeof artwork>; failed: boolean; onFailure: (failed: boolean) => void
+  sources: NonNullable<typeof configuredArtwork>; failed: boolean; onFailure: (failed: boolean) => void
 }) {
   const t = useAnimeText()
   const imageRef = useRef<HTMLImageElement>(null)
@@ -60,7 +75,7 @@ function CinemaArtwork({ sources, failed, onFailure }: {
     if (!img || !img.naturalWidth) return
     const { objectFit, objectPosition } = getComputedStyle(img)
     const [x, y] = objectPosition.split(' ').map((part) => part.endsWith('%') ? parseFloat(part) / 100 : NaN)
-    const spot = cinemaCatSpot(img.currentSrc.endsWith('/cinema-desktop.webp') ? 'desktop' : 'mobile')
+    const spot = cinemaCatSpot(img.naturalWidth > img.naturalHeight * 2 ? 'desktop' : 'mobile')
     const frame = img.getBoundingClientRect()
     setHit(projectArtSpot(spot, { width: img.naturalWidth, height: img.naturalHeight },
       frame, [x, y], objectFit === 'contain' ? 'contain' : 'cover'))
