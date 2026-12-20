@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stagingArtwork } from '../../shared/stagingArtwork'
-import { fetchPrivateArtwork, privateArtwork, stagingRiverManifest } from './privateArtwork'
+import { fetchPrivateArtwork, privateArtwork, siteRiverManifest } from './privateArtwork'
 import { longniangBootUrl, sceneMediaPolicy } from './experienceMedia'
 
 const { auth, user } = vi.hoisted(() => {
+  vi.stubGlobal('__EDENOS_SITE_ARTWORK__', true)
   const user = { getIdToken: vi.fn(async () => 'test-only') }
   return { auth: { currentUser: user as typeof user | null }, user }
 })
 vi.mock('../lib/firebase', () => ({ firebaseInitialization: { status: 'ready', services: { auth } } }))
-vi.mock('../pwa/stagingBuildInfo', () => ({ stagingBuildInfo: { schema: 1, sha: 'a'.repeat(40) } }))
 
 afterEach(() => {
   auth.currentUser = user
@@ -16,11 +16,11 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('private staging media', () => {
+describe('private site media', () => {
   it('uses a protected startup manifest and an exact local file list', () => {
     expect(stagingArtwork).toHaveLength(16)
     expect(new Set(stagingArtwork.map((file) => file.sha256)).size).toBe(16)
-    const manifest = stagingRiverManifest()!
+    const manifest = siteRiverManifest()!
     expect(sceneMediaPolicy()?.access).toBe('protected')
     expect(longniangBootUrl(true)).toBe(manifest.files.mobile.url)
     expect(longniangBootUrl(false)).toBe(manifest.files.desktop.url)

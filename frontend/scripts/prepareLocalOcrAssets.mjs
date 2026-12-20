@@ -4,14 +4,13 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { preparePaddleRuntime } from './preparePaddleRuntime.mjs'
 import { mirroredPaddleTar } from './paddleModelMirror.mjs'
+import { shipsSiteAssets } from './siteRelease.mjs'
 
-const stagingOnly = process.argv[2] === '--staging-only'
-if (stagingOnly && !(process.env.NETLIFY === 'true' && process.env.CONTEXT === 'branch-deploy' && process.env.BRANCH === 'staging')) {
-  process.exit(0)
-}
+const release = process.argv[2] === '--site-release'
+if (release && !shipsSiteAssets(process.env)) process.exit(0)
 const base = fileURLToPath(new URL('../', import.meta.url))
 const output = process.env.EDEN_OCR_RELEASE_SOURCE ?? resolve(base, 'public/ocr-assets')
-const local = stagingOnly ? undefined : process.argv[2]
+const local = release ? undefined : process.argv[2]
 const fast = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/'
 const paddle = 'https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/'
 const weights = [
@@ -72,8 +71,8 @@ const licenses = [
 ]
 for (const [name, source] of licenses) await materialize('licenses/' + name + '.txt', await packed(source))
 const manifest = JSON.stringify(files, null, 2)
-if (stagingOnly && createHash('sha256').update(manifest).digest('hex') !== 'bce03a6d5361c275fa91e25fd8a5dd3705a611f1e09884b12826b71a92c2a4e2') {
-  throw new Error('Staging OCR release differs from the approved 22-file manifest')
+if (release && createHash('sha256').update(manifest).digest('hex') !== 'bce03a6d5361c275fa91e25fd8a5dd3705a611f1e09884b12826b71a92c2a4e2') {
+  throw new Error('OCR release differs from the approved 22-file manifest')
 }
 await writeFile(resolve(output, 'integrity.json'), manifest)
 console.log('Verified local OCR assets: ' + files.length + ', ' + (files.reduce((sum, file) => sum + file.bytes, 0) / 1048576).toFixed(2) + ' MiB (all variants)')

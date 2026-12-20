@@ -6,6 +6,7 @@ type Dependencies = {
   read: (key: string) => Promise<ArrayBuffer | null>
 }
 
+export const productionOrigin = 'https://edenos.netlify.app'
 export const stagingOrigin = 'https://staging--edenos.netlify.app'
 const privateHeaders = {
   'Cache-Control': 'private, no-store',
@@ -16,10 +17,10 @@ const privateHeaders = {
 }
 const reject = (status: number) => new Response(null, { status, headers: privateHeaders })
 
-/** Staging 仅开放固定的 16 份展示素材。访客和 Google 用户都须有本项目的有效登录凭据。 */
+/** Staging 和 Production 仅开放固定的 16 份展示素材。访客和 Google 用户都须有本项目的有效登录凭据。 */
 export async function serveArtwork(request: Request, deps: Dependencies) {
   const url = new URL(request.url)
-  if (url.origin !== stagingOrigin) return reject(404)
+  if (url.origin !== stagingOrigin && url.origin !== productionOrigin) return reject(404)
   if (request.method !== 'GET') return reject(405)
   const token = /^Bearer ([^\s,]+)$/i.exec(request.headers.get('Authorization') ?? '')?.[1]
   if (!token) return reject(401)

@@ -154,15 +154,17 @@ provider configuration, dry runs, bounded first-run steps, and recovery.
 
 For Netlify, add the same six variables under **Site configuration > Environment variables**. Do not commit real Firebase configuration to this repository.
 
-### Staging illustrations and boot video
+### Site artwork, boot video and local OCR
 
-The Staging branch build uses the 16 entries in `frontend/shared/stagingArtwork.ts`. Keep image and video bytes outside Git and the public build directory. Each Netlify Blob in the site store named by `artworkStore` is keyed by its SHA-256 digest. Use the existing Netlify site binding and Node 24 when building the `@netlify/blobs` function. The Firebase Web project ID must be available to Functions as well as builds.
+Staging and Production use the 16 entries in `frontend/shared/stagingArtwork.ts`. Keep image and video bytes outside Git and the public build directory. Each Netlify Blob in the site store named by `artworkStore` is keyed by its SHA-256 digest. Use the existing Netlify site binding and Node 24 when building the `@netlify/blobs` function. The Firebase Web project ID must be available to Functions as well as builds.
 
-Only the Staging origin serves these files through `/.netlify/functions/eden-art`. All valid Firebase sessions, including Guest, have access. The browser requests only the active scene and screen variant using an ID token in the authorization header. It releases temporary URLs on unmount. The responses are private and uncached. Offline or missing files fall back to the built-in scene or Genesis animation. Existing manual media settings for other builds are unchanged.
+Only the Staging and Production origins serve these files through `/.netlify/functions/eden-art`. All valid Firebase sessions, including Guest, have access. The browser requests only the active scene and screen variant using an ID token in the authorization header. It releases temporary URLs on unmount. The responses are private and uncached. Offline or missing files fall back to the built-in scene or Genesis animation. Existing manual media settings for other builds are unchanged.
+
+Netlify builds for branch-deploy/staging and production/main also verify the same pinned 22-file OCR manifest. Local recognition is available on demand. The app does not automatically send a photo to a cloud service when recognition fails.
 
 ### Receipt extraction configuration
 
-Receipt Capture sends a transient image to `/.netlify/functions/receipt-ocr`. The Netlify Function is in `frontend/netlify/functions/`; it verifies the user's Firebase ID token, then uses Gemini structured multimodal extraction. The returned fields are validated before becoming an editable Expense candidate. Only the existing Review and Confirm flow can save an Expense. Ordinary `npm run dev` serves only Vite, so use Netlify Dev when testing this endpoint locally.
+When explicitly selected, cloud receipt extraction sends a transient image to `/.netlify/functions/receipt-ocr`. The Netlify Function is in `frontend/netlify/functions/`; it verifies the user's Firebase ID token, then uses Gemini structured multimodal extraction. The returned fields are validated before becoming an editable Expense candidate. Only the existing Review and Confirm flow can save an Expense. Ordinary `npm run dev` serves only Vite, so use Netlify Dev when testing this endpoint locally.
 
 Receipt extraction suggests an existing Expense category from the merchant and dominant purchase context. Recognizable restaurants, grocers, petrol stations, pharmacies, and barbershops are checked against that context before accepting the model's category. An unknown or conflicting category stays unselected until the user chooses one; manual Expense entry retains its usual Food default. The user can change every suggested category before Review and Confirm.
 

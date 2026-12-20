@@ -1,4 +1,4 @@
-import { fetchPrivateArtwork, privateArtwork, stagingRiverManifest } from './privateArtwork'
+import { fetchPrivateArtwork, privateArtwork, siteRiverManifest } from './privateArtwork'
 import { parseExperienceManifest, type ExperienceFileId, type ExperienceManifest } from './experienceManifest'
 
 /** Private media is hosted separately from the app shell and its precache. */
@@ -11,7 +11,7 @@ export function experienceMediaUrl(value: unknown): string | undefined {
 
 const configuredManifest = import.meta.env.VITE_EDEN_EXPERIENCE_MANIFEST
 function readManifest() {
-  try { return configuredManifest ? parseExperienceManifest(configuredManifest) : stagingRiverManifest() } catch { return undefined }
+  try { return configuredManifest ? parseExperienceManifest(configuredManifest) : siteRiverManifest() } catch { return undefined }
 }
 const manifest = readManifest()
 
