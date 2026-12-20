@@ -2,6 +2,16 @@ import { useEffect, useState } from 'react'
 import { localDateKey } from '../../lib/date'
 import { cachedDailyQuote, loadDailyQuote, type DailyQuote as Quote } from '../../services/dailyQuote'
 
+const offlineReflections = [
+  'A little progress still makes today different.',
+  'Leave some room in the day for what you notice.',
+  'A pause can give the next step a clearer shape.',
+  'The day can hold both effort and rest.',
+  'Notice the things that went right quietly.',
+  'Small habits give tomorrow something to build on.',
+  'Begin with the part you can do today.',
+]
+
 function attribution(quote: Quote): string | null {
   if (quote.author && quote.source) return `${quote.author} · ${quote.source}`
   return quote.author ?? quote.source
@@ -39,7 +49,7 @@ export function DailyQuote({ referenceDate }: { referenceDate: Date }) {
           )}
         </div>
       ) : (
-        <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">Take a moment to pause.</p>
+        <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">{offlineReflections[referenceDate.getDay()]}</p>
       )}
     </section>
   )

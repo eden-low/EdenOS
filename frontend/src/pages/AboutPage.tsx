@@ -3,6 +3,8 @@ import { useEffect } from 'react'
 import { AboutHero } from '../about/AboutHero'
 import { AboutInteractiveAvatar } from '../about/AboutInteractiveAvatar'
 import { AboutWardrobeGallery } from '../about/AboutWardrobeGallery'
+import { EdenRoom } from '../about/EdenRoom'
+import { ModuleScene } from '../experience/ModuleScene'
 import { wardrobeContent } from '../about/aboutWardrobeContent'
 import { aboutContent as copy } from '../about/aboutContent'
 import '../about/about.css'
@@ -25,6 +27,11 @@ export function AboutPage() {
   }, [])
   return <div className="about-page core-page" lang="zh-CN">
     <div className="about-stars" aria-hidden="true" />
+    <ModuleScene scene="about">
+      <h1 className="page-title" lang="en">{copy.title}</h1>
+      <p className="text-xl italic" lang="en">Eden’s Room</p>
+    </ModuleScene>
+    <EdenRoom />
     <AboutHero />
     <nav className="about-section-nav" aria-label={copy.sectionNavLabel}>
       {sections.map((section) =>
@@ -54,6 +61,9 @@ export function AboutPage() {
       <AboutInteractiveAvatar />
     </section>
     <AboutWardrobeGallery />
-    <footer className="about-footer">{copy.footer}</footer>
+    <footer className="about-footer">
+      <p>{copy.footer}</p>
+      <a className="underline underline-offset-4" href="/third-party/index.html" lang="en">Third-party licenses</a>
+    </footer>
   </div>
 }

@@ -5,21 +5,35 @@ import { createPrivacyLockRecord, privacyAutoLockMs, privacyLockStorageKey, priv
 import { PrivacyLockContext, type PrivacyLockContextValue } from './privacyLockContext'
 import { useGenesisLaunch } from '../boot/genesisLaunchContext'
 
+function readDevicePin() {
+  try {
+    if (localStorage.getItem(privacyLockStorageKey) === null) return { record: null, storageVerified: true }
+    const record = readPrivacyLockRecord(localStorage)
+    if (record && atob(record.salt).length === 16 && atob(record.verifier).length === 32) {
+      return { record, storageVerified: true }
+    }
+  } catch { /* An unreadable PIN record cannot authorize offline access. */ }
+  return { record: null, storageVerified: false }
+}
+
 export function PrivacyLockProvider({ children }: { children: ReactNode }) {
   const launch = useGenesisLaunch()
-  const [record, setRecord] = useState(() => readPrivacyLockRecord(localStorage))
-  const [locked, setLocked] = useState(() => readPrivacyLockRecord(localStorage) !== null)
+  const [{ record, storageVerified }, setDevicePin] = useState(readDevicePin)
+  const [locked, setLocked] = useState(record !== null)
   const failures = useRef(0)
   const [retryAt, setRetryAt] = useState(0)
   const [unlockOpen, setUnlockOpen] = useState(false)
   const [pin, setPin] = useState('')
   const [unlockError, setUnlockError] = useState('')
   const hiddenAt = useRef<number | null>(null)
+  const pinGeneration = useRef(0)
 
   const unlock = useCallback(async (candidate: string) => {
     launch?.dismiss()
     if (!record || Date.now() < retryAt) return false
+    const started = pinGeneration.current
     const valid = await verifyPrivacyPin(candidate, record)
+    if (started !== pinGeneration.current) return false
     if (valid) { setLocked(false); failures.current = 0; setRetryAt(0); return true }
     failures.current += 1
     const delay = privacyRetryDelayMs(failures.current)
@@ -28,10 +42,27 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
   }, [record, retryAt, launch])
 
   useEffect(() => {
+    function refreshDevicePin(event: StorageEvent) {
+      if (event.key !== null && event.key !== privacyLockStorageKey) return
+      pinGeneration.current += 1
+      const next = readDevicePin()
+      setDevicePin(next)
+      setLocked(next.record !== null)
+      setUnlockOpen(false)
+      setPin('')
+    }
+    window.addEventListener('storage', refreshDevicePin)
+    return () => window.removeEventListener('storage', refreshDevicePin)
+  }, [])
+
+  useEffect(() => {
     function visibility() {
       if (document.visibilityState === 'hidden') hiddenAt.current = Date.now()
       else if (hiddenAt.current !== null) {
-        if (Date.now() - hiddenAt.current >= privacyAutoLockMs && record) setLocked(true)
+        if (Date.now() - hiddenAt.current >= privacyAutoLockMs && record) {
+          pinGeneration.current += 1
+          setLocked(true)
+        }
         hiddenAt.current = null
       }
     }
@@ -40,31 +71,35 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
   }, [record])
 
   const value = useMemo<PrivacyLockContextValue>(() => ({
-    enabled: record !== null,
-    locked: record !== null && locked,
+    enabled: record !== null || !storageVerified,
+    locked: !storageVerified || (record !== null && locked),
+    storageVerified,
     retryAt,
     async setup(nextPin) {
       const next = await createPrivacyLockRecord(nextPin)
       localStorage.setItem(privacyLockStorageKey, JSON.stringify(next))
-      setRecord(next); setLocked(false); failures.current = 0; setRetryAt(0)
+      pinGeneration.current += 1
+      setDevicePin({ record: next, storageVerified: true }); setLocked(false); failures.current = 0; setRetryAt(0)
     },
     unlock,
-    lock() { if (record) { launch?.dismiss(); setLocked(true) } },
+    lock() { if (record) { pinGeneration.current += 1; launch?.dismiss(); setLocked(true) } },
     async changePin(currentPin, nextPin) {
       if (!record || !(await verifyPrivacyPin(currentPin, record))) return false
       const next = await createPrivacyLockRecord(nextPin)
       localStorage.setItem(privacyLockStorageKey, JSON.stringify(next))
-      setRecord(next); setLocked(false); failures.current = 0; setRetryAt(0)
+      pinGeneration.current += 1
+      setDevicePin({ record: next, storageVerified: true }); setLocked(false); failures.current = 0; setRetryAt(0)
       return true
     },
     async disable(currentPin) {
       if (!record || !(await verifyPrivacyPin(currentPin, record))) return false
       localStorage.removeItem(privacyLockStorageKey)
-      setRecord(null); setLocked(false); failures.current = 0; setRetryAt(0)
+      pinGeneration.current += 1
+      setDevicePin({ record: null, storageVerified: true }); setLocked(false); failures.current = 0; setRetryAt(0)
       return true
     },
-    requestUnlock() { if (record && locked) { launch?.dismiss(); setPin(''); setUnlockError(''); setUnlockOpen(true) } },
-  }), [locked, record, retryAt, unlock, launch])
+    requestUnlock() { if (!storageVerified || (record && locked)) { launch?.dismiss(); setPin(''); setUnlockError(''); setUnlockOpen(true) } },
+  }), [locked, record, storageVerified, retryAt, unlock, launch])
 
   async function submitUnlock(event: FormEvent) {
     event.preventDefault()
@@ -78,13 +113,15 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
     <Dialog open={unlockOpen} onOpenChange={setUnlockOpen}>
       <DialogContent aria-describedby="privacy-unlock-description">
         <DialogTitle>Unlock financial values</DialogTitle>
-        <DialogDescription id="privacy-unlock-description" className="mt-2 text-sm text-[var(--text-secondary)]">Enter your 6-digit device PIN.</DialogDescription>
-        <form className="mt-5" onSubmit={(event) => void submitUnlock(event)}>
+        <DialogDescription id="privacy-unlock-description" className="mt-2 text-sm text-[var(--text-secondary)]">{storageVerified
+          ? 'Enter your 6-digit device PIN.'
+          : 'Your device PIN settings could not be verified. Financial values are still locked.'}</DialogDescription>
+        {storageVerified && <form className="mt-5" onSubmit={(event) => void submitUnlock(event)}>
           <label className="form-label" htmlFor="privacy-unlock-pin">PIN</label>
           <input id="privacy-unlock-pin" className="form-control" type="password" inputMode="numeric" autoComplete="off" maxLength={6} pattern="[0-9]{6}" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} autoFocus />
           {unlockError && <p role="alert" className="mt-2 text-sm text-[var(--danger)]">{unlockError}</p>}
           <Button type="submit" className="mt-4 w-full" disabled={pin.length !== 6}>Unlock</Button>
-        </form>
+        </form>}
       </DialogContent>
     </Dialog>
   </PrivacyLockContext.Provider>

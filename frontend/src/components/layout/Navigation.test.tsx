@@ -22,9 +22,9 @@ describe('Mobile Navigation V2', () => {
     expect(screen.queryByRole('button', { name: 'Capture something' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Open apps' }))
     const drawer = await screen.findByRole('dialog', { name: 'Apps' })
-    for (const label of ['Today', 'Expenses', 'Exercise', 'Records', 'Review', 'Anime', 'Cosmos', 'About Eden', 'Account']) expect(drawer.textContent).toContain(label)
+    for (const label of ['Today', 'Finance', 'Exercise', 'Records', 'Review', 'Anime', 'Cosmos', 'About Eden', 'Account']) expect(drawer.textContent).toContain(label)
     expect(drawer.querySelectorAll('nav button')).toHaveLength(9)
-    fireEvent.click(screen.getByRole('button', { name: 'Expenses' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Finance' }))
     expect(navigate).toHaveBeenCalledWith('expenses')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apps' })).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Open apps' }))
@@ -49,6 +49,28 @@ describe('Mobile Navigation V2', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apps' })).toBeNull())
   })
 
+  it('opens the existing device privacy controls from the eye when a PIN has not been set', async () => {
+    render(<DesktopNavigation activePage="today" onNavigate={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Set up Privacy Lock' }))
+    expect(await screen.findByRole('dialog', { name: 'Device privacy' })).toBeTruthy()
+  })
+
+  it('opens the command palette from the shared toolbar without changing route', () => {
+    const navigate = vi.fn()
+    const search = vi.fn()
+    render(<DesktopNavigation activePage="records" onNavigate={navigate} onOpenCommand={search} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search or run a command' }))
+    expect(search).toHaveBeenCalledOnce()
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('uses the original Eden OS app icon on the shared home button', () => {
+    render(<DesktopNavigation activePage="today" onNavigate={vi.fn()} />)
+    const icon = screen.getByRole('button', { name: 'Eden OS home' }).querySelector('img')
+    expect(icon?.getAttribute('src')).toBe('/icons/edenos-icon.svg')
+    expect(icon?.getAttribute('alt')).toBe('')
+  })
+
   it('preserves the approved desktop destinations', () => {
     const navigate = vi.fn()
     render(<DesktopNavigation activePage="exercise" onNavigate={navigate} />)
@@ -59,5 +81,34 @@ describe('Mobile Navigation V2', () => {
     expect(screen.getByRole('button', { name: 'Cosmos' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cosmos' }))
     expect(navigate).toHaveBeenCalledWith('cosmos')
+  })
+
+  it.each([
+    ['en', 'Finance', 'en'],
+    ['zh-CN', '财务', 'zh-Hans'],
+    ['', 'Finance', 'en'],
+  ])('uses the document language (%s) for the Finance label and keeps its destination', async (locale, label, lang) => {
+    const original = document.documentElement.lang
+    document.documentElement.lang = locale
+    const languages = vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['zh-CN', 'en'])
+    try {
+      const navigate = vi.fn()
+      const desktop = render(<DesktopNavigation activePage="expenses" onNavigate={navigate} />)
+      const finance = screen.getByRole('button', { name: label })
+      expect(finance.getAttribute('aria-current')).toBe('page')
+      expect(finance.getAttribute('lang')).toBe(lang)
+      expect(finance.textContent).toBe(label)
+      fireEvent.click(screen.getByRole('button', { name: 'Eden OS home' }))
+      expect(navigate).toHaveBeenCalledWith('today')
+      desktop.unmount()
+
+      render(<MobileNavigation activePage="today" onNavigate={navigate} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Open apps' }))
+      fireEvent.click(await screen.findByRole('button', { name: label }))
+      expect(navigate).toHaveBeenCalledWith('expenses')
+    } finally {
+      document.documentElement.lang = original
+      languages.mockRestore()
+    }
   })
 })

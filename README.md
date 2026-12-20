@@ -11,7 +11,7 @@
 | Start here | What you can do |
 | --- | --- |
 | **Today** | Check the monthly balance and weekly activity. Open Capture or use Ctrl / ⌘ + K to jump to another view. |
-| **Capture** | Enter an expense or workout manually or with text. Check the suggested fields before confirming a draft. Image processing requires separately configured services. |
+| **Capture** | Enter an expense or workout manually or with text. Check the suggested fields before confirming a draft. Receipt OCR can run on-device. Optional cloud extraction requires separate configuration. |
 | **Finance and Exercise** | Track income, expenses, budgets and savings goals. Record workouts with duration and, when relevant, distance. |
 | **Records and Weekly Review** | Find a transaction beside a workout, correct an entry and compare totals for a week. |
 | **Anime and Cosmos** | Track viewing progress in a configured catalogue or try a local reflection exercise. Media and external services have separate terms. |
@@ -148,7 +148,7 @@ The frontend runs locally against the configured Firebase project and includes:
 - Shared online/offline status with guarded cloud mutations
 - User-controlled service-worker update prompts
 
-Text Capture and Weekly Review are available. Receipt extraction is implemented locally and awaits review and deployment configuration.
+Text Capture, on-device receipt OCR and Weekly Review are available. Check the suggested fields before confirming an expense.
 
 ## Repository structure
 
@@ -254,9 +254,17 @@ provider configuration, dry runs, bounded first-run steps, and recovery.
 
 For Netlify, add the same six variables under **Site configuration > Environment variables**. Do not commit real Firebase configuration to this repository.
 
-### Receipt extraction configuration
+### Site artwork, boot video and local OCR
 
-Receipt Capture sends a transient image to `/.netlify/functions/receipt-ocr`. The Netlify Function is in `frontend/netlify/functions/`; it verifies the user's Firebase ID token, then uses Gemini structured multimodal extraction. The returned fields are validated before becoming an editable Expense candidate. Only the existing Review and Confirm flow can save an Expense. Ordinary `npm run dev` serves only Vite, so use Netlify Dev when testing this endpoint locally.
+Staging and Production use the 16 entries in `frontend/shared/stagingArtwork.ts`. Keep image and video bytes outside Git and the public build directory. Each Netlify Blob in the site store named by `artworkStore` is keyed by its SHA-256 digest. Use the existing Netlify site binding and Node 24 when building the `@netlify/blobs` function. The Firebase Web project ID must be available to Functions as well as builds.
+
+Only the Staging and Production origins serve these files through `/.netlify/functions/eden-art`. All valid Firebase sessions, including Guest, have access. The browser requests only the active scene and screen variant using an ID token in the authorization header. It releases temporary URLs on unmount. The responses are private and uncached. Offline or missing files fall back to the built-in scene or Genesis animation. Existing manual media settings for other builds are unchanged.
+
+Netlify builds for branch-deploy/staging and production/main also verify the same pinned 22-file OCR manifest. Local recognition is available on demand. The app does not automatically send a photo to a cloud service when recognition fails.
+
+### Optional cloud receipt extraction configuration
+
+When explicitly selected, cloud receipt extraction sends a transient image to `/.netlify/functions/receipt-ocr`. The Netlify Function is in `frontend/netlify/functions/`; it verifies the user's Firebase ID token, then uses Gemini structured multimodal extraction. The returned fields are validated before becoming an editable Expense candidate. Only the existing Review and Confirm flow can save an Expense. Ordinary `npm run dev` serves only Vite, so use Netlify Dev when testing this endpoint locally.
 
 Receipt extraction suggests an existing Expense category from the merchant and dominant purchase context. Recognizable restaurants, grocers, petrol stations, pharmacies, and barbershops are checked against that context before accepting the model's category. An unknown or conflicting category stays unselected until the user chooses one; manual Expense entry retains its usual Food default. The user can change every suggested category before Review and Confirm.
 
@@ -458,11 +466,11 @@ New anonymous users begin with empty Firestore expense and exercise collections.
 
 Calendar and Schedule, Tasks, and Playlist are approved backlog modules, but they come after the core finance workflow.
 
-Firestore offline synchronization remains future work. The current PWA caches only the application shell and static assets.
+Firestore offline synchronization remains future work. The PWA caches its shell and static assets. On-device OCR resources are cached on demand.
 
 ## Image AI cost protection (Phase 02A)
 
-Receipt, Fitness screenshot and transaction screenshot extraction now require a verified Google identity, a server-only UID allowlist and atomic Firestore budget reservations. Guest sign-in/linking and manual records remain available. Missing policy, disabled configuration or unavailable budget storage rejects paid extraction before Gemini. Cosmos retains its existing authorization.
+Cloud extraction for receipts, fitness screenshots and transaction screenshots requires a verified Google identity, a server-only UID allowlist and atomic Firestore budget reservations. Guest sign-in/linking and manual records remain available. Missing policy, disabled configuration or unavailable budget storage rejects paid extraction before Gemini. Cosmos retains its existing authorization.
 
 Functions require `IMAGE_AI_ENABLED` and `IMAGE_AI_SCOPE` (production/staging) matching the trusted build context. These settings have no `VITE_` prefix. Builds outside approved Netlify branches are disabled. The local policy v3 candidate uses a 90-second application lease and a further five-minute cooldown for unresolved requests. A retired lease can free application capacity while Gemini may still be processing the old attempt. Started attempts remain spent and the original request cannot be replayed. The v3 template defaults to disabled and existing v2 policies fail closed. [Image AI operations and recovery](docs/security-image-ai-operations.md)
 

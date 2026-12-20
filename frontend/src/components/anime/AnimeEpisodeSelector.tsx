@@ -15,7 +15,7 @@ export function AnimeEpisodeSelector({ episodes, selectedEpisode, watchedEpisode
   const visible = episodes.slice(segment * animeEpisodeSegmentSize, (segment + 1) * animeEpisodeSegmentSize)
   return (
     <div>
-      {segmentCount > 1 && <select aria-label="Episode range" className="form-control mb-3" value={segment} onChange={(event) => setSegment(Number(event.target.value))}>
+      {segmentCount > 1 && <select aria-label={t('episodeRange')} className="form-control mb-3" value={segment} onChange={(event) => setSegment(Number(event.target.value))}>
         {Array.from({ length: segmentCount }, (_, index) => {
           const start = index * animeEpisodeSegmentSize + 1
           const end = Math.min((index + 1) * animeEpisodeSegmentSize, episodes.length)
@@ -27,7 +27,7 @@ export function AnimeEpisodeSelector({ episodes, selectedEpisode, watchedEpisode
           const current = episode.episodeNumber === selectedEpisode
           const watched = watchedEpisodes.includes(episode.episodeNumber)
           return <button key={episode.episodeNumber} type="button" aria-current={current ? 'true' : undefined} onClick={() => onSelect(episode.episodeNumber)} className={`min-h-10 rounded-xl border px-2 text-xs font-semibold outline-none focus-visible:ring-3 focus-visible:ring-[var(--focus)] ${current ? 'border-[var(--accent-primary)] bg-[var(--accent-wash)] text-[var(--accent-soft)]' : watched ? 'border-[var(--accent-teal)] bg-[var(--accent-teal-wash)] text-[var(--text-primary)]' : 'border-[var(--border-subtle)] bg-[var(--surface-primary)] text-[var(--text-secondary)]'}`}>
-            {episode.title || `${t('episode')} ${episode.episodeNumber}`}
+            {episode.title || t('episodeNumber', { current: episode.episodeNumber })}
           </button>
         })}
       </div>

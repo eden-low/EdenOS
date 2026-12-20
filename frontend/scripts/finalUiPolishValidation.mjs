@@ -63,10 +63,10 @@ async function setControl(label, value, selector = 'input, select, textarea') {
 async function signIn() {
   await send('Page.navigate', { url: `${baseUrl}/` })
   await waitFor(`document.readyState === 'complete'`, 'initial page')
-  await waitFor(`document.body?.innerText.includes('Continue as guest') || document.body?.innerText.includes('Here is what matters today.')`, 'authentication or Home')
+  await waitFor(`document.body?.innerText.includes('Continue as guest') || Boolean(document.querySelector('.today-dashboard'))`, 'authentication or Home')
   if (await evaluate(`document.body?.innerText.includes('Continue as guest')`)) {
     await clickButton('Continue as guest')
-    await waitFor(`document.body?.innerText.includes('Here is what matters today.')`, 'authenticated Home')
+    await waitFor(`Boolean(document.querySelector('.today-dashboard'))`, 'authenticated Home')
   }
 }
 
@@ -89,7 +89,7 @@ async function seedRepresentativeData() {
 }
 
 const pages = [
-  { slug: 'home', path: '/', ready: `document.body?.innerText.includes('Here is what matters today.')` },
+  { slug: 'home', path: '/', ready: `Boolean(document.querySelector('.today-dashboard'))` },
   { slug: 'exercise', path: '/exercise', ready: `document.querySelector('h1')?.textContent?.includes('Exercise')` },
   { slug: 'weekly-review', path: '/weekly-review', ready: `document.querySelector('h1')?.textContent?.includes('Weekly Review')` },
   { slug: 'records', path: '/records', ready: `document.querySelector('h1')?.textContent?.includes('Records')` },

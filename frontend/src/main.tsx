@@ -24,19 +24,19 @@ createRoot(document.getElementById('root')!).render(
         <GenesisLaunchProvider>
         <OfflineIndicator />
         <FirebaseAuthProvider>
-          <RecordsProvider>
-            <UserSettingsProvider>
-              <FinancePlanningProvider>
-              <FinanceRulesProvider>
-              <AnimeProgressProvider>
-                <PrivacyLockProvider>
-                  <GenesisBoot><App /></GenesisBoot>
-                </PrivacyLockProvider>
-              </AnimeProgressProvider>
-              </FinanceRulesProvider>
-              </FinancePlanningProvider>
-            </UserSettingsProvider>
-          </RecordsProvider>
+          <PrivacyLockProvider>
+            <RecordsProvider>
+              <UserSettingsProvider>
+                <FinancePlanningProvider>
+                  <FinanceRulesProvider>
+                    <AnimeProgressProvider>
+                      <GenesisBoot><App /></GenesisBoot>
+                    </AnimeProgressProvider>
+                  </FinanceRulesProvider>
+                </FinancePlanningProvider>
+              </UserSettingsProvider>
+            </RecordsProvider>
+          </PrivacyLockProvider>
         </FirebaseAuthProvider>
         </GenesisLaunchProvider>
       </PwaProvider>

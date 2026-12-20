@@ -8,7 +8,7 @@
     "anime:inspect-providers": "tsx scripts/inspectAnimeProviders.ts",
     "anime:repair-policy-drift": "tsx scripts/repairAnimePolicyDrift.ts",
     "dev": "vite",
-    "build": "tsx scripts/prepareCosmosDiagnostics.ts && tsc -b && vite build",
+    "build": "node scripts/prepareLocalOcrAssets.mjs --site-release && tsx scripts/prepareCosmosDiagnostics.ts && tsc -b && vite build",
     "generate:pwa-assets": "pwa-assets-generator",
     "lint": "oxlint",
     "sync:animes": "tsx scripts/syncAnimes.ts",
@@ -19,6 +19,8 @@
   },
   "dependencies": {
     "@google/genai": "2.23.0",
+    "@netlify/blobs": "11.1.15",
+    "@paddleocr/paddleocr-js": "0.4.2",
     "@radix-ui/react-dialog": "^1.1.23",
     "@radix-ui/react-slot": "^1.3.3",
     "@tailwindcss/vite": "^4.3.3",
@@ -34,7 +36,8 @@
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "tailwind-merge": "^3.6.0",
-    "tailwindcss": "^4.3.3"
+    "tailwindcss": "^4.3.3",
+    "tesseract.js": "7.0.0"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.2",
@@ -48,7 +51,7 @@
     "oxlint": "^1.79.0",
     "tsx": "4.20.6",
     "typescript": "~6.0.2",
-    "vite": "^8.2.2",
+    "vite": "8.2.6",
     "vite-plugin-pwa": "^1.3.0",
     "vitest": "^5.0.1"
   },

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptExtraction'
-import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageScope } from './imageAiBudget'
+import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageRequestState, type ImageScope } from './imageAiBudget'
 import { createImageExecution, imageAiErrorType, until, type ImageExecution } from './imageAiExecution'
 import type { ImageIdentity } from './imageAiRuntime'
 import type { ImageRequestTime } from './imageAiTiming'
+import type { ImageAiTimingTrace } from './imageAiTimingTrace'
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 const responseHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }
@@ -13,9 +14,10 @@ export interface ReceiptOcrDependencies<T = ReceiptExtractionResult> {
   getBudget: () => { budget: ImageAiBudget; scope: ImageScope }
   extract: (input: ReceiptExtractionInput, execution: ImageExecution) => Promise<T>
 }
-function json<T>(status: number, value: T | { code: string }, retryAfter?: number): Response {
+function json<T>(status: number, value: T | { code: string }, retryAfter?: number, requestState?: ImageRequestState): Response {
   return new Response(JSON.stringify(value), { status,
-    headers: { ...responseHeaders, ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}) } })
+    headers: { ...responseHeaders, ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}),
+      ...(requestState ? { 'X-Image-AI-Request-State': requestState } : {}) } })
 }
 function imageType(bytes: Uint8Array): ReceiptExtractionInput['mimeType'] | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
@@ -24,28 +26,32 @@ function imageType(bytes: Uint8Array): ReceiptExtractionInput['mimeType'] | null
   return null
 }
 export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencies: ReceiptOcrDependencies<T>, operation: ImageOperation = 'receipt-ocr') {
-  return async (request: Request, time?: ImageRequestTime | null): Promise<Response> => {
+  return async (request: Request, time?: ImageRequestTime | null, trace?: ImageAiTimingTrace): Promise<Response> => {
     if (request.method !== 'POST') return json(405, { code: 'method' })
     const token = request.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]
     if (!token) return json(401, { code: 'auth' })
     const authToken: string = token
     if (!time) return json(503, { code: 'ai-timeout' })
     const requestTime = time
-    const correlation = randomUUID()
+    const correlation = trace?.correlation ?? randomUUID()
     const entered = performance.now()
     let execution: ReturnType<typeof createImageExecution> | undefined
+    let requestState: ImageRequestState | undefined
     let stage = 'auth', outcome: 'done' | 'failed' = 'failed'
     async function work() {
       const result = await (async () => {
         let identity: ImageIdentity | null
         try {
           const authDeadline = requestTime.deadline('model', true)
+          if (trace) trace.requestMs.authStart = trace.elapsedMs()
           identity = await until(dependencies.verifyToken(authToken), authDeadline)
+          if (trace) trace.requestMs.authEnd = trace.elapsedMs()
         }
         catch (error) { if (error instanceof ImageAiError) throw error; return json(401, { code: 'auth' }) }
         if (!identity) return json(401, { code: 'auth' })
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
         if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
+        if (trace) trace.requestMs.bodyStart = trace.elapsedMs()
         stage = 'body'
         const key = request.headers.get('Idempotency-Key') ?? ''
         if (!/^\d{13}\.[0-9a-f-]{36}$/i.test(key)) return json(400, { code: 'request-key' })
@@ -64,12 +70,13 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const imageDeadline = requestTime.deadline('model', true)
         const bytes = new Uint8Array(await until(image.arrayBuffer(), imageDeadline)), mimeType = imageType(bytes)
         if (!mimeType || mimeType !== image.type) return json(400, { code: 'invalid' })
+        if (trace) trace.requestMs.bodyEnd = trace.elapsedMs()
         stage = 'extraction'
         const { budget, scope } = dependencies.getBudget()
         execution = createImageExecution(budget, { uid: identity.uid, scope, operation, key,
-          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), correlation }, requestTime)
+          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), correlation }, requestTime, trace)
         const result = await dependencies.extract({ image: bytes, mimeType }, execution)
-        requestTime.deadline('model', true)
+        if (trace) trace.requestMs.extractionEnd = trace.elapsedMs()
         outcome = 'done'
         return json(200, result)
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
@@ -78,7 +85,9 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const previousStage = stage
         stage = 'settlement'
         try {
-          await execution.finish(outcome)
+          if (trace) trace.requestMs.settlementStart = trace.elapsedMs()
+          requestState = await execution.finish(outcome)
+          if (trace) trace.requestMs.settlementEnd = trace.elapsedMs()
         }
         catch { throw new ImageAiError('budget-unavailable') }
         stage = previousStage
@@ -98,7 +107,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         stage: failure?.stage ?? stage, errorType: failure?.errorType ?? imageAiErrorType(error),
         upstreamStatus: failure?.upstreamStatus, attemptMs: failure?.elapsedMs, elapsedMs: Math.round(performance.now() - entered),
         ...(stage === 'settlement' && execution?.failure ? { attemptFailure: execution.failure } : {}) })
-      return json(safe.status, { code: safe.code }, safe.status === 429 ? safe.retryAfter : undefined)
+      return json(safe.status, { code: safe.code }, safe.retryAfter, safe.requestState ?? requestState)
     }
   }
 }

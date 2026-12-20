@@ -192,7 +192,7 @@ export function AnimeVideoPlayer({ source, resumeAt, onProgress, onPause, onPrev
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange)
   }, [])
 
-  return <div ref={playerRef} tabIndex={0} aria-label="Anime video player" className="relative aspect-video overflow-hidden rounded-xl bg-black outline-none focus-visible:ring-3 focus-visible:ring-[var(--focus)]">
+  return <div ref={playerRef} tabIndex={0} aria-label={t('videoPlayer')} className="relative aspect-video overflow-hidden rounded-xl bg-black outline-none focus-visible:ring-3 focus-visible:ring-[var(--focus)]">
     <video
       ref={videoRef}
       controls

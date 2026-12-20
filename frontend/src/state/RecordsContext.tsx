@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useReducer, useState, type ReactNode } from 'react'
+import { OfflineReceiptWorkspace } from '../components/capture/OfflineReceiptWorkspace'
 import { AppStatusScreen } from '../components/layout/AppStatusScreen'
 import { OfflineExerciseWriteError } from '../lib/exerciseWriteError'
 import { OfflineExpenseWriteError } from '../lib/expenseWriteError'
@@ -15,6 +16,12 @@ import { useFirebaseAuth } from './useFirebaseAuth'
 function createId(prefix: string): string {
   const uniquePart = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
   return `${prefix}-${uniquePart}`
+}
+
+function accessDenied(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('code' in error) || typeof error.code !== 'string') return false
+  const code = error.code.split('/').at(-1)
+  return code === 'permission-denied' || code === 'unauthenticated'
 }
 
 function createInitialState(): RecordsState {
@@ -39,6 +46,12 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
   const [incomeSubscriptionVersion, setIncomeSubscriptionVersion] = useState(0)
   const [exerciseSubscriptionVersion, setExerciseSubscriptionVersion] = useState(0)
   const [state, dispatch] = useReducer(recordsReducer, undefined, createInitialState)
+  const [initialWaitExpired, setInitialWaitExpired] = useState(false)
+  const [recordsAccessDenied, setRecordsAccessDenied] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setInitialWaitExpired(true), 6000)
+    return () => window.clearTimeout(timer)
+  }, [])
   const expenseRepository = useMemo(
     () => createFirestoreExpenseRepository(firestore, uid),
     [firestore, uid],
@@ -58,7 +71,8 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
       next(incomes) {
         dispatch({ type: 'incomes/loaded', incomes })
       },
-      error() {
+      error(error) {
+        if (accessDenied(error)) setRecordsAccessDenied(true)
         dispatch({ type: 'incomes/failed', message: 'Income records are temporarily unavailable.' })
       },
     })
@@ -70,7 +84,8 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
       next(expenses) {
         dispatch({ type: 'expenses/loaded', expenses })
       },
-      error() {
+      error(error) {
+        if (accessDenied(error)) setRecordsAccessDenied(true)
         dispatch({
           type: 'expenses/failed',
           message: 'Expense records are temporarily unavailable.',
@@ -85,7 +100,8 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
       next(exercises) {
         dispatch({ type: 'exercises/loaded', exercises })
       },
-      error() {
+      error(error) {
+        if (accessDenied(error)) setRecordsAccessDenied(true)
         dispatch({
           type: 'exercises/failed',
           message: 'Exercise records are temporarily unavailable.',
@@ -201,15 +217,30 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
     [connectivity, exerciseRepository, expenseRepository, incomeRepository, state],
   )
 
-  if (state.expenseStatus === 'loading' && state.incomeStatus === 'loading' && state.exerciseStatus === 'loading') {
-    if (connectivity === 'offline') {
+  const statuses = [state.expenseStatus, state.incomeStatus, state.exerciseStatus]
+  if (!statuses.includes('loaded')) {
+    const retry = () => {
+      value.retryExpenseSubscription()
+      value.retryIncomeSubscription()
+      value.retryExerciseSubscription()
+    }
+
+    if (recordsAccessDenied) {
       return (
         <AppStatusScreen
-          status="offline"
-          title="Cloud records are unavailable offline"
-          message="The EdenOS app shell is ready, but this browser has no loaded cloud record snapshot. Reconnect to load your records."
+          status="error"
+          title="Workspace access could not be verified"
+          message="Reconnect and sign in again if prompted. Receipt access stays locked until your workspace can be verified."
+          onRetry={retry}
         />
       )
+    }
+
+    if (connectivity === 'offline' || initialWaitExpired || statuses.every(status => status === 'error')) {
+      // No records context or write-capable screens are mounted before a server snapshot.
+      return <OfflineReceiptWorkspace uid={uid}
+        retry={expenseSubscriptionVersion + incomeSubscriptionVersion + exerciseSubscriptionVersion}
+        onRetry={retry} />
     }
 
     return (

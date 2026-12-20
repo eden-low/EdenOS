@@ -53,6 +53,24 @@ describe('AnimeMediaHome', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ externalId: 'frieren', title: 'Frieren' }))
   })
 
+  it('keeps playback available after poster errors and loads a replacement URL', async () => {
+    mock.progress = [progress()]
+    const onOpen = vi.fn()
+    const repo = repository({ fetchRecent: vi.fn().mockResolvedValue([animeSummary()]) })
+    const { container, rerender } = render(<AnimeMediaHome onOpen={onOpen} repository={repo} />)
+    await waitFor(() => expect(container.querySelector('aside img')).toBeTruthy())
+    for (const selector of ['.anime-featured', 'aside', '.anime-resume-card']) {
+      const card = container.querySelector(selector)!
+      fireEvent.error(card.querySelector('img')!)
+      expect(card.querySelector('.anime-cover-fallback')).toBeTruthy()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Resume Frieren' }))
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ externalId: 'frieren' }))
+    mock.progress = [progress({ coverUrl: '/replacement.jpg' })]
+    rerender(<AnimeMediaHome onOpen={onOpen} repository={repo} />)
+    expect(container.querySelector('.anime-featured img')?.getAttribute('src')).toBe('/replacement.jpg')
+  })
+
   it('shows a compact Continue Watching empty state', () => {
     render(<ContinueWatchingRow items={[]} onOpen={vi.fn()} />)
     expect(screen.getByText('Start a title from My List and it will appear here.')).not.toBeNull()

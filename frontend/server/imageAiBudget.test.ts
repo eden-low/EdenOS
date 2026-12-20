@@ -22,6 +22,22 @@ describe('persistent image AI accounting', () => {
     expect(store.docs.get(guardPath('leases'))).toEqual({ slots: [] })
     expect(JSON.stringify(store.docs.get(guardPath(`req_${r.requestId}`)))).not.toContain('synthetic-image')
   })
+  it('accepts a late confirmed finish for the original slot and keeps the debit on its original day', async () => {
+    store.now = Date.parse('2026-12-18T15:59:20Z')
+    const b = createImageAiBudget(store)
+    const admission = { uid: 'alice', scope: 'production', operation: 'receipt-ocr', key: `${store.now}.${randomUUID()}`,
+      bodyHash: digest('synthetic'), remainingMs: 45000 } as const
+    const legacy = await b.reserve(admission)
+    const permit = await b.start(legacy, 'synthetic-only')
+    store.now += applicationLeaseMs + 1
+    await b.finish(legacy, 'failed', { latestAttempt: permit.attempt, confirmedAttempt: permit.attempt,
+      outcome: 'ended', admission })
+    expect(store.docs.get(guardPath(`req_${legacy.requestId}`))).toMatchObject({ state: 'failed', started: 1, inFlight: false })
+    expect(store.docs.get(guardPath('leases'))?.slots).toEqual([])
+    expect(store.docs.get(guardPath('day_2026-12-18'))).toMatchObject({ spent: 1, reserved: 0 })
+    expect(store.docs.has(guardPath('day_2026-12-19'))).toBe(false)
+    await expect(b.reserve(admission)).rejects.toMatchObject({ code: 'request-processed', requestState: 'ended' })
+  })
   it('rejects absent, disabled, malformed and unauthorized policy without creating counters', async () => {
     store.docs.delete(guardPath('policy')); await expect(reserve()).rejects.toMatchObject({ code: 'budget-unavailable' })
     store.docs.set(guardPath('policy'), { ...policy, enabled: false }); await expect(reserve()).rejects.toMatchObject({ code: 'ai-disabled' })

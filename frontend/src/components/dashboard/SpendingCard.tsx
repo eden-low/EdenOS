@@ -6,6 +6,7 @@ import { useUserSettings } from '../../state/useUserSettings'
 import { FinancialAmount } from '../privacy/FinancialAmount'
 import { Button } from '../ui/button'
 import { MoneySettingsDialog } from './MoneySettingsDialog'
+import { financeModuleCopy } from '../../lib/financeModuleCopy'
 import type { FinanceGoal, FinanceGoalAllocation } from '../../types/finance'
 import { goalProgress, sumGoalAllocations } from '../../domain/financePlanning'
 
@@ -26,6 +27,7 @@ interface SpendingCardProps {
 
 export function SpendingCard({ spending, finance, goals, goalAllocations, planningStatus, status, incomeStatus, error, incomeError, onRetry, onRetryIncome, onOpen }: SpendingCardProps) {
   const { settings, status: settingsStatus } = useUserSettings()
+  const financeCopy = financeModuleCopy()
   const loaded = status === 'loaded' && incomeStatus === 'loaded'
   const remainingSen = settings.monthlyBudgetSen === null ? null : settings.monthlyBudgetSen - finance.expenseSen
   const activeGoals = goals.filter((goal) => goal.status === 'active')
@@ -41,7 +43,7 @@ export function SpendingCard({ spending, finance, goals, goalAllocations, planni
       <MiniMetric icon={<Gauge size={15} />} label="Available" amount={planningStatus === 'loaded' ? availableSen : null} positive={availableSen >= 0} />
     </div> : <div role={status === 'error' || incomeStatus === 'error' ? 'alert' : 'status'} className="mt-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4"><p className="text-sm font-semibold">{status === 'loading' || incomeStatus === 'loading' ? 'Loading finance…' : 'Finance unavailable'}</p><p className="mt-1 text-xs text-[var(--text-secondary)]">{error ?? incomeError ?? 'Syncing income and expense records.'}</p>{status === 'error' && <Button variant="secondary" className="mt-3" onClick={onRetry}>Retry expenses</Button>}{incomeStatus === 'error' && <Button variant="secondary" className="mt-3 ml-2" onClick={onRetryIncome}>Retry income</Button>}</div>}
     <div className="mt-4 space-y-1 border-t border-[var(--border-subtle)] pt-4 text-xs text-[var(--text-muted)]"><p><strong className="text-[var(--text-secondary)]">Budget:</strong> {remainingSen === null ? 'No overall limit' : <><FinancialAmount amountSen={finance.expenseSen} interactive={false} /> spent of <FinancialAmount amountSen={settings.monthlyBudgetSen ?? 0} interactive={false} /> · <FinancialAmount amountSen={remainingSen} interactive={false} /> remaining</>}</p><p><strong className="text-[var(--text-secondary)]">Goals:</strong> {planningStatus === 'loading' ? 'Loading…' : activeGoals.length === 0 ? 'No active goals' : <><FinancialAmount amountSen={totalSavedSen} interactive={false} /> saved across {activeGoals.length} active {activeGoals.length === 1 ? 'goal' : 'goals'}{activeGoals[0] ? ` · ${activeGoals[0].name} ${Math.round(goalProgress(activeGoals[0]))}%` : ''}</>}</p>{remainingSen !== null && remainingSen < 0 && <p className="text-[var(--warning)]">Budget is overspent this month.</p>}</div>
-    <div className="mt-4 flex flex-wrap justify-end gap-2">{settingsStatus === 'loaded' && <MoneySettingsDialog kind="budget" />}{onOpen && <Button type="button" variant="ghost" onClick={onOpen}>Open Finance</Button>}</div>
+    <div className="mt-4 flex flex-wrap justify-end gap-2">{settingsStatus === 'loaded' && <MoneySettingsDialog kind="budget" />}{onOpen && <Button type="button" variant="ghost" onClick={onOpen} lang={financeCopy.lang}>{financeCopy.openLabel}</Button>}</div>
   </section>
 }
 

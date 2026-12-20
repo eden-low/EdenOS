@@ -70,7 +70,7 @@ describe('App route source and restoration', () => {
     expect(window.location.pathname).toBe('/expenses')
     fireEvent.click(screen.getByRole('button', { name: 'Open apps' }))
     const drawer = await screen.findByRole('dialog', { name: 'Apps' })
-    expect(drawer.querySelector('[aria-current="page"]')?.textContent).toBe('Expenses')
+    expect(drawer.querySelector('[aria-current="page"]')?.textContent).toBe('Finance')
   })
 
   it('keeps programmatic routing and native history changes in sync with content', async () => {

@@ -1,4 +1,5 @@
 import { Cloud, RotateCw, TriangleAlert, WifiOff } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { Button } from '../ui/button'
 
 interface AppStatusScreenProps {
@@ -6,6 +7,7 @@ interface AppStatusScreenProps {
   title: string
   message: string
   onRetry?: () => void
+  children?: ReactNode
 }
 
 export function AppStatusScreen({
@@ -13,6 +15,7 @@ export function AppStatusScreen({
   title,
   message,
   onRetry,
+  children,
 }: AppStatusScreenProps) {
   const Icon = status === 'loading' ? Cloud : status === 'offline' ? WifiOff : TriangleAlert
 
@@ -43,6 +46,7 @@ export function AppStatusScreen({
             Try again
           </Button>
         )}
+        {children}
       </section>
     </main>
   )

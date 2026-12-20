@@ -57,7 +57,7 @@ describe('Records page empty state', () => {
   it('renders a chronological cross-domain timeline with signed finance amounts', () => {
     const iso = (hour: number) => new Date(2026, 8, 17, hour).toISOString()
     vi.mocked(useRecords).mockReturnValue({
-      expenses: [{ id: 'lunch', title: 'Lunch', category: 'food', amountSen: 1_850, occurredAt: iso(13), createdAt: iso(13), updatedAt: iso(13), source: 'manual' }],
+      expenses: [{ id: 'lunch', title: 'Lunch', category: 'food', amountSen: 1_850, occurredAt: iso(13), createdAt: iso(13), updatedAt: iso(13), source: 'manual', note: 'Team catch-up' }],
       incomes: [{ id: 'salary', description: 'Salary', category: 'salary', amountSen: 600_000, occurredAt: iso(9), createdAt: iso(9), updatedAt: iso(9) }],
       exerciseRecords: [{ id: 'run', activity: 'Running', durationSeconds: 1_920, occurredAt: iso(18), createdAt: iso(18), updatedAt: iso(18), source: 'manual' }],
       expenseStatus: 'loaded', expenseError: null, incomeStatus: 'loaded', incomeError: null, exerciseStatus: 'loaded', exerciseError: null,
@@ -79,5 +79,13 @@ describe('Records page empty state', () => {
     expect(Array.from(screen.getByRole('region', { name: 'Activity timeline' }).querySelectorAll('.record-title')).map(node => node.textContent)).toEqual(['Salary'])
     fireEvent.click(screen.getByRole('tab', { name: 'All' }))
     expect(Array.from(screen.getByRole('region', { name: 'Activity timeline' }).querySelectorAll('.record-title')).map(node => node.textContent)).toEqual(titles)
+    const search = screen.getByRole('textbox', { name: 'Search records' })
+    fireEvent.change(search, { target: { value: ' team CATCH ' } })
+    expect(screen.getByText('Lunch')).toBeTruthy()
+    expect(screen.queryByText('Running')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Income' }))
+    expect(screen.getByText('No matching records')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search records' }))
+    expect(screen.getAllByText('Salary').length).toBeGreaterThan(0)
   })
 })

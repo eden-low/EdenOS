@@ -1,5 +1,5 @@
 export const RECEIPT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024
-const RECEIPT_INPUT_MAX_BYTES = 20 * 1024 * 1024
+export const RECEIPT_INPUT_MAX_BYTES = 20 * 1024 * 1024
 const supportedTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
 export type ReceiptImageError = 'unsupported' | 'too-large' | 'invalid'

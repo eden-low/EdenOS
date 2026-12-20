@@ -1,0 +1,124 @@
+.kuching-river {
+  --sky: #161f3f;
+  --water: #0b4051;
+  --glow: #577696;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  align-items: end;
+  color: var(--text-primary);
+}
+.kuching-river[data-scene="dawn"] { --sky: #483b5b; --water: #375566; --glow: #d59c77; }
+.kuching-river[data-scene="day"] { --sky: #205567; --water: #2f6971; --glow: #8ec0b3; }
+.kuching-river[data-scene="nap"] { --sky: #47535b; --water: #536252; --glow: #d7b380; }
+.kuching-river[data-scene="rain"] { --sky: #252f43; --water: #294b58; --glow: #546f85; }
+.kuching-river[data-scene="dusk"] { --sky: #3a2945; --water: #644455; --glow: #e19b68; }
+.kuching-river[data-scene="stars"] { --sky: #11152e; --water: #18295c; --glow: #67659d; }
+
+.kuching-river[data-integrated] {
+  min-height: clamp(12.5rem, 33vw, 23rem);
+  background: var(--sky);
+  color: #fff;
+}
+.kuching-river-art {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.kuching-river-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(0deg, var(--background), transparent 31%),
+    linear-gradient(90deg, #061426ab, #06142666 30%, transparent 68%);
+}
+.kuching-river-image, .kuching-river-effects {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.kuching-river-image { object-fit: cover; object-position: var(--art-mobile-position, 75% 54%); }
+.kuching-river[data-scene="rain"] .kuching-river-effects {
+  inset: -1rem;
+  width: calc(100% + 2rem);
+  height: calc(100% + 2rem);
+  opacity: .16;
+  background: repeating-linear-gradient(111deg, transparent 0 17px, #b2dcea 18px, transparent 19px 31px);
+  animation: river-rain .9s linear 5;
+}
+.kuching-river[data-scene="stars"] .kuching-river-effects {
+  background: radial-gradient(circle at 68% 19%, #fff 0 1px, transparent 2px), radial-gradient(circle at 77% 10%, #fff 0 1px, transparent 2px), radial-gradient(circle at 88% 21%, #e7d7ff 0 1px, transparent 2px);
+}
+.kuching-river-copy {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem .95rem;
+  min-width: 0;
+  padding: 2rem var(--right-pad) 1.5rem var(--left-pad);
+  pointer-events: none;
+}
+.kuching-river-copy a { pointer-events: auto; text-decoration: underline; }
+.kuching-river-copy h1 { flex-basis: 100%; order: 1; }
+.kuching-river-location, .river-conditions, .kuching-river-copy p {
+  font-size: .82rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.kuching-river-location { flex-direction: row-reverse; }
+.kuching-river-date::after { content: '·'; margin-left: .5rem; }
+.kuching-river-copy p { font-size: .78rem; opacity: .9; }
+.river-conditions { font-size: inherit; }
+.kuching-river[data-integrated] .kuching-river-copy { text-shadow: 0 1px 12px #041324aa; }
+.kuching-river[data-integrated] .kuching-river-name { color: #98f5d5; }
+:root[data-theme="light"] .kuching-river-art::after {
+  background: linear-gradient(0deg, #061a2bd9, transparent 65%), linear-gradient(90deg, #07182b82, transparent 65%);
+}
+.kuching-cat-button {
+  position: absolute;
+  z-index: 1;
+  border: 1px solid transparent;
+  border-radius: 1.4rem;
+  background: transparent;
+  cursor: pointer;
+}
+.kuching-cat-button:is(:hover,[data-petted]) { border-color: #f9edda; background: #47436a38; }
+.kuching-cat-button:focus-visible { outline: 2px solid #f9edda; outline-offset: -4px; }
+.kuching-cat-message {
+  position: absolute;
+  z-index: 1;
+  right: 1rem;
+  top: 1rem;
+  padding: .3rem .65rem;
+  border-radius: 99px;
+  background: #10192de8;
+  font-size: .81rem;
+  pointer-events: none;
+}
+@keyframes river-rain { to { transform: translate(-12px, 20px); } }
+
+@media (min-width: 640px) {
+  .kuching-river-image { object-position: var(--art-position); }
+}
+@media (max-width: 639px) {
+  .kuching-river[data-integrated] { min-height: clamp(10.9rem, 27svh, 15rem); }
+  .kuching-river-copy { padding-block: 1.6rem .95rem; gap: .25rem .65rem; }
+  .kuching-river-location { font-size: .78rem; }
+  .kuching-river-copy p { font-size: .7rem; gap: .25rem; }
+  .river-conditions { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .kuching-river-art::after {
+    background: linear-gradient(0deg, var(--background), #061422a8 20%, transparent 55%),
+      linear-gradient(55deg, #0614249e, transparent 62%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kuching-river * { animation: none !important; }
+}

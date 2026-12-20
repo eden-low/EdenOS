@@ -26,7 +26,7 @@ import { ReviewExpense } from './ReviewExpense'
 import { ReceiptCaptureForm } from './ReceiptCaptureForm'
 import { TextCaptureForm } from './TextCaptureForm'
 
-type CaptureStep = 'menu' | 'expense' | 'expense-text' | 'expense-receipt' | 'expense-receipt-edit' | 'expense-review' | 'exercise' | 'exercise-text' | 'exercise-screenshot' | 'exercise-review'
+type CaptureStep = 'menu' | 'expense' | 'expense-text' | 'expense-receipt' | 'expense-receipt-edit' | 'expense-receipt-manual-date' | 'expense-review' | 'exercise' | 'exercise-text' | 'exercise-screenshot' | 'exercise-review'
 
 export function CaptureSheet({ children }: { children: ReactNode }) {
   const {
@@ -333,7 +333,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
           </>
         )}
 
-        {step === 'expense' && (
+        {(step === 'expense' || step === 'expense-receipt-manual-date') && (
           <>
             <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
               Quick Expense
@@ -343,6 +343,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
             </DialogDescription>
             <ExpenseForm
               initialData={activeExpenseDraft?.data}
+              startWithEmptyDate={step === 'expense-receipt-manual-date'}
               submitLabel="Review"
               onSubmit={handleExpenseReview}
               onCancel={() => {
@@ -395,10 +396,10 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
                 setHasUnsavedFormChanges(false)
                 setStep('menu')
               }}
-              onManual={() => {
+              onManual={(missingReceiptDate) => {
                 setReceiptCandidate(null)
                 setHasUnsavedFormChanges(false)
-                setStep('expense')
+                setStep(missingReceiptDate ? 'expense-receipt-manual-date' : 'expense')
               }}
               onDirtyChange={setHasUnsavedFormChanges}
             />
