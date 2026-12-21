@@ -17,7 +17,7 @@ vi.mock('../lib/firebase', () => ({ firebaseInitialization: { status: 'ready', s
 vi.mock('../services/firebaseAuthService', () => ({ createFirebaseAuthService: vi.fn() }))
 vi.mock('../repositories/guestAccountRepository', () => ({ getGuestDataSummary: async () => { throw Error('synthetic unavailable summary') } }))
 vi.mock('../state/useRecords', () => ({ useRecords: () => ({ expenseStatus: readiness, incomeStatus: readiness, exerciseStatus: readiness, drafts: draft ? [{ status: 'draft' }] : [] }) }))
-vi.mock('../state/useUserSettings', () => ({ useUserSettings: () => ({ status: readiness }) }))
+vi.mock('../state/useUserSettings', () => ({ useUserSettings: () => ({ status: settingsSlow ? 'loading' : readiness }) }))
 vi.mock('../privacy/usePrivacyLock', () => ({ usePrivacyLock: () => ({ ...unlockedPrivacyLock, locked }) }))
 vi.mock('../components/account/ThemeSettings', () => ({ ThemeSettings: () => null }))
 vi.mock('../components/account/PrivacyLockSettings', () => ({ PrivacyLockSettings: () => null }))
@@ -31,6 +31,7 @@ let observer: AuthObserver
 let launch: GenesisLaunchSession
 let readiness: 'loaded' | 'loading' | 'error'
 let locked: boolean, draft: boolean, pwaUpdate: boolean
+let settingsSlow = false
 let reduced: boolean
 const sessionDescriptor = Object.getOwnPropertyDescriptor(window, 'sessionStorage')!
 const localDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')!
@@ -95,6 +96,17 @@ describe('Genesis application startup', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => new Promise(() => undefined))
     return url
   }
+
+  it('does not wait for unrelated settings on a protected restored launch', () => {
+    mockProtectedBoot()
+    settingsSlow = true
+    try {
+      const view = render(tree()); observe(google); advance()
+      expect(boot()?.querySelector('video')).toBeTruthy()
+      settingsSlow = false; view.rerender(tree()); advance()
+      expect(document.querySelectorAll('video')).toHaveLength(1)
+    } finally { settingsSlow = false }
+  })
 
   const owner = { ...google, uid: 'synthetic-owner', email: 'owner@example.invalid' }
   it.each([guest, google, owner])('defers protected video until the restored $uid workspace is ready', (identity) => {

@@ -1,3 +1,4 @@
+import { traceBoot } from './bootDiagnostics'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { BootAuthSession } from './bootAuthSession'
 import { BootAnimationContext } from './bootContext'
@@ -39,6 +40,7 @@ export function GenesisBootProvider({ children, ready, blocked = false, authSess
       if (!entry.current.home || !isBootHomeEntry(window.location) || !enabled ||
         prefersReducedBootMotion() || document.visibilityState === 'hidden') return
       if (authSession?.kind === 'sign-in') {
+        traceBoot('sign-in')
         markBootSeen()
         setPlayback({ id: ++sequence.current, reduced: false, session: authSession })
       } else if (claimAutomaticBoot()) setPlayback({ id: ++sequence.current, reduced: false, session: authSession })
@@ -104,6 +106,7 @@ export function GenesisBootProvider({ children, ready, blocked = false, authSess
       // Let the existing Account dialog finish closing before moving focus.
       replayTimer.current = setTimeout(() => {
         replayTimer.current = null
+        traceBoot('replay')
         markBootSeen()
         setPlayback({ id: ++sequence.current, reduced: prefersReducedBootMotion(), session: authSession, replay: true })
       }, 180)
