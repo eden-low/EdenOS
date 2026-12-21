@@ -1,4 +1,5 @@
-import { Component, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { traceBoot } from './bootDiagnostics'
+import { Component, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useArtworkUrl } from '../experience/useArtworkUrl'
 import { longniangBootUrl } from '../experience/experienceMedia'
@@ -18,9 +19,10 @@ type SequenceProps = { reduced: boolean; onFinish: () => void; replay?: boolean 
 function Sequence({ reduced, onFinish, replay = false }: SequenceProps) {
   const [stage, setStage] = useState<Stage>(reduced ? 'welcome' : 'genesis')
   const [source] = useState(() => reduced ? undefined : longniangBootUrl(
-    window.matchMedia?.('(max-width: 767px), (max-width: 950px) and (pointer: coarse)').matches ?? window.innerWidth < 768,
+    window.innerHeight >= window.innerWidth,
   ))
-  const videoUrl = useArtworkUrl(source)
+  const artworkFailed = useCallback(() => { traceBoot(navigator.onLine === false ? 'offline' : 'artwork-failed'); onFinish() }, [onFinish])
+  const videoUrl = useArtworkUrl(source, artworkFailed)
   const [videoPlaying, setVideoPlaying] = useState(false)
   const playing = useRef(false)
   const video = useRef<HTMLVideoElement>(null)
@@ -36,15 +38,25 @@ function Sequence({ reduced, onFinish, replay = false }: SequenceProps) {
   }, [])
 
   useEffect(() => {
+    if (!source) { traceBoot('no-video'); return }
+    // 鉴权、下载 Blob 与解码共用首帧预算，URL 到达不会重置截止时间。
+    const timer = window.setTimeout(() => {
+      if (!playing.current) { traceBoot('deadline'); onFinish() }
+    }, replay ? 3500 : 1800)
+    return () => window.clearTimeout(timer)
+  }, [source, replay, onFinish])
+
+  useEffect(() => {
     const player = video.current
     if (!player || !videoUrl) return
     let active = true
-    const startupDeadline = window.setTimeout(() => {
-      if (!playing.current) onFinish()
-    }, replay ? 3500 : 1800)
-    player.playbackRate = replay ? 1 : 1.25
-    void player.play().catch(() => { if (active) onFinish() })
-    return () => { active = false; window.clearTimeout(startupDeadline) }
+    const rejected = () => { if (active) { traceBoot('play-rejected'); onFinish() } }
+    try {
+      player.muted = true
+      player.playbackRate = replay ? 1 : 1.25
+      void player.play().catch(rejected)
+    } catch { rejected() }
+    return () => { active = false }
   }, [onFinish, replay, videoUrl])
 
   useEffect(() => {
@@ -88,12 +100,12 @@ function Sequence({ reduced, onFinish, replay = false }: SequenceProps) {
       playsInline
       preload="none"
       aria-hidden="true"
-      onPlaying={() => { playing.current = true; setVideoPlaying(true) }}
+      onPlaying={() => { traceBoot('playing'); playing.current = true; setVideoPlaying(true) }}
       onEnded={onFinish}
-      onError={onFinish}
+      onError={() => { traceBoot('media-error'); onFinish() }}
     />}
     <header className="genesis-masthead" aria-hidden="true"><span>EDEN OS</span><span>YOUR PERSONAL UNIVERSE</span></header>
-    <button ref={skip} type="button" className="genesis-skip" onClick={onFinish}>Skip <span aria-hidden="true">↗</span></button>
+    <button ref={skip} type="button" className="genesis-skip" onClick={() => { traceBoot('skip'); onFinish() }}>Skip <span aria-hidden="true">↗</span></button>
     <div className="genesis-center">
       <div className="genesis-art" aria-hidden="true">
         <div className="genesis-halo" />

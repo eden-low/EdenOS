@@ -1,3 +1,4 @@
+import { traceBoot } from './bootDiagnostics'
 import { sceneMediaPolicy } from '../experience/experienceMedia'
 import type { BootAuthSession } from './bootAuthSession'
 import { bootSessionKey, isBootHomeEntry, markBootSeen, prefersReducedBootMotion, readBootPreference } from './bootStorage'
@@ -56,6 +57,8 @@ export function isFreshGenesisLaunch(signals: GenesisLaunchSignals): boolean {
 
 /** Document-lifetime visual state only. Never reads or changes a Firebase user. */
 export class GenesisLaunchSession {
+  private workspaceReady = false
+  private awaySince: number | null = null
   private decided = false
   private played = false
   private visible = false
@@ -74,29 +77,72 @@ export class GenesisLaunchSession {
     this.listeners.forEach((listener) => listener())
   }
   start = () => {
-    // 私有视频要等工作区登录、解锁并就绪，届时由 suppressWelcome 触发同一次启动判断。
+    // 私有视频要等工作区登录并就绪，届时由 suppressWelcome 触发同一次启动判断。
     if (sceneMediaPolicy()?.access !== 'protected') this.begin()
+    else if (!this.decided) traceBoot('wait-workspace')
   }
   private begin() {
     if (this.decided) return
     this.decided = true
-    if (this.blocked || this.pending || this.status === 'error' || !isFreshGenesisLaunch(this.signals) ||
-      !isBootHomeEntry(location) || !readBootPreference() || prefersReducedBootMotion() || document.visibilityState === 'hidden') return
+    if (this.blocked || this.pending || this.status === 'error') return traceBoot('auth')
+    if (!this.signals.home) return traceBoot('not-home')
+    if (this.signals.navigation === 'reload') return traceBoot('reload')
+    if (this.signals.discarded || this.signals.navigation === 'back_forward') return traceBoot('history-restore')
+    if (!isFreshGenesisLaunch(this.signals)) return traceBoot('not-fresh')
+    if (!this.allowed()) return
+    traceBoot('cold')
     this.played = true
     markBootSeen()
     this.publish(true)
   }
+  private allowed() {
+    if (!isBootHomeEntry(location)) return traceBoot('not-home')
+    if (!readBootPreference()) return traceBoot('disabled')
+    if (prefersReducedBootMotion()) return traceBoot('reduced-motion')
+    if (document.visibilityState !== 'visible') return traceBoot('hidden')
+    return true
+  }
+  setWorkspaceReady(ready: boolean) { this.workspaceReady = ready }
+  // 只认同一独立窗口实际离开前台的时间，不跨刷新、不从存储猜测。
+  hide = () => {
+    if (!this.decided || this.visible) traceBoot('hidden')
+    this.dismiss()
+    if (!this.signals.standalone || !this.signals.home) return
+    if (!this.workspaceReady || this.pending || this.status !== 'authenticated' || !isBootHomeEntry(location) || workspaceBusy()) {
+      this.awaySince = null
+      return traceBoot('busy')
+    }
+    this.awaySince ??= Date.now()
+  }
+  resume = (returnedAt: number) => {
+    if (document.visibilityState !== 'visible' || this.awaySince === null) return
+    const elapsed = returnedAt - this.awaySince
+    this.awaySince = null
+    if (elapsed <= 30 * 60_000) return traceBoot('short-return')
+    if (!this.workspaceReady || this.blocked || this.pending || this.status !== 'authenticated' || workspaceBusy()) return traceBoot('busy')
+    if (!this.allowed()) return
+    traceBoot('long-return')
+    this.publish(true)
+  }
+  interrupt(reason: Parameters<typeof traceBoot>[0]) {
+    if (!this.decided || this.visible || this.awaySince !== null) traceBoot(reason)
+    this.awaySince = null
+    this.dismiss()
+  }
   dismiss = () => { this.decided = true; this.publish(false) }
   reportAuth(status: string, pending: boolean, session: BootAuthSession | null) {
-    if (status === 'error' || pending || (status === 'unauthenticated' && this.status === 'authenticated')) this.dismiss()
+    if (status === 'error' || pending || (status === 'unauthenticated' && this.status === 'authenticated')) this.interrupt('auth')
     // Cross-tab/auth-observer account changes need not have a local pending
     // action. Yield the old startup visual before a new session's welcome.
-    if (status === 'authenticated' && session && this.firstAuth && session !== this.firstAuth) this.dismiss()
+    if (status === 'authenticated' && session && this.firstAuth && session !== this.firstAuth) this.interrupt('auth')
     this.status = status
     this.pending = pending
     if (status === 'authenticated' && !pending && session && !this.firstAuth) this.firstAuth = session
   }
-  reportBlocked(blocked: boolean) { this.blocked = blocked; if (blocked) this.dismiss() }
+  reportBlocked(blocked: boolean, reason: 'draft' | 'data-error' | 'update' = 'data-error') {
+    this.blocked = blocked
+    if (blocked) this.interrupt(reason)
+  }
   suppressWelcome(session: BootAuthSession | null): boolean {
     // An already-ready auth tree can register its frame first. Resolve startup
     // on that same (post-StrictMode-cleanup) frame before authorizing a welcome.
@@ -105,6 +151,12 @@ export class GenesisLaunchSession {
     // already welcomed if this launch played, even if Skip/interruption ended it.
     return session?.kind === 'restored' || (!!session && this.played && session === this.firstAuth)
   }
+}
+
+function workspaceBusy() {
+  return document.fullscreenElement || document.querySelector(
+    'dialog[open], [role="dialog"], [role="alertdialog"], [aria-busy="true"], video, audio, iframe, input:focus, textarea:focus, select:focus, [contenteditable="true"]',
+  )
 }
 
 const documents = new WeakMap<Document, GenesisLaunchSession>()
