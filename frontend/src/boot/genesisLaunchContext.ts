@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import type { BootAuthSessions } from './bootAuthSession'
 import type { GenesisLaunchSession } from './genesisLaunchSession'
 
@@ -12,13 +12,17 @@ export function useGenesisLaunchAuth(status: string, sessions: BootAuthSessions)
   useLayoutEffect(() => { launch?.reportAuth(status, snapshot.pending, snapshot.session) }, [launch, status, snapshot])
 }
 
-export function useGenesisLaunchBlock(blocked: boolean, privacyLocked = false) {
+export function useGenesisLaunchBlock(reason: 'data-error' | 'update' | 'draft' | null, privacyLocked: boolean, ready: boolean) {
   const launch = useGenesisLaunch()
-  // An existing device lock masks money independently of the startup visual.
-  // Once unlocked, a later lock is an interruption, never a startup exception.
-  const initialLock = useRef(privacyLocked)
+  // 初始遮罩只隐藏金额。首次解锁后的重新上锁仍会中断正在播放的动画。
+  const [initialMask, setInitialMask] = useState(privacyLocked)
+  if (initialMask && !privacyLocked) setInitialMask(false)
+  const relocked = privacyLocked && !initialMask
   useLayoutEffect(() => {
-    if (!privacyLocked) initialLock.current = false
-    launch?.reportBlocked(blocked || (privacyLocked && !initialLock.current))
-  }, [launch, blocked, privacyLocked])
+    launch?.reportBlocked(!!reason, reason ?? undefined)
+    launch?.setWorkspaceReady(ready && !reason)
+    if (relocked && launch?.getSnapshot()) launch.interrupt('lock')
+    return () => launch?.setWorkspaceReady(false)
+  }, [launch, reason, privacyLocked, ready, relocked])
+  return !!reason || relocked || (!launch && privacyLocked)
 }

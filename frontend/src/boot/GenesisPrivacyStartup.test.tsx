@@ -1,3 +1,4 @@
+import * as media from '../experience/experienceMedia'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode, useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -95,6 +96,7 @@ describe('cold Genesis startup with the real financial lock', () => {
     if (end === 'skip') fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
     else advance(7000)
     expect(boot()).toBeNull(); masked()
+    advance(16)
     vi.useRealTimers()
     act(() => privacy.requestUnlock())
     const input = screen.getByLabelText('PIN')
@@ -129,4 +131,55 @@ describe('cold Genesis startup with the real financial lock', () => {
     dataStatus = 'loaded'; updateAvailable = false
     view.rerender(tree()); advance(10000); expect(boot()).toBeNull()
   })
+})
+
+it.each([true, false])('waits for restored auth and plays protected video once with PIN=%s', pin => {
+  if (!pin) localStorage.removeItem(privacyLockStorageKey)
+  vi.spyOn(media, 'sceneMediaPolicy').mockReturnValue({ schema: 1, version: 'test', access: 'protected', files: {} as NonNullable<ReturnType<typeof media.sceneMediaPolicy>>['files'] })
+  const source = vi.spyOn(media, 'longniangBootUrl').mockReturnValue('/protected.mp4')
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  launch = new GenesisLaunchSession({ ...fresh, marker: 'seen' })
+  render(tree()); advance(5000)
+  expect(source).not.toHaveBeenCalled()
+  restore(); advance(16)
+  expect(boot()?.querySelector('video')).toBeTruthy()
+  if (pin) masked()
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+  restore(); advance(8000)
+  expect(boot()).toBeNull()
+  if (pin) masked()
+})
+
+it.each([30, 31])('checks the standalone return threshold at %i minutes while masked', minutes => {
+  render(tree()); restore(); advance(20)
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  fireEvent(document, new Event('visibilitychange'))
+  advance(minutes * 60_000)
+  visibility.mockReturnValue('visible')
+  fireEvent(document, new Event('visibilitychange')); advance(20)
+  expect(!!boot()).toBe(minutes > 30); masked()
+  advance(8000); fireEvent(document, new Event('visibilitychange')); advance(20)
+  expect(boot()).toBeNull(); masked()
+})
+
+it.each(['pin', 'capture', 'camera', 'editing', 'audio', 'update', 'navigation', 'interaction'])('does not cover %s on a long return', kind => {
+  const view = render(tree()); restore(); advance(20)
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  fireEvent(document, new Event('visibilitychange'))
+  advance(31 * 60_000)
+  const el = document.createElement(kind === 'camera' ? 'video' : kind === 'audio' ? 'audio' : 'input')
+  document.body.append(el)
+  try {
+    if (kind === 'pin') act(() => privacy.requestUnlock())
+    if (kind === 'editing') el.focus()
+    if (kind === 'capture') el.setAttribute('role', 'dialog')
+    if (kind === 'update') { updateAvailable = true; view.rerender(tree()) }
+    if (kind === 'navigation') window.history.replaceState(null, '', '/anime')
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    if (kind === 'interaction') fireEvent.pointerDown(document)
+    advance(20); expect(boot()).toBeNull(); masked()
+  } finally { el.remove() }
 })
