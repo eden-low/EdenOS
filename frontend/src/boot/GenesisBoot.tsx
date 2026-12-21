@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { sceneMediaPolicy } from '../experience/experienceMedia'
 import { useRecords } from '../state/useRecords'
 import { useUserSettings } from '../state/useUserSettings'
 import { usePwaUpdate } from '../pwa/usePwaUpdate'
@@ -14,13 +15,16 @@ export function GenesisBoot({ children }: { children: ReactNode }) {
   const pwa = usePwaUpdate()
   const privacy = usePrivacyLock()
   const auth = useBootAuthState()
-  const statuses = [records.expenseStatus, records.incomeStatus, records.exerciseStatus, settings.status]
-  const interrupted = statuses.includes('error') || pwa.updateAvailable || records.drafts.some((draft) => draft.status === 'draft')
-  const blocked = interrupted || privacy.locked
-  useGenesisLaunchBlock(interrupted, privacy.locked)
+  const statuses = [records.expenseStatus, records.incomeStatus, records.exerciseStatus]
+  const reason = statuses.includes('error') || settings.status === 'error' ? 'data-error' : pwa.updateAvailable ? 'update'
+    : records.drafts.some((draft) => draft.status === 'draft') ? 'draft' : null
+  // 受保护视频只依赖登录凭据，偏好来自本机。设置订阅较慢时仍允许启动，错误仍优先。
+  const settingsReady = settings.status === 'loaded' || sceneMediaPolicy()?.access === 'protected'
+  const ready = !auth.pending && settingsReady && statuses.every((status) => status === 'loaded')
+  const blocked = useGenesisLaunchBlock(reason, privacy.locked, ready)
   return <GenesisBootProvider
     authSession={auth.session}
-    ready={!auth.pending && statuses.every((status) => status === 'loaded')}
+    ready={ready}
     blocked={blocked}
   >{children}</GenesisBootProvider>
 }
