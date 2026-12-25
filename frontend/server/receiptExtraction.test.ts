@@ -107,6 +107,13 @@ describe('two-model receipt router', () => {
     expect(source.extract).toHaveBeenLastCalledWith(input, 'gemini-2.5-flash')
   })
 
+  it('makes exactly one attempt on a recoverable model error during single-attempt acceptance', async () => {
+    const error = apiError(404)
+    const source = provider(error, receipt)
+    await expect(extractReceipt(source, input, models, undefined, { singleAttempt: true })).rejects.toBe(error)
+    expect(source.extract).toHaveBeenCalledExactlyOnceWith(input, models.primary)
+  })
+
   it.each([Object.assign(new Error('quota'), { code: 'RESOURCE_EXHAUSTED' }), new TypeError('fetch failed'),
     ...[408, 429, 500, 502, 503, 504, 520].map(apiError)])('never falls back after quota, timeout or unknown network outcome', async (error) => {
     const source = provider(error, receipt)

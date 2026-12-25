@@ -4,7 +4,10 @@ import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReceiptOcrDependencies } from './receiptOcrHandler'
+import { createReceiptOcrHandler as createRawReceiptHandler } from './receiptOcrHandler'
 import { createTimedImageHandler as createReceiptOcrHandler } from './testSupport/timedImageHandler'
+import { createImageRequestTime } from './imageAiTiming'
+import { createImageAiTimingTrace } from './imageAiTimingTrace'
 
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2])
 
@@ -72,6 +75,40 @@ describe('receipt OCR endpoint', () => {
     expect((await handler(request('valid', new Uint8Array([1, 2, 3])))).status).toBe(400)
     expect((await handler(request('valid', png, 'text/plain'))).status).toBe(415)
     expect(deps.extract).not.toHaveBeenCalled()
+  })
+
+  it('fails closed before budget admission if an acceptance grant is missing or invalid', async () => {
+    const deps = dependencies()
+    const budget = vi.spyOn(deps, 'getBudget')
+    const handler = createRawReceiptHandler(deps)
+    const value = request()
+    value.headers.set('X-EdenOS-Receipt-Single-Attempt', 'v1')
+    expect((await handler(value, createImageRequestTime(() => 30000))).status).toBe(403)
+    const invalid = request()
+    invalid.headers.set('X-EdenOS-Receipt-Single-Attempt', 'v2')
+    expect((await handler(invalid, createImageRequestTime(() => 30000), createImageAiTimingTrace(randomUUID()))).status).toBe(403)
+    expect(budget).not.toHaveBeenCalled()
+    expect(deps.extract).not.toHaveBeenCalled()
+  })
+
+  it('honors a validated single-attempt grant only in staging', async () => {
+    const deps = dependencies()
+    const context = deps.getBudget()
+    const admit = vi.spyOn(context.budget, 'admit')
+    const handler = createRawReceiptHandler(deps)
+    const value = () => {
+      const valid = request()
+      valid.headers.set('X-EdenOS-Receipt-Single-Attempt', 'v1')
+      return valid
+    }
+    const run = () => handler(value(), createImageRequestTime(() => 30000), createImageAiTimingTrace(randomUUID()))
+    deps.getBudget = () => context
+    expect((await run()).status).toBe(403)
+    expect(admit).not.toHaveBeenCalled()
+    deps.getBudget = () => ({ ...context, scope: 'staging' })
+    expect((await run()).status).toBe(200)
+    expect(deps.extract).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.anything(), { singleAttempt: true })
+    expect(admit).toHaveBeenCalledOnce()
   })
 })
 
