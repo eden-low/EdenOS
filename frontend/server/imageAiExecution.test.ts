@@ -32,6 +32,61 @@ describe('single permit and actual SDK transport', () => {
     ['Batch', createGeminiBatchTransactionProvider(syntheticKey)],
   ] as const
 
+  it('blocks a different trial model and all fallback attempts before another debit or provider callback', async () => {
+    const policy = testImagePolicy()
+    policy.scopes.staging.allowedUids = ['alice']
+    store.docs.set(guardPath('policy'), { ...policy })
+    const budget = createImageAiBudget(store)
+    const admit = vi.spyOn(budget, 'admit'), fallback = vi.spyOn(budget, 'start')
+    const execution = createImageExecution(budget, { uid: 'alice', scope: 'staging', operation: 'receipt-ocr',
+      receiptTrial: true, key: store.now + '.' + randomUUID(), bodyHash: 'synthetic' }, createImageRequestTime(() => 30000)!)
+    const run = vi.fn(async () => 'synthetic')
+    await expect(execution.attempt('gemini-3.6-flash', run)).rejects.toMatchObject({ code: 'request-conflict' })
+    expect(admit).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    await expect(execution.attempt('gemini-3.5-flash-lite', run)).resolves.toBe('synthetic')
+    await expect(execution.attempt('gemini-3.5-flash-lite', run)).rejects.toMatchObject({ code: 'request-conflict' })
+    await expect(execution.attempt('gemini-3.6-flash', run)).rejects.toMatchObject({ code: 'request-conflict' })
+    expect(run).toHaveBeenCalledOnce()
+    expect(admit).toHaveBeenCalledOnce()
+    expect(fallback).not.toHaveBeenCalled()
+    await execution.finish('done')
+    expect(ledgers()).toMatchObject([{ state: 'done', started: 1, reserved: 0, lastModel: 'gemini-3.5-flash-lite' }])
+  })
+
+  it.each([0, 999, NaN])('refuses an expired, insufficient or invalid trial window before any debit (%d)', async left => {
+    const budget = createImageAiBudget(store)
+    const admit = vi.spyOn(budget, 'admit')
+    const run = vi.fn()
+    const execution = createImageExecution(budget, { uid: 'alice', scope: 'staging', operation: 'receipt-ocr',
+      receiptTrial: true, receiptTrialUntilMs: Date.now() + left, key: store.now + '.' + randomUUID(),
+      bodyHash: 'synthetic' }, createImageRequestTime(() => 30000)!)
+    await expect(execution.attempt('gemini-3.5-flash-lite', run)).rejects.toMatchObject({ code: 'ai-timeout' })
+    expect(admit).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    expect(store.writes).toBe(0)
+  })
+
+  it('rechecks trial expiry at SDK fetch and closes the unused permit after a delayed dispatch', async () => {
+    vi.useFakeTimers()
+    const policy = testImagePolicy()
+    policy.scopes.staging.allowedUids = ['alice']
+    store.docs.set(guardPath('policy'), { ...policy })
+    const deadline = Date.now() + 2000
+    const execution = createImageExecution(createImageAiBudget(store), { uid: 'alice', scope: 'staging',
+      operation: 'receipt-ocr', receiptTrial: true, receiptTrialUntilMs: deadline,
+      key: store.now + '.' + randomUUID(), bodyHash: 'synthetic' }, createImageRequestTime(() => 30000)!)
+    vi.stubGlobal('fetch', vi.fn())
+    await expect(execution.attempt('gemini-3.5-flash-lite', options => {
+      vi.setSystemTime(deadline)
+      return options.fetch(transportUrl)
+    })).rejects.toMatchObject({ code: 'ai-timeout' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await execution.finish('failed')).toBe('not-sent')
+    expect(ledgers()).toMatchObject([{ state: 'failed', started: 1, terminalOutcome: 'not-sent' }])
+    expect(store.docs.get(guardPath('leases'))?.slots).toEqual([])
+  })
+
   it.each(providers)('%s never retries after native fetch fails or logs its error text', async (_kind, provider) => {
     const transport = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('sensitive synthetic text', {
       cause: { code: 'UND_ERR_SOCKET' },

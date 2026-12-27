@@ -2,7 +2,7 @@ import { ImageAiError } from './imageAiBudget'
 import type { ImageAiTimingTrace } from './imageAiTimingTrace'
 
 // Keep time for accounting and the platform response within the browser's existing request window.
-const platformMarginMs = 5000, settlementMs = 4000, maximumResponseMs = 45000
+const platformMarginMs = 5000, settlementMs = 4000
 export function remainingUntil(deadline: number): () => number {
   const monotonicEnd = performance.now() + (deadline - Date.now())
   return () => Math.min(deadline - Date.now(), monotonicEnd - performance.now())
@@ -13,7 +13,9 @@ export interface ImageRequestTime {
 }
 
 /** 仅接受服务端原生 context；单调时钟使回拨或增长的样本不能延长入场预算。 */
-export function createImageRequestTime(readRemaining?: () => number, trace?: ImageAiTimingTrace): ImageRequestTime | null {
+export function createImageRequestTime(readRemaining?: () => number, trace?: ImageAiTimingTrace, hybridReceipt = false): ImageRequestTime | null {
+  // 约 30 秒无响应的 Gateway 风险独立于 Lambda 上限。25 秒是应用软上限，不保证端到端时长。
+  const maximumResponseMs = hybridReceipt ? 25000 : 45000
   const entered = performance.now()
   function read(): number | null {
     try {

@@ -40,6 +40,7 @@ export function createGeminiFitnessProvider(apiKey: string) {
       config: { responseMimeType: 'application/json', responseJsonSchema: schema,
         abortSignal: options?.signal, httpOptions: { retryOptions: { attempts: 1 }, fetch: options?.fetch } },
     })
+    options?.markSdkDecoded?.(response.usageMetadata)
     try { return response.text ? JSON.parse(response.text) as unknown : null } catch { return null }
   }
 }

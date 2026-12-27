@@ -50,6 +50,7 @@ export function createGeminiBatchTransactionProvider(apiKey: string) {
         abortSignal: options?.signal, httpOptions: { retryOptions: { attempts: 1 }, fetch: options?.fetch },
       },
     })
+    options?.markSdkDecoded?.(response.usageMetadata)
     try { return response.text ? JSON.parse(response.text) as unknown : null } catch { return null }
   }
 }

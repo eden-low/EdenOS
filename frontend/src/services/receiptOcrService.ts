@@ -28,16 +28,23 @@ const serverCodes = new Set<ReceiptOcrErrorCode>([
   ...imageAiCodes, 'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
 ])
 
-export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?: ImageAiRequestMode): Promise<ReceiptCandidate> {
+export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?: ImageAiRequestMode, expectedUid?: string): Promise<ReceiptCandidate> {
   if (firebaseInitialization.status !== 'ready') throw new ReceiptOcrError('auth')
-  const user = firebaseInitialization.services.auth.currentUser
-  if (!user) throw new ReceiptOcrError('auth')
+  const auth = firebaseInitialization.services.auth
+  const user = auth.currentUser
+  if (!user || (expectedUid !== undefined && (user.uid !== expectedUid || user.isAnonymous))) throw new ReceiptOcrError('auth')
 
   let response: ImageAiResponse
   try {
-    response = await requestImageAi('receipt-ocr', image, user, signal, mode)
+    const identity = { uid: user.uid, async getIdToken() {
+      const token = await user.getIdToken()
+      if (auth.currentUser !== user || (expectedUid !== undefined && user.isAnonymous)) throw new ReceiptOcrError('auth')
+      return token
+    } }
+    response = await requestImageAi('receipt-ocr', image, identity, signal, mode)
+    if (auth.currentUser !== user) throw new ReceiptOcrError('auth')
   } catch (error) {
-    if (signal?.aborted) throw error
+    if (signal?.aborted || error instanceof ReceiptOcrError) throw error
     throw new ReceiptOcrError(error instanceof ImageAiTransportTimeout ? 'ai-timeout' : 'network')
   }
 

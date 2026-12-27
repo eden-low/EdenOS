@@ -1,3 +1,6 @@
+import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName } from '../../shared/receiptTrial'
+import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
+
 export const imageAiMessages = {
   'ai-forbidden': 'Image AI is available to approved Google accounts. You can enter this manually.',
   'ai-disabled': 'Image AI is currently unavailable. You can enter this manually.',
@@ -22,6 +25,18 @@ export interface ImageAiResponse {
   retryAfter?: number; requestState?: ImageAiRequestState
 }
 export class ImageAiTransportTimeout extends Error {}
+
+// Only send bounded, integer Performance measures on the synthetic Staging trial.
+function trialHeaders() {
+  const headers: Record<string, string> = { [receiptTrialHeader]: receiptTrialName }
+  for (const stage of ['preprocessing', 'eligibility']) {
+    const last = performance.getEntriesByName?.('eden:receipt:' + stage, 'measure').at(-1)
+    if (last && Number.isFinite(last.duration) && last.duration >= 0 && last.duration <= 60000) {
+      headers['x-edenos-' + stage + '-ms'] = String(Math.round(last.duration))
+    }
+  }
+  return headers
+}
 
 export function imageAiFailureMessage(failure: { code: string; requestState?: ImageAiRequestState; status?: number }) {
   if (failure.code === 'provider-unknown' && failure.status === 504) {
@@ -49,6 +64,12 @@ export async function requestImageAi(operation: string, image: Blob,
   user: { uid: string; getIdToken(): Promise<string> }, parentSignal?: AbortSignal,
   mode: ImageAiRequestMode = 'retry'): Promise<ImageAiResponse> {
   if (!user.uid) throw new Error('Missing image request identity')
+  if (stagingBuildInfo) {
+    const denied = { ok: false, status: 403, value: { code: 'ai-forbidden' } }
+    if (operation !== 'receipt-ocr' || !globalThis.crypto?.subtle) return denied
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await image.arrayBuffer()))
+    if (!matchesTrialReceipt(image.type, image.size, Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''))) return denied
+  }
   let partition = requestKeys.get(image)
   if (!partition) { partition = new Map(); requestKeys.set(image, partition) }
   const identity = `${user.uid}\0${operation}`
@@ -73,8 +94,9 @@ export async function requestImageAi(operation: string, image: Blob,
       if (controller.signal.aborted) throw new DOMException('Image request interrupted', 'AbortError')
       const body = new FormData(); body.append('image', image, operation)
       const response = await fetch(`/.netlify/functions/${operation}`, {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key },
-        body, cache: 'no-store', signal: controller.signal,
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
+          ...(stagingBuildInfo ? trialHeaders() : {}) },
+        body, cache: 'no-store', redirect: 'error', signal: controller.signal,
       })
       const requestState = requestStates.find(state => state === response.headers.get('X-Image-AI-Request-State'))
       const retryAfter = parseImageAiRetryAfter(response.headers.get('Retry-After'))

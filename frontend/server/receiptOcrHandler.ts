@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName, receiptTrialEnd } from '../shared/receiptTrial'
+import { imageAiBuildScope, imageAiReceiptTrialStart } from './imageAiBuildContext'
 import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptExtraction'
 import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageRequestState, type ImageScope } from './imageAiBudget'
 import { createImageExecution, imageAiErrorType, until, type ImageExecution } from './imageAiExecution'
@@ -51,6 +53,14 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (!identity) return json(401, { code: 'auth' })
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
         if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
+        const trial = imageAiBuildScope === 'staging'
+        const trialUntil = trial ? receiptTrialEnd(imageAiReceiptTrialStart) : null
+        // This Staging release allows only the time-bound synthetic receipt trial.
+        // A marker is not authorization. Google verification and transactional admission still apply.
+        if (trial && (operation !== 'receipt-ocr' || request.headers.get(receiptTrialHeader) !== receiptTrialName ||
+          !trialUntil)) {
+          return json(403, { code: 'ai-forbidden' })
+        }
         if (trace) trace.requestMs.bodyStart = trace.elapsedMs()
         stage = 'body'
         const key = request.headers.get('Idempotency-Key') ?? ''
@@ -70,12 +80,21 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const imageDeadline = requestTime.deadline('model', true)
         const bytes = new Uint8Array(await until(image.arrayBuffer(), imageDeadline)), mimeType = imageType(bytes)
         if (!mimeType || mimeType !== image.type) return json(400, { code: 'invalid' })
+        const imageDigest = digest(bytes)
+        if (trial && !matchesTrialReceipt(mimeType, bytes.byteLength, imageDigest)) return json(403, { code: 'ai-forbidden' })
         if (trace) trace.requestMs.bodyEnd = trace.elapsedMs()
         stage = 'extraction'
         const { budget, scope } = dependencies.getBudget()
         execution = createImageExecution(budget, { uid: identity.uid, scope, operation, key,
-          bodyHash: digest(`${mimeType}\0${digest(bytes)}`), correlation }, requestTime, trace)
+          bodyHash: digest(`${mimeType}\0${imageDigest}`), correlation,
+          ...(trialUntil ? { receiptTrial: true, receiptTrialUntilMs: trialUntil } : {}) }, requestTime, trace)
         const result = await dependencies.extract({ image: bytes, mimeType }, execution)
+        if (trial && trace && result && typeof result === 'object') {
+          const fields = result as Partial<ReceiptExtractionResult>
+          trace.trialMerchantMatch = fields.merchant?.trim().toUpperCase() === 'SYNTHETIC CAFE'
+          trace.trialAmountMatch = fields.amountSen === 1470
+          trace.trialMyrEvidence = fields.currency === 'MYR'
+        }
         if (trace) trace.requestMs.extractionEnd = trace.elapsedMs()
         outcome = 'done'
         return json(200, result)

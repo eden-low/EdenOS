@@ -35,10 +35,8 @@ vi.mock('../../services/fitnessScreenshotService', () => ({ readFitnessScreensho
 vi.mock('../../ocr/photo', async importOriginal => ({
   ...(await importOriginal<typeof import('../../ocr/photo')>()), editPhoto: vi.fn(async (blob: Blob) => blob),
 }))
-vi.mock('../../ocr/localReceipt', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../ocr/localReceipt')>()),
-  recognizeLocalReceipt,
-}))
+// 此处只测试 UI 与识别任务的生命周期。避免首次动态加载真实解析器占用等待切号的时间。
+vi.mock('../../ocr/localReceipt', () => ({ recognizeLocalReceipt }))
 
 const confirmExpenseDraft = vi.fn(async (): Promise<void> => undefined)
 const confirmExerciseDraft = vi.fn(async (): Promise<void> => undefined)
@@ -116,7 +114,8 @@ beforeEach(() => {
   confirmExerciseDraft.mockReset()
   confirmExerciseDraft.mockResolvedValue(undefined)
   readReceiptImage.mockClear()
-  recognizeLocalReceipt.mockClear()
+  // 清空上个用例尚未消费的延迟响应，避免前一个失败污染后续审阅用例。
+  recognizeLocalReceipt.mockReset()
   readFitnessScreenshot.mockClear()
   URL.createObjectURL = vi.fn(() => 'blob:receipt')
   URL.revokeObjectURL = vi.fn()
@@ -135,6 +134,18 @@ function openExerciseReview(text: string) {
 }
 
 describe('Capture prototype', () => {
+  it.each(['local-only', 'manual'])('offers workout entry without screenshot upload in %s', route => {
+    localStorage.setItem('eden:receipt-route:guest', route)
+    try {
+      render(<Harness />)
+      fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Enter fitness manually' }))
+      expect(screen.queryByLabelText('Choose fitness screenshot')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Review' })).toBeTruthy()
+      expect(readFitnessScreenshot).not.toHaveBeenCalled()
+    } finally { localStorage.removeItem('eden:receipt-route:guest') }
+  })
+
   it('publishes the actual sheet for every entry and keeps the anchor until a dirty close is confirmed', async () => {
     const publish = vi.fn()
     render(<AvatarCaptureContext.Provider value={publish}><Harness /></AvatarCaptureContext.Provider>)
@@ -382,7 +393,8 @@ describe('Receipt Capture', () => {
     })
     await screen.findByAltText('Receipt preview')
     fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
-    await waitFor(() => expect(recognizeLocalReceipt).toHaveBeenCalled())
+    await act(async () => { await vi.dynamicImportSettled() })
+    expect(recognizeLocalReceipt).toHaveBeenCalledOnce()
     const previousSignal = recognizeLocalReceipt.mock.lastCall?.[1] as AbortSignal | undefined
     rerender(renderAccount('mock-account-b'))
     expect(previousSignal?.aborted).toBe(true)
@@ -443,6 +455,7 @@ describe('Receipt Capture', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Review Expense' }))
 
     await waitFor(() => expect(screen.getByText('Edit receipt expense')).toBeTruthy())
+    expect(screen.getByText('Read on this device.')).toBeTruthy()
     expect(screen.getByLabelText('Amount').getAttribute('value')).toBe('15.90')
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
     expect(confirmExpenseDraft).not.toHaveBeenCalled()
@@ -458,8 +471,14 @@ describe('Receipt Capture', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     fireEvent.click(screen.getByRole('button', { name: 'Review' }))
     expect(screen.getByTestId('draft-category').textContent).toBe('other')
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm expense' }))
-    await waitFor(() => expect(confirmExpenseDraft).toHaveBeenCalledOnce())
+    let finish!: () => void
+    confirmExpenseDraft.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    const confirm = screen.getByRole('button', { name: 'Confirm expense' })
+    fireEvent.click(confirm)
+    fireEvent.click(confirm)
+    expect(confirmExpenseDraft).toHaveBeenCalledExactlyOnceWith('expense-draft')
+    await act(async () => finish())
+    expect(confirmExpenseDraft).toHaveBeenCalledOnce()
   })
 
   it('requires an amount when OCR totals conflict and cleans up on discard', async () => {

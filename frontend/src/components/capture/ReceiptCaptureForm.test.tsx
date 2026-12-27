@@ -1,8 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReceiptOcrError } from '../../services/receiptOcrService'
-import { prepareCaptureImage } from '../../ocr/photo'
+import { editPhoto, prepareCaptureImage } from '../../ocr/photo'
 import * as resources from '../../ocr/ocrResources'
+import { FirebaseAuthContext, type FirebaseSession } from '../../state/firebaseAuthContextDefinition'
+import { checkReceiptAccess } from '../../services/receiptAccess'
+import { recognizeLocalReceipt, type LocalReceipt } from '../../ocr/localReceipt'
 import { ReceiptCaptureForm } from './ReceiptCaptureForm'
 
 const { readReceiptImage } = vi.hoisted(() => ({
@@ -12,12 +15,31 @@ vi.mock('../../services/receiptOcrService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../services/receiptOcrService')>(), readReceiptImage,
 }))
 
+vi.mock('../../services/receiptAccess', () => ({ checkReceiptAccess: vi.fn(async () => true) }))
+vi.mock('../../ocr/photo', async original => ({
+  ...await original<typeof import('../../ocr/photo')>(), editPhoto: vi.fn(async blob => blob),
+}))
+vi.mock('../../ocr/localReceipt', () => ({ recognizeLocalReceipt: vi.fn() }))
+const account = { uid: 'synthetic', isAnonymous: false } as FirebaseSession
+const routeKey = 'eden:receipt-route:local:synthetic'
+const partial = {
+  engine: 'tess', context: { merchant: 'SHOP', platform: 'receipt', service: 'retail', direction: 'expense' },
+  candidate: { title: 'SHOP', amountIssue: 'missing' }, confidence: 0.4, amountNeedsReview: true,
+} as LocalReceipt
+
+afterEach(() => {
+  localStorage.clear()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 const createUrl = vi.fn(() => `blob:receipt-${createUrl.mock.calls.length}`)
 const revokeUrl = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 100, height: 100, close: vi.fn() })))
   readReceiptImage.mockClear()
+  vi.mocked(checkReceiptAccess).mockClear()
+  vi.mocked(recognizeLocalReceipt).mockReset().mockResolvedValue(partial)
   createUrl.mockClear()
   revokeUrl.mockClear()
   URL.createObjectURL = createUrl
@@ -25,13 +47,15 @@ beforeEach(() => {
   vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
-function renderForm() {
+function renderForm(route?: string, session = account) {
+  if (route) localStorage.setItem(routeKey, route)
+  const onManual = vi.fn()
   const onContinue = vi.fn()
   const onDirtyChange = vi.fn()
-  const view = render(<ReceiptCaptureForm
-    onContinue={onContinue} onCancel={vi.fn()} onManual={vi.fn()} onDirtyChange={onDirtyChange}
-  />)
-  return { ...view, onContinue, onDirtyChange }
+  const view = render(<FirebaseAuthContext.Provider value={session}><ReceiptCaptureForm
+    onContinue={onContinue} onCancel={vi.fn()} onManual={onManual} onDirtyChange={onDirtyChange}
+  /></FirebaseAuthContext.Provider>)
+  return { ...view, onContinue, onDirtyChange, onManual }
 }
 
 function image(type: string) {
@@ -75,11 +99,11 @@ describe('receipt image input and lifetime', () => {
   })
 
   it.each(['image/jpeg', 'image/png'])('accepts %s uploads through the same read path', async (type) => {
-    const { onContinue } = renderForm()
+    const { onContinue } = renderForm('cloud-first')
     fireEvent.change(screen.getByLabelText('Choose receipt image'), { target: { files: [image(type)] } })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Use Gemini (cloud)' }))
-    await waitFor(() => expect(onContinue).toHaveBeenCalledWith(expect.objectContaining({ amountSen: 123 })))
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith(expect.objectContaining({ amountSen: 123 }), 'gemini'))
     expect(readReceiptImage).toHaveBeenCalledOnce()
   })
 
@@ -134,19 +158,214 @@ describe('receipt image input and lifetime', () => {
     expect(revokeUrl).toHaveBeenCalledWith('blob:receipt-3')
   })
 
-  it('keeps the image for retry after an OCR failure and offers manual entry', async () => {
+  it('keeps the image locally after an OCR failure and prevents resending even after an edit', async () => {
     readReceiptImage.mockRejectedValueOnce(new ReceiptOcrError('provider'))
-    const onManual = vi.fn()
-    render(<ReceiptCaptureForm onContinue={vi.fn()} onCancel={vi.fn()}
-      onManual={onManual} onDirtyChange={vi.fn()} />)
+    const { onManual } = renderForm('cloud-first')
     fireEvent.change(screen.getByLabelText('Choose receipt image'), { target: { files: [image('image/jpeg')] } })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Use Gemini (cloud)' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Keep this image to try again'))
+    await screen.findByText(/Gemini could not read this receipt/)
+    await screen.findByText(/Amount needs confirmation/)
+    expect(recognizeLocalReceipt).toHaveBeenCalledOnce()
     expect(screen.getByAltText('Receipt preview')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry cloud reading' }))
-    await waitFor(() => expect(readReceiptImage).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('button', { name: /Gemini|cloud/ })).toBeNull()
+    vi.mocked(editPhoto).mockResolvedValueOnce(new Blob(['cropped'], { type: 'image/jpeg' }))
+    click('Rotate')
+    await screen.findByText(/A cloud attempt was already requested/)
+    expect(screen.queryByRole('button', { name: /Gemini|cloud/ })).toBeNull()
+    expect(readReceiptImage).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
     expect(onManual).toHaveBeenCalledOnce()
+  })
+})
+
+async function chooseImage() {
+  fireEvent.change(screen.getByLabelText('Choose receipt image'), { target: { files: [image('image/png')] } })
+  await screen.findByAltText('Receipt preview')
+}
+function click(name: string) { fireEvent.click(screen.getByRole('button', { name })) }
+
+describe('hybrid receipt routing', () => {
+  it('checks access on opt-in, never on an ordinary settings visit, and isolates the local strength', async () => {
+    renderForm()
+    click('OCR & Camera')
+    expect(checkReceiptAccess).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('radio', { name: 'On-device Enhanced' }))
+    vi.mocked(checkReceiptAccess).mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole('radio', { name: /^Cloud First/ }))
+    await screen.findByText(/could not be verified/)
+    expect(localStorage.getItem(routeKey)).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /^Cloud First/ }))
+    await waitFor(() => expect(localStorage.getItem(routeKey)).toBe('cloud-first'))
+    expect(localStorage.getItem('eden:ocr-mode:local:synthetic')).toBe('enhanced')
+    expect(readReceiptImage).not.toHaveBeenCalled()
+  })
+
+  it('does not offer Guest a cloud upload even with an old stored preference', async () => {
+    renderForm('cloud-first', { ...account, isAnonymous: true })
+    await chooseImage()
+    click('OCR & Camera')
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^Cloud First/ }).disabled).toBe(true)
+    expect(screen.queryByText('Use Gemini (cloud)')).toBeNull()
+    expect(checkReceiptAccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps Smart local until an incomplete read and explicit permission', async () => {
+    renderForm()
+    await chooseImage()
+    expect(screen.queryByText('Use Gemini (cloud)')).toBeNull()
+    click('Read On Device')
+    await screen.findByText(/Amount needs confirmation/)
+    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    click('Use Gemini (cloud)')
+    expect(checkReceiptAccess).not.toHaveBeenCalled()
+    expect(readReceiptImage).not.toHaveBeenCalled()
+    click('Use Gemini (cloud)')
+    await waitFor(() => expect(readReceiptImage).toHaveBeenCalledOnce())
+  })
+
+  it('opens edit directly only with complete trustworthy Smart results', async () => {
+    const { onContinue } = renderForm()
+    await chooseImage()
+    vi.mocked(recognizeLocalReceipt).mockResolvedValueOnce({
+      ...partial, receiptDate: '2026-12-23', context: { ...partial.context, category: 'food' },
+      candidate: { title: 'SHOP', amountSen: 1800, occurredAt: '2026-12-23T12:00:00Z', category: 'food' },
+      amountNeedsReview: false, confidence: .94, confirmedAmount: { amount: 1800, currency: 'MYR' },
+    })
+    click('Read On Device')
+    await waitFor(() => expect(onContinue).toHaveBeenCalledOnce())
+    expect(readReceiptImage).not.toHaveBeenCalled()
+    expect(screen.queryByAltText('Receipt preview')).toBeNull()
+  })
+
+  it('falls back without uploading after access is revoked', async () => {
+    renderForm('cloud-first')
+    vi.mocked(checkReceiptAccess).mockResolvedValueOnce(false)
+    await chooseImage()
+    click('Use Gemini (cloud)')
+    await screen.findByText(/Amount needs confirmation/)
+    expect(readReceiptImage).not.toHaveBeenCalled()
+    expect(screen.getByAltText('Receipt preview')).toBeTruthy()
+  })
+
+  it.each(['ai-quota', 'ai-busy', 'ai-timeout', 'provider-unknown', 'network', 'budget-unavailable'] as const)(
+    'uses the same photo locally on %s and keeps manual available throughout cooldown', async code => {
+      const { onManual } = renderForm('cloud-first')
+      readReceiptImage.mockRejectedValueOnce(new ReceiptOcrError(code, { ok: false, status: 503, value: null, retryAfter: 300 }))
+      await chooseImage()
+      click('Use Gemini (cloud)')
+      await screen.findByText(/Amount needs confirmation/)
+      expect(recognizeLocalReceipt).toHaveBeenCalledOnce()
+      expect(vi.mocked(recognizeLocalReceipt).mock.calls[0][0]).toBe((readReceiptImage.mock.calls[0] as unknown[])[0])
+      expect(screen.getByRole('timer').textContent).toMatch(/0[45]:/)
+      expect(readReceiptImage).toHaveBeenCalledOnce()
+      expect(revokeUrl).not.toHaveBeenCalled()
+      click('Enter manually')
+      expect(onManual).toHaveBeenCalledOnce()
+    })
+
+  it('ignores a late cloud result after immediate local takeover and edit', async () => {
+    const { onContinue } = renderForm('cloud-first')
+    let finish!: (value: { title: string; amountSen: number }) => void
+    readReceiptImage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await chooseImage()
+    click('Use Gemini (cloud)')
+    await waitFor(() => expect(readReceiptImage).toHaveBeenCalledOnce())
+    click('Use device now')
+    await screen.findByText(/Amount needs confirmation/)
+    click('Review Expense')
+    await act(async () => finish({ title: 'LATE', amountSen: 1 }))
+    expect(onContinue).toHaveBeenCalledExactlyOnceWith(partial.candidate, 'device')
+  })
+
+  it('allows takeover before eligibility completes without sending or accepting a later approval', async () => {
+    const { onContinue } = renderForm('cloud-first')
+    let approve!: (eligible: boolean) => void
+    vi.mocked(checkReceiptAccess).mockReturnValueOnce(new Promise(resolve => { approve = resolve }))
+    await chooseImage()
+    click('Use Gemini (cloud)')
+    await waitFor(() => expect(checkReceiptAccess).toHaveBeenCalledOnce())
+    expect(screen.getByText(/Checking cloud access/)).toBeTruthy()
+    click('Use device now')
+    await screen.findByText(/Amount needs confirmation/)
+    expect(screen.getByText(/No image was sent/)).toBeTruthy()
+    await act(async () => approve(true))
+    expect(screen.queryByRole('button', { name: /Gemini|cloud/ })).toBeNull()
+    expect(readReceiptImage).not.toHaveBeenCalled()
+    expect(onContinue).not.toHaveBeenCalled()
+    expect(recognizeLocalReceipt).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an existing local result when a Smart cloud attempt is abandoned', async () => {
+    const { onContinue } = renderForm('smart')
+    let finish!: (value: { title: string; amountSen: number }) => void
+    readReceiptImage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await chooseImage()
+    click('Read On Device')
+    await screen.findByText(/Amount needs confirmation/)
+    click('Use Gemini (cloud)')
+    await screen.findByText(/Waiting for Gemini/)
+    click('Use device now')
+    await act(async () => finish({ title: 'LATE', amountSen: 1 }))
+    expect(screen.getByText(/Amount needs confirmation/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Gemini|cloud/ })).toBeNull()
+    expect(recognizeLocalReceipt).toHaveBeenCalledOnce()
+    expect(onContinue).not.toHaveBeenCalled()
+  })
+
+  it.each(['Back', 'Enter manually', 'switch account'])('ignores late cloud completion after %s', async action => {
+    let finish!: (value: { title: string; amountSen: number }) => void
+    readReceiptImage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const { rerender, onContinue, onManual, onDirtyChange } = renderForm('cloud-first')
+    await chooseImage()
+    click('Use Gemini (cloud)')
+    await screen.findByText(/Waiting for Gemini/)
+    if (action === 'switch account') {
+      rerender(<FirebaseAuthContext.Provider value={{ ...account, uid: 'next' }}>
+        <ReceiptCaptureForm onContinue={onContinue} onCancel={vi.fn()} onManual={onManual} onDirtyChange={onDirtyChange} />
+      </FirebaseAuthContext.Provider>)
+    } else click(action)
+    await act(async () => finish({ title: 'LATE', amountSen: 1 }))
+    expect(screen.queryByAltText('Receipt preview')).toBeNull()
+    expect(revokeUrl).toHaveBeenCalledOnce()
+    expect(onManual).toHaveBeenCalledTimes(action === 'Enter manually' ? 1 : 0)
+    expect(onContinue).not.toHaveBeenCalled()
+    expect(recognizeLocalReceipt).not.toHaveBeenCalled()
+    expect(readReceiptImage).toHaveBeenCalledOnce()
+  })
+
+  it('does not upload again after a route change during a cloud read', async () => {
+    readReceiptImage.mockReturnValueOnce(new Promise(() => {}))
+    renderForm('cloud-first')
+    await chooseImage()
+    click('Use Gemini (cloud)')
+    await screen.findByText(/Waiting for Gemini/)
+    for (const route of ['local-only', 'cloud-first']) {
+      localStorage.setItem(routeKey, route)
+      act(() => { window.dispatchEvent(new Event('storage')) })
+    }
+    expect(screen.getByAltText('Receipt preview')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Gemini|cloud/ })).toBeNull()
+    click('Read On Device')
+    await screen.findByText(/Amount needs confirmation/)
+    expect(readReceiptImage).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Local Only off the cloud even for incomplete fields', async () => {
+    renderForm('local-only')
+    await chooseImage()
+    click('Read On Device')
+    await screen.findByText(/Amount needs confirmation/)
+    expect(screen.queryByText('Use Gemini (cloud)')).toBeNull()
+    expect(checkReceiptAccess).not.toHaveBeenCalled()
+  })
+
+  it.each(['legacy', 'manual'])('opens %s manual entry without a model or upload', kind => {
+    if (kind === 'legacy') localStorage.setItem('eden:ocr-mode:local:synthetic', 'manual')
+    const { onManual } = renderForm(kind === 'manual' ? kind : undefined)
+    expect(onManual).toHaveBeenCalledOnce()
+    expect(screen.queryByLabelText('Choose receipt image')).toBeNull()
+    expect(recognizeLocalReceipt).not.toHaveBeenCalled()
+    expect(checkReceiptAccess).not.toHaveBeenCalled()
   })
 })
