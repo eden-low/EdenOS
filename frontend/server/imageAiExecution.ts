@@ -1,8 +1,14 @@
-import { ImageAiError, imageRequestOwner, retrySeconds, type DispatchPermit, type ImageAdmission, type ImageAiBudget, type ImageRequestState } from './imageAiBudget'
+import { ImageAiError, imageRequestOwner, receiptTrialModel, retrySeconds, type DispatchPermit, type ImageAdmission, type ImageAiBudget, type ImageRequestState } from './imageAiBudget'
 import { remainingUntil, type ImageRequestTime } from './imageAiTiming'
-import type { ImageAiTimingTrace } from './imageAiTimingTrace'
+import { imageTokenCounts, safeImageModelVersion, type ImageAiTimingTrace, type ImageTokenCounts } from './imageAiTimingTrace'
 
-export interface ModelCallOptions { signal: AbortSignal; fetch: typeof fetch; markSdkDecoded?: () => void }
+export interface ModelCallOptions {
+  signal: AbortSignal
+  fetch: typeof fetch
+  markSdkDecoded?: (usage?: ImageTokenCounts, modelVersion?: unknown) => void
+  markJsonParseStart?: () => void
+  markJsonParseEnd?: (ok: boolean) => void
+}
 export interface ImageExecution {
   attempt<T>(model: string, call: (options: ModelCallOptions) => Promise<T>): Promise<T>
 }
@@ -80,13 +86,21 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
   return {
     get failure() { return failure },
     async attempt<T>(model: string, call: (options: ModelCallOptions) => Promise<T>) {
-      if (closed || running || latestAttempt >= 2 || (latestAttempt > 0 && outcome !== 'ended')) {
+      if (closed || running || latestAttempt >= 2 || (latestAttempt > 0 && outcome !== 'ended') ||
+          (input.receiptTrial && (latestAttempt >= 1 || model !== receiptTrialModel))) {
         throw new ImageAiError('request-conflict', 409)
       }
       const fallback = latestAttempt === 1
       const requiredMs = fallback ? 8000 : 1000
-      const check = () => {
+      const modelDeadline = () => {
         const deadline = time.deadline('model', true)
+        // 事务及 SDK 准备也消耗验收时窗，过期后不得首次发送。结算仍使用完整的响应余量。
+        if (!input.receiptTrial || input.receiptTrialUntilMs === undefined) return deadline
+        if (!Number.isSafeInteger(input.receiptTrialUntilMs)) throw new ImageAiError('ai-timeout', 504)
+        return Math.min(deadline, input.receiptTrialUntilMs)
+      }
+      const check = () => {
+        const deadline = modelDeadline()
         if (deadline - Date.now() < requiredMs) throw new ImageAiError('ai-timeout', 504)
         return deadline
       }
@@ -99,7 +113,7 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
       let cooldownLeft: (() => number) | undefined
       let upstreamStatus: number | undefined
       const attemptTrace: ImageAiTimingTrace['attempts'][number] | undefined = trace
-        ? { atMs: { admissionStart: trace.elapsedMs() } } : undefined
+        ? { atMs: { admissionStart: trace.elapsedMs() }, requestedModel: safeImageModelVersion(model) } : undefined
       if (trace && attemptTrace) trace.attempts.push(attemptTrace)
       try {
         const admissionDeadline = check()
@@ -125,7 +139,7 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
           const fetchOnce: typeof fetch = async (request, init) => {
             if (!sendOpen || closed) throw new ImageAiError('request-conflict', 409)
             sendOpen = false
-            const fetchWindowMs = tighten(time.deadline('model', true))
+            const fetchWindowMs = tighten(modelDeadline())
             if (permitLeft() <= 0 || controller.signal.aborted || init?.signal?.aborted) {
               throw new ImageAiError('ai-timeout', 504)
             }
@@ -146,10 +160,21 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
             return response
           }
           try {
-            const markSdkDecoded = trace && attemptTrace ? () => {
-              if (attemptTrace.atMs.failure === undefined) attemptTrace.atMs.sdkDecoded = trace.elapsedMs()
+            const markSdkDecoded = trace && attemptTrace ? (usage?: ImageTokenCounts, modelVersion?: unknown) => {
+              if (attemptTrace.atMs.failure !== undefined) return
+              attemptTrace.atMs.sdkDecoded = trace.elapsedMs()
+              attemptTrace.tokens = imageTokenCounts(usage)
+              attemptTrace.modelVersion = safeImageModelVersion(modelVersion)
             } : undefined
-            const value = await call({ signal: controller.signal, fetch: fetchOnce, markSdkDecoded })
+            const markJsonParseStart = trace && attemptTrace ? () => {
+              if (attemptTrace.atMs.failure === undefined) attemptTrace.atMs.jsonParseStart = trace.elapsedMs()
+            } : undefined
+            const markJsonParseEnd = trace && attemptTrace ? (ok: boolean) => {
+              if (attemptTrace.atMs.failure !== undefined) return
+              attemptTrace.atMs.jsonParseEnd = trace.elapsedMs()
+              attemptTrace.jsonParseOk = ok
+            } : undefined
+            const value = await call({ signal: controller.signal, fetch: fetchOnce, markSdkDecoded, markJsonParseStart, markJsonParseEnd })
             providerEnded = true
             return value
           } catch (error) {
@@ -183,10 +208,17 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
     async finish(state: 'done' | 'failed'): Promise<ImageRequestState | undefined> {
       closed = true
       if (running) throw new ImageAiError('budget-unavailable')
-      if (!settlementNeeded) return
+      if (!settlementNeeded) {
+        if (trace) trace.settlementState = 'not-required'
+        return
+      }
+      // 只有收到记账事务的确认，才能区分已结束、未发送和未知。超时丢失确认时不猜测。
+      if (trace) trace.settlementState = 'unconfirmed'
       await until(budget.finish(owner, state, { latestAttempt, confirmedAttempt: permit?.attempt ?? 0, outcome, admission: input }),
         time.deadline('response'))
-      return outcome === 'unsent' ? 'not-sent' : outcome
+      const result = outcome === 'unsent' ? 'not-sent' : outcome
+      if (trace) trace.settlementState = result
+      return result
     },
   }
 }

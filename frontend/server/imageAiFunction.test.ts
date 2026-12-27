@@ -5,10 +5,12 @@ import { createImageAiFunction, type ImageLambdaContext } from './imageAiFunctio
 import { createReceiptOcrHandler } from './receiptOcrHandler'
 import { receiptTimingGrantForBuild } from '../scripts/prepareCosmosDiagnostics'
 import type { NetlifyLegacyEvent } from './netlifyLegacyAdapter'
-const build = vi.hoisted(() => ({ scope: 'staging' as string | null, grant: null as string | null }))
+const build = vi.hoisted(() => ({ scope: 'staging' as string | null, grant: null as string | null, sample: null as string | null }))
 vi.mock('./imageAiBuildContext', () => ({
   get imageAiBuildScope() { return build.scope },
   get imageAiReceiptTimingGrant() { return build.grant },
+  get imageAiRuntimeSampleGrant() { return build.sample },
+  imageAiReceiptTrialStart: null,
 }))
 const token = '7a'.repeat(32), hash = createHash('sha256').update(token).digest('hex')
 const now = 1800000000000
@@ -25,7 +27,7 @@ function setup(env: NodeJS.ProcessEnv = environment(), inspect = vi.fn().mockRes
   const ocr = vi.fn(async () => new Response('ordinary', { status: 401, headers: { 'Cache-Control': 'no-store' } }))
   return { inspect, ocr, handler: createImageAiFunction(ocr, 'receipt-ocr', { inspectAdmin: inspect }, env) }
 }
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); build.scope = 'staging'; build.grant = null })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); build.scope = 'staging'; build.grant = null; build.sample = null })
 describe('same-function runtime diagnostic capability gate', () => {
   it.each([{}, { IMAGE_AI_DIAGNOSTICS_ENABLED: 'false' }, { IMAGE_AI_DIAGNOSTICS_ENABLED: '1' },
     environment({ IMAGE_AI_ENABLED: 'true' }), environment({ IMAGE_AI_DIAGNOSTICS_TOKEN_SHA256: token + '0' }),
@@ -164,5 +166,52 @@ describe('same-function runtime diagnostic capability gate', () => {
       })
       expect(JSON.stringify(log.mock.calls)).not.toMatch(new RegExp(`synthetic-private-|${token}|${hash}`))
     } else expect(log).not.toHaveBeenCalled()
+  })
+})
+
+describe('isolated no-model clock sample', () => {
+  const line = `${now - 100}.${now + 600000}.${hash}`
+  const headers = { 'x-edenos-runtime-diagnostic': 'timing-v2', authorization: 'Bearer ' + token }
+  it('separates the two capabilities and the receipt trial on the checked-out staging merge', () => {
+    const sha = 'a'.repeat(40)
+    const env = { NETLIFY: 'true', CONTEXT: 'branch-deploy', BRANCH: 'staging', COMMIT_REF: sha }
+    const read = () => `${sha} commit 256\ntree ${'d'.repeat(40)}\nparent ${'b'.repeat(40)}\nparent ${'c'.repeat(40)}\n\nMerge\nEdenOS-Runtime-Sample-Grant: ${line}\nEdenOS-Receipt-A-Trial: ${now}\n`
+    expect(receiptTimingGrantForBuild(env, read, 'runtime')).toBe(line)
+    expect(receiptTimingGrantForBuild(env, read, 'trial')).toBe(String(now))
+    expect(receiptTimingGrantForBuild(env, read)).toBeNull()
+    expect(receiptTimingGrantForBuild(env, () => read() + 'EdenOS-Runtime-Sample-Grant: ' + line, 'runtime')).toBeNull()
+    expect(receiptTimingGrantForBuild({ ...env, CONTEXT: 'deploy-preview' }, read, 'trial')).toBeNull()
+  })
+  it.each(['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot'] as const)('samples %s without Admin, extraction or logs', async operation => {
+    vi.useFakeTimers(); vi.setSystemTime(now); build.sample = line
+    const inspectAdmin = vi.fn(), ocr = vi.fn(), info = vi.spyOn(console, 'info')
+    const handler = createImageAiFunction(ocr, operation, { inspectAdmin, hybridReceipt: true }, { IMAGE_AI_ENABLED: 'true' })
+    const pending = handler(event({ headers }), { getRemainingTimeInMillis: () => 59999 - (Date.now() - now) })
+    await vi.advanceTimersByTimeAsync(120)
+    const result = await pending
+    expect(result.statusCode).toBe(200)
+    expect(result.headers['cache-control']).toBe('no-store')
+    const cap = operation === 'receipt-ocr' ? 25000 : 45000
+    expect(JSON.parse(result.body)).toEqual({ operation, schema: 2, source: 'same-function-lambda-context',
+      entryRemainingMs: 59999, completionRemainingMs: 59879, elapsedMs: 120, responseCapMs: cap, entryResponseBudgetMs: cap,
+      entryModelBudgetMs: cap - 4000, settlementReserveMs: 4000, platformMarginMs: 5000, maximumVerified: false })
+    expect(inspectAdmin).not.toHaveBeenCalled(); expect(ocr).not.toHaveBeenCalled(); expect(info).not.toHaveBeenCalled()
+  })
+  it('denies missing, wrong, expired, overlong, replayed receipt grants or nonempty probes', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const s = setup()
+    build.grant = line
+    for (const sample of [null, `${now - 500}.${now}.${hash}`, `${now}.${now + 900001}.${hash}`, `${now}.${now + 1000}.${token}`]) {
+      build.sample = sample
+      expect((await s.handler(event({ headers }))).statusCode).toBe(404)
+    }
+    build.sample = line
+    expect((await s.handler(event({ headers, body: 'x' }))).statusCode).toBe(404)
+    expect((await s.handler(event({ headers: { ...headers, authorization: undefined } }))).statusCode).toBe(404)
+    expect((await s.handler(event({ headers, httpMethod: 'GET' }))).statusCode).toBe(404)
+    expect((await s.handler(event({ headers }))).statusCode).toBe(503)
+    build.scope = 'production'
+    expect((await s.handler(event({ headers }))).statusCode).toBe(404)
+    expect(s.inspect).not.toHaveBeenCalled(); expect(s.ocr).not.toHaveBeenCalled()
   })
 })

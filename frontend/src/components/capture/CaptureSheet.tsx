@@ -23,12 +23,16 @@ import { ExerciseTextCaptureForm } from './ExerciseTextCaptureForm'
 import { FitnessScreenshotCaptureForm } from './FitnessScreenshotCaptureForm'
 import { ReviewExercise } from './ReviewExercise'
 import { ReviewExpense } from './ReviewExpense'
-import { ReceiptCaptureForm } from './ReceiptCaptureForm'
+import { ReceiptCaptureForm, type ReceiptRecognitionSource } from './ReceiptCaptureForm'
+import { useReceiptRoute } from '../../ocr/useOcrMode'
+import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
 import { TextCaptureForm } from './TextCaptureForm'
 
 type CaptureStep = 'menu' | 'expense' | 'expense-text' | 'expense-receipt' | 'expense-receipt-edit' | 'expense-receipt-manual-date' | 'expense-review' | 'exercise' | 'exercise-text' | 'exercise-screenshot' | 'exercise-review'
 
 export function CaptureSheet({ children }: { children: ReactNode }) {
+  const [receiptRoute] = useReceiptRoute()
+  const deviceOnly = Boolean(stagingBuildInfo) || receiptRoute === 'manual' || receiptRoute === 'local-only'
   const {
     drafts,
     discardDraft,
@@ -48,6 +52,8 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [hasUnsavedFormChanges, setHasUnsavedFormChanges] = useState(false)
   const [receiptCandidate, setReceiptCandidate] = useState<ReceiptCandidate | null>(null)
+  const [receiptSource, setReceiptSource] = useState<ReceiptRecognitionSource | null>(null)
+  const stagingReceipt = Boolean(stagingBuildInfo && (receiptSource === 'gemini' || receiptSource === 'device-trial'))
   const [discardConfirmationOpen, setDiscardConfirmationOpen] = useState(false)
   const avatarAnchor = useMemo(() => open && sheetElement
     ? { owner: avatarOwner, sheet: sheetElement, suspended: discardConfirmationOpen }
@@ -97,6 +103,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
     setConfirmError(null)
     setHasUnsavedFormChanges(false)
     setReceiptCandidate(null)
+    setReceiptSource(null)
     setDiscardConfirmationOpen(false)
     setExerciseText('')
     setExerciseTextError(null)
@@ -135,6 +142,8 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
   }
 
   function handleExpenseReview(data: ExpenseData) {
+    // 合成验收只检查编辑页，在草稿进入共享数据层之前就结束。
+    if (stagingReceipt) { resetAndClose(); return }
     if (activeExpenseDraft) {
       updateExpenseDraft(activeExpenseDraft.id, data)
     } else {
@@ -191,7 +200,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
   }
 
   async function handleExpenseConfirm() {
-    if (!activeExpenseDraft || confirmInFlight.current) return
+    if (stagingReceipt || !activeExpenseDraft || confirmInFlight.current) return
 
     confirmInFlight.current = true
     setIsConfirming(true)
@@ -322,10 +331,10 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
                     <MessageSquareText aria-hidden="true" size={20} strokeWidth={1.8} />
                     <span>Text</span>
                   </button>
-                  <button type="button" aria-label="Exercise Fitness Screenshot" className="capture-method capture-method-exercise"
-                    onClick={() => { setFitnessCandidate(null); setHasUnsavedFormChanges(false); setStep('exercise-screenshot') }}>
+                  <button type="button" aria-label={deviceOnly ? 'Enter fitness manually' : 'Exercise Fitness Screenshot'} className="capture-method capture-method-exercise"
+                    onClick={() => { setFitnessCandidate(null); setHasUnsavedFormChanges(false); setStep(deviceOnly ? 'exercise' : 'exercise-screenshot') }}>
                     <Camera aria-hidden="true" size={20} strokeWidth={1.8} />
-                    <span className="max-w-full text-center text-xs leading-4">Fitness<br />Screenshot</span>
+                      <span className="max-w-full text-center text-xs leading-4">{deviceOnly ? 'Fitness manual' : <>Fitness<br />Screenshot</>}</span>
                   </button>
                 </div>
               </section>
@@ -387,8 +396,9 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               Choose or paste one receipt image, then edit what was read.
             </DialogDescription>
             <ReceiptCaptureForm
-              onContinue={(candidate) => {
+              onContinue={(candidate, source) => {
                 setReceiptCandidate(candidate)
+                setReceiptSource(source)
                 setHasUnsavedFormChanges(true)
                 setStep('expense-receipt-edit')
               }}
@@ -398,6 +408,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               }}
               onManual={(missingReceiptDate) => {
                 setReceiptCandidate(null)
+                setReceiptSource(null)
                 setHasUnsavedFormChanges(false)
                 setStep(missingReceiptDate ? 'expense-receipt-manual-date' : 'expense')
               }}
@@ -412,7 +423,10 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               Edit receipt expense
             </DialogTitle>
             <DialogDescription className="mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]">
-              Check every field before review. The receipt image is no longer kept.
+              <strong>{receiptSource === 'gemini' ? 'Read by Gemini.' : 'Read on this device.'}</strong>{' '}
+              {stagingReceipt
+                ? 'Staging test only. Record the source, extracted fields and status, then finish. Saving is disabled.'
+                : 'Check every field before review.'} The receipt image is no longer kept.
             </DialogDescription>
             {receiptCandidate.amountIssue && (
               <p className="mb-5 text-sm text-[var(--text-secondary)]">
@@ -423,10 +437,11 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
             )}
             <ExpenseForm
               receiptCandidate={receiptCandidate}
-              submitLabel="Review"
+              submitLabel={stagingReceipt ? 'Finish test without saving' : 'Review'}
               onSubmit={handleExpenseReview}
               onCancel={() => {
                 setReceiptCandidate(null)
+                setReceiptSource(null)
                 setHasUnsavedFormChanges(false)
                 setStep('menu')
               }}
@@ -516,13 +531,13 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
           </>
         )}
 
-        {step === 'exercise-screenshot' && (
+        {step === 'exercise-screenshot' && !deviceOnly && (
           <>
             <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
               Fitness Screenshot
             </DialogTitle>
             <DialogDescription className="mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]">
-              Choose an Apple Fitness or Apple Health workout screenshot. Check the extracted details before confirming. The image is not saved.
+              Choose an Apple Fitness or Apple Health workout screenshot. Continue sends the image to Gemini. Check the details before confirming.
             </DialogDescription>
             <FitnessScreenshotCaptureForm onContinue={handleFitnessContinue}
               onCancel={() => { setHasUnsavedFormChanges(false); setStep('menu') }}
@@ -530,6 +545,12 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               onDirtyChange={setHasUnsavedFormChanges} />
           </>
         )}
+
+        {step === 'exercise-screenshot' && deviceOnly && <>
+          <DialogTitle>Screenshot reading is off</DialogTitle>
+          <DialogDescription>Use manual entry while cloud recognition is off.</DialogDescription>
+          <Button onClick={() => { setHasUnsavedFormChanges(false); setStep('exercise') }}>Enter manually</Button>
+        </>}
 
         {step === 'exercise-review' && visibleExerciseDraft && (
           <>

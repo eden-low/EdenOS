@@ -88,6 +88,52 @@ try {
   }
 
 
+  // 单次验收跨设备与请求键共享同一账本。放宽本地夹具的并发和日额，排除其他门禁碰巧串行化的假阳性。
+  const trialPolicy = testImagePolicy()
+  trialPolicy.scopes.staging.allowedUids = ['alice']
+  Object.assign(trialPolicy.limits, { uidConcurrent: 12, globalConcurrent: 12, stagingConcurrent: 12,
+    stagingDaily: 20, stagingUidDaily: 20 })
+  await reset(trialPolicy)
+  const trialKeys = new Set<string>()
+  let trialCalls = 0
+  async function trial() {
+    const key = Date.now() + '.' + randomUUID()
+    trialKeys.add(key)
+    const execution = createImageExecution(createImageAiBudget(store), { uid: 'alice', scope: 'staging',
+      operation: 'receipt-ocr', receiptTrial: true, key, bodyHash: digest('synthetic-trial') },
+      createImageRequestTime(() => 30000, undefined, true)!)
+    try {
+      await execution.attempt('gemini-3.5-flash-lite', async () => { trialCalls++ })
+    } catch (error) {
+      await execution.finish('failed')
+      throw error
+    }
+    await execution.finish('done')
+  }
+  const contenders = await Promise.allSettled(Array.from({ length: 12 }, trial))
+  assert.equal(contenders.filter(x => x.status === 'fulfilled').length, 1)
+  await assert.rejects(trial(), { code: 'request-processed' })
+  assert.equal(trialKeys.size, 13)
+  assert.equal(trialCalls, 1)
+  const trialDocs = (await db.collection('_imageAiGuard').get()).docs
+  const trialLedgers = trialDocs.filter(doc => doc.id.startsWith('req_'))
+  assert.equal(trialLedgers.length, 1)
+  const ledger = trialLedgers[0].data()
+  assert.equal(ledger.state, 'done')
+  assert.equal(ledger.started, 1)
+  assert.equal(ledger.lastModel, 'gemini-3.5-flash-lite')
+  const trialCounters = trialDocs.filter(doc => /^(?:day|month|uid)_/.test(doc.id))
+  assert.equal(trialCounters.length, 3)
+  for (const doc of trialCounters) {
+    assert.equal(doc.data().spent, 1)
+    assert.equal(doc.data().stagingSpent, 1)
+    assert.equal(doc.data().reserved, 0)
+    assert.equal(doc.data().stagingReserved, 0)
+  }
+  assert.deepEqual(trialDocs.find(doc => doc.id === 'leases')?.data().slots, [])
+  events.push({ test: 'receipt-trial-cross-key-race', competingKeys: 12, freshKeyRejectedAfterSettlement: true,
+    providerCalls: trialCalls, settledLedgers: trialLedgers.length, spentPerCounter: 1, activeSlots: 0 })
+
   const p = testImagePolicy(); p.limits.globalDaily = 8
   p.scopes.production.allowedUids = Array.from({ length: 24 }, (_, i) => `synthetic-${i}`)
   await reset(p)

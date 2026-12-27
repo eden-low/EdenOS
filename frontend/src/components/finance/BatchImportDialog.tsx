@@ -23,6 +23,8 @@ import type { BatchTransactionCategory } from '../../domain/batchTransactions'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog'
 import { BatchScreenshotInput } from './BatchScreenshotInput'
+import { useReceiptRoute } from '../../ocr/useOcrMode'
+import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
 
 type Stage = 'input' | 'review'
 type InputMode = 'text' | 'screenshot'
@@ -58,6 +60,8 @@ function resultMap(results: BatchWriteResult[]): Map<string, BatchWriteResult> {
 }
 
 export function BatchImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [route] = useReceiptRoute()
+  const deviceOnly = Boolean(stagingBuildInfo) || route === 'manual' || route === 'local-only'
   const records = useRecords()
   const privacy = usePrivacyLock()
   const [stage, setStage] = useState<Stage>('input')
@@ -130,7 +134,8 @@ export function BatchImportDialog({ open, onClose }: { open: boolean; onClose: (
     <DialogContent closeDisabled={submitting} className="sm:w-[min(72rem,calc(100vw-2rem))]" aria-describedby="batch-import-description">
       <DialogTitle>Batch Import</DialogTitle>
       <DialogDescription id="batch-import-description" className="mt-2 text-sm text-[var(--text-secondary)]">
-        Paste text or upload one activity screenshot with up to {MAX_BATCH_TRANSACTIONS} rows. Review every disposition before anything is saved.
+        {deviceOnly ? 'Paste text. Screenshot recognition is off in OCR & Camera.' :
+          <>Paste text or upload one activity screenshot with up to {MAX_BATCH_TRANSACTIONS} rows. Extract Transactions sends the image to Gemini.</>} Review every disposition before anything is saved.
       </DialogDescription>
 
       {privacy.locked ? <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-6 text-center">
@@ -138,11 +143,11 @@ export function BatchImportDialog({ open, onClose }: { open: boolean; onClose: (
         <p className="mt-1 text-xs text-[var(--text-muted)]">Unlock to continue reviewing this batch.</p>
         <Button className="mt-4" onClick={privacy.requestUnlock}>Unlock financial values</Button>
       </div> : stage === 'input' ? <div className="mt-5">
-        <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-1" aria-label="Batch Import input mode">
+        {!deviceOnly && <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-1" aria-label="Batch Import input mode">
           <button type="button" aria-pressed={inputMode === 'text'} onClick={() => setInputMode('text')} className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 text-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-[var(--focus)] ${inputMode === 'text' ? 'bg-[var(--surface-primary)] shadow-sm' : 'text-[var(--text-secondary)]'}`}><FileText size={16} />Paste Text</button>
           <button type="button" aria-pressed={inputMode === 'screenshot'} onClick={() => setInputMode('screenshot')} className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 text-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-[var(--focus)] ${inputMode === 'screenshot' ? 'bg-[var(--surface-primary)] shadow-sm' : 'text-[var(--text-secondary)]'}`}><ImageUp size={16} />Upload Screenshot</button>
-        </div>
-        {inputMode === 'text'
+        </div>}
+        {deviceOnly || inputMode === 'text'
           ? <PasteStep input={input} setInput={setInput} error={parseError} onParse={parse} onCancel={close} />
           : <BatchScreenshotInput onCancel={close} onContinue={(extraction) => {
             setCandidates(extraction.candidates)

@@ -20,6 +20,7 @@ export const digest = (value: string | Uint8Array) => createHash('sha256').updat
 const retentionMs = 35 * 86400_000
 export const leaseCooldownMs = 5 * 60_000
 export const applicationLeaseMs = 90_000
+export const receiptTrialModel = 'gemini-3.5-flash-lite'
 const dateFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Kuching', year: 'numeric', month: '2-digit', day: '2-digit',
 })
@@ -67,6 +68,17 @@ function authorize(policy: ImagePolicy, scope: ImageScope, uidHash: string) {
   if (!policy.enabled || !policy.scopes[scope].enabled) throw new ImageAiError('ai-disabled')
   if (!policy.scopes[scope].allowedUids.some((uid) => digest(uid) === uidHash)) throw new ImageAiError('ai-forbidden', 403)
 }
+
+// 只检查当前身份的资格。上传后的原子准入仍须复核策略、额度、并发和幂等键。
+const trialRequestId = digest('staging:phase441:receipt-a')
+export async function checkImageAccess(store: GuardStore, scope: ImageScope, uid: string) {
+  await store.transact(async tx => {
+    const policy = readImagePolicy((await tx.get(guardPath('policy'))).data)
+    authorize(policy, scope, digest(uid))
+    if (scope === 'staging' && (policy.scopes.staging.allowedUids.length !== 1 ||
+      (await tx.get(guardPath(`req_${trialRequestId}`))).data)) throw new ImageAiError('ai-forbidden', 403)
+  })
+}
 interface Counter { spent: number; reserved: number; stagingSpent: number; stagingReserved: number; retainUntilMs: number }
 function counter(data: GuardData | undefined, now: number, days: number): Counter {
   if (!data) return { spent: 0, reserved: 0, stagingSpent: 0, stagingReserved: 0, retainUntilMs: now + days * 86400_000 }
@@ -98,9 +110,15 @@ export interface DispatchPermit {
 }
 export interface ImageAdmission {
   uid: string; scope: ImageScope; operation: ImageOperation; key: string; bodyHash: string; correlation?: string
+  receiptTrial?: true
+  receiptTrialUntilMs?: number
 }
 export function imageRequestOwner(input: ImageAdmission): ImageRequestOwner {
-  return { requestId: digest(`${input.uid}\0${input.operation}\0${input.key}`), owner: randomUUID(), uidHash: digest(input.uid),
+  // A single transactional fence across all devices, accounts, fresh keys and deploy aliases.
+  // The browser key must still pass the original UUID and freshness checks at admission.
+  if (input.receiptTrial && (input.scope !== 'staging' || input.operation !== 'receipt-ocr')) fail()
+  const requestId = input.receiptTrial ? trialRequestId : digest(`${input.uid}\0${input.operation}\0${input.key}`)
+  return { requestId, owner: randomUUID(), uidHash: digest(input.uid),
     scope: input.scope, operation: input.operation }
 }
 interface Ledger extends Reservation {
@@ -204,6 +222,7 @@ export function createImageAiBudget(store: GuardStore) {
       const now = policyDoc.time
       const policy = readImagePolicy(policyDoc.data)
       authorize(policy, input.scope, uidHash)
+      if (input.receiptTrial && (policy.scopes.staging.allowedUids.length !== 1 || model !== receiptTrialModel)) fail()
       checkPreflight(now)
       if (prior.data) {
         const r = ledger(prior.data)

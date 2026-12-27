@@ -4,6 +4,7 @@ import { useLocalReceiptSession } from '../../state/useLocalReceiptSession'
 import { AppStatusScreen } from '../layout/AppStatusScreen'
 import { Button } from '../ui/button'
 import { ReceiptCaptureForm } from './ReceiptCaptureForm'
+import { useReceiptRoute } from '../../ocr/useOcrMode'
 
 const ignoreDirty = () => undefined
 
@@ -33,6 +34,7 @@ function ReceiptUnavailable({ onRetry, action, label }: { onRetry: () => void; a
 }
 
 function LocalReceiptCheck({ onRetry }: { onRetry: () => void }) {
+  const [route] = useReceiptRoute()
   const [step, setStep] = useState<'closed' | 'receipt' | 'manual'>('closed')
 
   useEffect(() => {
@@ -59,7 +61,7 @@ function LocalReceiptCheck({ onRetry }: { onRetry: () => void }) {
       <label className="form-label">Amount<input className="form-control" inputMode="decimal" autoComplete="off" /></label>
       <label className="form-label">Currency<input className="form-control" maxLength={3} autoComplete="off" /></label>
       <label className="form-label">Receipt date<input className="form-control" type="date" autoComplete="off" /></label>
-      <Button variant="secondary" onClick={() => setStep('receipt')}>Back</Button>
+      <Button variant="secondary" onClick={() => setStep(route === 'manual' ? 'closed' : 'receipt')}>Back</Button>
     </div> : <div data-eden-capture data-state="open">
       <ReceiptCaptureForm localOnly onDirtyChange={ignoreDirty} onCancel={() => setStep('closed')} onManual={() => setStep('manual')} />
     </div>}

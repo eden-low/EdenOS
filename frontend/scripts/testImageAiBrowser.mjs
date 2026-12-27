@@ -1,6 +1,7 @@
 // Local synthetic UI/transport only; no Auth SDK initialization or real provider calls.
 import assert from 'node:assert/strict'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
@@ -12,10 +13,16 @@ import { createBrowserSession, delay } from './browserSession.mjs'
 const frontend = fileURLToPath(new URL('..', import.meta.url))
 const output = path.resolve(process.argv[2] ?? 'D:/Codex/EdenOS-Security/20261209-phase02a/browser')
 const legacy = process.argv.includes('--legacy')
+const trial = process.argv.includes('--trial')
+assert(!(trial && legacy))
+const trialPath = trial ? path.resolve(process.argv[process.argv.indexOf('--trial') + 1]) : ''
+const trialSha = '09e263c3180bb7939acdf610cab3c68edd65629232cd34dab0b587e05318ea2c'
+if (trial) assert.equal(createHash('sha256').update(await readFile(trialPath)).digest('hex'), trialSha)
 const baseline = '9dbe42ff5c4abdb2943465cb69d9ca37c3c34878'
 const legacyPaths = ['components/capture/ReceiptCaptureForm.tsx', 'components/capture/FitnessScreenshotCaptureForm.tsx',
   'components/finance/BatchScreenshotInput.tsx', 'services/receiptOcrService.ts', 'services/fitnessScreenshotService.ts', 'services/batchScreenshotService.ts']
-assert(output.startsWith(path.resolve('D:/Codex/EdenOS-Security') + path.sep))
+assert([path.resolve('D:/Codex/EdenOS-Security'), path.resolve('D:/DevArtifacts/EdenOS')]
+  .some(root => output.startsWith(root + path.sep)))
 await mkdir(path.join(output, 'tmp'), { recursive: true })
 process.env.TEMP = process.env.TMP = path.join(output, 'tmp')
 const harness = `
@@ -28,15 +35,41 @@ import {BatchScreenshotInput} from '/src/components/finance/BatchScreenshotInput
 import {PwaUpdatePrompt} from '/src/pwa/PwaUpdatePrompt'
 import {PwaContext} from '/src/pwa/pwaContextDefinition'
 import {RecordsContext} from '/src/state/recordsContextDefinition'
+import {FirebaseAuthContext} from '/src/state/firebaseAuthContextDefinition'
 import {CaptureSheet} from '/src/components/capture/CaptureSheet'
 import {BatchImportDialog} from '/src/components/finance/BatchImportDialog'
 const root=createRoot(document.getElementById('root'))
-window.imageAiTest={calls:[],code:'ai-forbidden',manual:0}
+const session={uid:'synthetic-browser-only',isAnonymous:false}
+const render=child=>root.render(React.createElement(FirebaseAuthContext.Provider,{value:session},child))
+const reset=code=>{window.imageAiTest={calls:[],code,manual:0,updates:0,eligibleChecks:0,confirmations:0,localReads:0,drafts:0}}
+window.confirm=message=>{
+ if(!message.includes('Gemini')||!message.includes('charged')) throw Error('Unexpected synthetic consent prompt')
+ window.imageAiTest.confirmations++
+ return true
+}
 window.fetch=async (url,options)=>{
  if(!String(url).startsWith('/.netlify/functions/')) throw Error('Synthetic harness forbids external fetch')
+ if(url==='/.netlify/functions/receipt-eligibility'){
+  if(options.body || (options.method??'GET')!=='GET' || options.headers.Authorization!=='Bearer synthetic-not-a-token') throw Error('Unexpected eligibility request')
+  window.imageAiTest.eligibleChecks++
+  return Response.json({eligible:true})
+ }
+ if(${trial}){
+  const file=options.body.get('image')
+  const key=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('')
+  if(file.size!==38273||file.type!=='image/png'||key!=='${trialSha}'||options.headers['x-edenos-receipt-trial']!=='phase441-a')throw Error('Unexpected synthetic receipt')
+  for(const name of ['x-edenos-preprocessing-ms','x-edenos-eligibility-ms']){
+   const value=options.headers[name]
+   if(!/^[0-9]{1,5}$/.test(value)||Number(value)>60000)throw Error('Missing or invalid trial phase timing')
+  }
+ }
  window.imageAiTest.calls.push({key:options.headers['Idempotency-Key'],operation:String(url).split('/').pop()})
+ if(window.imageAiTest.code==='delayed'){
+  await new Promise(resolve=>{window.releaseTrial=resolve})
+  window.imageAiTest.code='success'
+ }
  if(window.imageAiTest.code==='success'){
-  const receipt={merchant:'Synthetic Cafe',amountSen:1270,currency:'MYR',receiptDate:'2026-12-10',category:'food',amountIssue:null,fallbackUsed:false}
+  const receipt={merchant:'Synthetic Cafe',amountSen:${trial ? 1470 : 1270},currency:'MYR',receiptDate:'${trial ? '2026-12-18' : '2026-12-10'}',category:'food',amountIssue:null,fallbackUsed:false}
   const fitness={activity:'Running',durationSeconds:1800,distanceMetres:5000,workoutDate:'2026-12-10',workoutTime:'10:00',reportedActiveCaloriesKcal:300,reportedTotalCaloriesKcal:null,reportedAverageHeartRateBpm:null,reportedSteps:null,stepsScope:'none',metricsSource:'Apple Fitness',multipleWorkouts:false,uncertain:false}
   const batch={rows:[{date:'2026-12-10',time:'10:00',description:'Synthetic Lunch',amountSen:1400,amountSign:'negative',currency:'MYR',sourceText:'-RM14.00',transactionKind:'payment',dateInferred:false,uncertain:false,issues:[]}],totalVisibleRows:1,partial:false,issues:[]}
   return new Response(JSON.stringify(String(url).endsWith('receipt-ocr')?receipt:String(url).endsWith('fitness-screenshot')?fitness:batch),{status:200,headers:{'Content-Type':'application/json'}})
@@ -49,28 +82,29 @@ window.fetch=async (url,options)=>{
  return new Response(JSON.stringify({code:window.imageAiTest.code}),{status,headers})
 }
 window.showImageOperation=(operation,code)=>{
- window.imageAiTest={calls:[],code,manual:0,updates:0}
+ reset(code)
  const manual=()=>{window.imageAiTest.manual++}
  const props={onContinue:()=>{throw Error('Unexpected synthetic recognition')},onCancel:manual,onManual:manual,onDirtyChange:()=>{}}
  const Component=operation==='receipt-ocr'?ReceiptCaptureForm:operation==='fitness-screenshot'?FitnessScreenshotCaptureForm:BatchScreenshotInput
  const content=React.createElement('main',{style:{maxWidth:700,padding:24,margin:'auto'}},React.createElement(Component,{key:operation+code,...props}))
  const prompt=${legacy}?React.createElement(PwaUpdatePrompt,{key:operation+code}):null
- root.render(React.createElement(PwaContext.Provider,{value:{updateAvailable:true,applyUpdate:async()=>{window.imageAiTest.updates++},dismissUpdate:()=>{}}},React.createElement(RecordsContext.Provider,{value:{drafts:[]}},content,prompt)))
+ render(React.createElement(PwaContext.Provider,{value:{updateAvailable:true,applyUpdate:async()=>{window.imageAiTest.updates++},dismissUpdate:()=>{}}},React.createElement(RecordsContext.Provider,{value:{drafts:[]}},content,prompt)))
 }
 window.showImageOperation('receipt-ocr','ai-forbidden')
 function SuccessFlow({operation}){
  const [drafts,setDrafts]=useState([])
  const forbidden=()=>{throw Error('Synthetic harness forbids real record confirmation')}
- const create=(kind,data)=>{const id=crypto.randomUUID();setDrafts(current=>[...current,{id,kind,status:'draft',data,createdAt:data.occurredAt,updatedAt:data.occurredAt}]);return id}
+ const create=(kind,data)=>{window.imageAiTest.drafts++;const id=crypto.randomUUID();setDrafts(current=>[...current,{id,kind,status:'draft',data,createdAt:data.occurredAt,updatedAt:data.occurredAt}]);return id}
  const update=(id,data)=>setDrafts(current=>current.map(draft=>draft.id===id?{...draft,data}:draft))
  const records={drafts,expenses:[],incomes:[],exerciseRecords:[],expenseStatus:'loaded',incomeStatus:'loaded',exerciseStatus:'loaded',createExpenseDraft:data=>create('expense',data),createExerciseDraft:data=>create('exercise',data),updateExpenseDraft:update,updateExerciseDraft:update,discardDraft:id=>setDrafts(current=>current.filter(draft=>draft.id!==id)),confirmExpenseDraft:forbidden,confirmExerciseDraft:forbidden,createExpense:forbidden,createIncome:forbidden}
  const flow=operation==='batch-transactions-screenshot'?React.createElement(BatchImportDialog,{open:true,onClose:()=>{}}):React.createElement(CaptureSheet,null,React.createElement('button',{id:'start-capture'},'Capture'))
  return React.createElement(RecordsContext.Provider,{value:records},flow)
 }
-window.showSuccessOperation=operation=>{window.imageAiTest={calls:[],code:'ai-timeout'};root.render(React.createElement(SuccessFlow,{key:operation,operation}))}
+window.showSuccessOperation=operation=>{reset('ai-timeout');render(React.createElement(SuccessFlow,{key:operation,operation}))}
 `
 const server = await createServer({
-  configFile: false, root: frontend, cacheDir: path.join(output, '.vite'),
+  configFile: false, root: frontend, envDir: false, cacheDir: path.join(output, '.vite'),
+  define: { __EDENOS_STAGING_BUILD__: JSON.stringify(trial ? { schema: 1, sha: 'a'.repeat(40) } : null) },
   plugins: [react(), tailwindcss(), {
     name: 'isolated-image-ai-browser', enforce: 'pre',
     resolveId(id) { if (id === '/__image-ai-harness.tsx') return '\0image-ai-harness.tsx' },
@@ -79,6 +113,15 @@ const server = await createServer({
       const normalized = id.replaceAll('\\', '/')
       const oldPath = legacyPaths.find((file) => normalized.endsWith('/src/' + file))
       if (legacy && oldPath) return execFileSync('git', ['show', baseline + ':frontend/src/' + oldPath], { cwd: frontend, encoding: 'utf8' })
+      if (!legacy && normalized.endsWith('/src/ocr/localReceipt.ts')) return `export async function recognizeLocalReceipt(){
+        window.imageAiTest.localReads++
+        if(window.imageAiTest.returnLocal)return {
+          engine:'tess',context:{merchant:'Synthetic Cafe',platform:'receipt',service:'retail',direction:'expense',category:'food'},
+          candidate:{title:'Synthetic Cafe',amountSen:1470,currency:'MYR',category:'food',occurredAt:'2026-12-18T10:00:00Z'},
+          confirmedAmount:{amount:1470,currency:'MYR'},receiptDate:'2026-12-18',amountNeedsReview:false,confidence:0.99,
+        }
+        throw Error('Synthetic on-device failure')
+      }`
       if (id.replaceAll('\\', '/').endsWith('/src/lib/firebase.ts')) return `export const firebaseInitialization={status:'ready',services:{auth:{currentUser:{uid:'synthetic-browser-only',getIdToken:async()=>'synthetic-not-a-token'}}}}`
     },
     configureServer(vite) { vite.middlewares.use('/__image-ai-check', async (_req, res, next) => {
@@ -89,7 +132,7 @@ const server = await createServer({
     }) },
   }],
   optimizeDeps: { entries: [] },
-  server: { host: '127.0.0.1', port: 0, strictPort: true },
+  server: { host: '127.0.0.1', port: 0, strictPort: true, watch: { ignored: ['**/artifacts/**'] } },
 })
 let session
 const results = []
@@ -99,8 +142,150 @@ try {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
   await session.send('Page.navigate', { url: origin + '/__image-ai-check' })
   await session.waitFor('window.showImageOperation', 'local synthetic harness')
+  const action = labels => `Array.from(document.querySelectorAll('button')).find(b=>${JSON.stringify(labels)}.includes(b.textContent))`
+  const cloudAction = action(['Use Gemini (cloud)'])
+  const originalAction = action(['Continue', 'Extract Transactions', 'Start new request', 'Retry', 'Retry extraction'])
+  const assertDeviceFallback = async count => {
+    await session.waitFor(`window.imageAiTest.localReads===${count} && document.body.innerText.includes('Local reading could not finish')`, 'automatic on-device fallback')
+    assert.equal(await session.evaluate('window.imageAiTest.eligibleChecks'), count)
+    assert.equal(await session.evaluate('window.imageAiTest.confirmations'), count)
+    assert.equal(await session.evaluate('window.imageAiTest.calls.length'), count)
+    assert(await session.evaluate(`document.querySelector('img[alt="Receipt preview"]') && !${action(['Read On Device'])}.disabled && !${action(['Enter manually'])}.disabled`))
+  }
+  if (!legacy) {
+    const settings = action(['OCR & Camera'])
+    await session.waitFor(settings, 'receipt settings')
+    await session.evaluate(`${settings}.click()`)
+    const cloudOption = `Array.from(document.querySelectorAll('label')).find(label=>label.textContent.startsWith('Cloud First'))?.querySelector('input')`
+    await session.waitFor(cloudOption, 'available Cloud First option')
+    await session.evaluate(`${cloudOption}.click()`)
+    await session.waitFor(`${cloudOption}.checked`, 'explicit eligible Cloud First preference')
+    assert.equal(await session.evaluate('window.imageAiTest.eligibleChecks'), 1)
+    assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 0)
+    await session.evaluate(`${settings}.click()`)
+  }
   const chooseSyntheticImage = `new Promise(resolve=>{const canvas=document.createElement('canvas');canvas.width=200;canvas.height=80;canvas.getContext('2d').fillRect(0,0,200,80);canvas.toBlob(blob=>{const transfer=new DataTransfer();transfer.items.add(new File([blob],'synthetic.png',{type:'image/png'}));const input=document.querySelector('input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));resolve()})})`
-  for (const width of [390, 1440]) {
+  if (trial) {
+    const bytes = await readFile(trialPath)
+    bytes[bytes.length - 1] ^= 1
+    const changed = path.join(output, 'synthetic-changed.png')
+    await writeFile(changed, bytes)
+    const setFile = async file => {
+      const { root } = await session.send('DOM.getDocument')
+      const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[type=file]' })
+      await session.send('DOM.setFileInputFiles', { nodeId, files: [file] })
+      await session.waitFor('document.querySelector("img")?.complete', 'trial preview')
+    }
+    const finishLocalTrial = async () => {
+      await session.waitFor('document.body.innerText.includes("Read on this device.") && document.body.innerText.includes("Saving is disabled")', 'device test is read-only')
+      assert(await session.evaluate('!window.imageAiTest.drafts && !document.body.innerText.includes("Confirm expense")'))
+      await session.evaluate(`${action(['Finish test without saving'])}.click()`)
+      await session.waitFor('!document.querySelector("[role=dialog]")', 'device test ends')
+      assert.equal(await session.evaluate('window.imageAiTest.drafts'), 0)
+    }
+    for (const width of [390, 1440]) {
+      await session.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 })
+      await session.evaluate('window.showSuccessOperation("receipt-ocr")')
+      await session.waitFor('document.querySelector("#start-capture")', 'capture trigger')
+      await session.click('#start-capture')
+      await session.waitFor('document.querySelector(\'[aria-label="Expense Receipt"]\')', 'receipt entry')
+      assert(await session.evaluate(`document.querySelector('[aria-label="Enter fitness manually"]') && !document.querySelector('[aria-label="Exercise Fitness Screenshot"]')`))
+      await session.click('[aria-label="Expense Receipt"]')
+      await session.waitFor('document.body.innerText.includes("Original synthetic Receipt A only")', 'trial gate')
+      await setFile(changed)
+      await session.evaluate(`${cloudAction}.click()`)
+      await session.waitFor('document.body.innerText.includes("No image was sent")', 'reject a one-byte change')
+      await delay(350)
+      assert(await session.evaluate(`[...document.querySelectorAll('[role=status]')].some(el=>{const r=el.getBoundingClientRect();return el.textContent.includes("No image was sent")&&r.top>=0&&r.bottom<=innerHeight})`))
+      assert.equal(await session.evaluate('window.imageAiTest.calls.length+window.imageAiTest.eligibleChecks'), 0)
+      await session.shot(path.join(output,`trial-rejected-${width}.png`))
+      await setFile(trialPath)
+      await session.waitFor(cloudAction, 'original image')
+      await session.evaluate('window.imageAiTest.code="success"')
+      await session.evaluate(`{const button=${cloudAction};button.click();button.click()}`)
+      await session.waitFor('document.body.innerText.includes("Read by Gemini.") && document.body.innerText.includes("Saving is disabled")', 'authorized synthetic edit')
+      assert.equal(await session.evaluate('window.imageAiTest.eligibleChecks'), 1)
+      assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
+      assert.equal(await session.evaluate('window.imageAiTest.drafts'), 0)
+      assert(await session.evaluate('!document.querySelector("img")&&!document.body.innerText.includes("Confirm expense")'))
+      await delay(350)
+      await session.shot(path.join(output,`trial-edit-${width}.png`))
+      await session.evaluate(`${action(['Finish test without saving'])}.click()`)
+      await session.waitFor('!document.querySelector("[role=dialog]")', 'trial ends without saving')
+      assert.equal(await session.evaluate('window.imageAiTest.drafts'), 0)
+      results.push({ width, originalBytesVerified: true, trialHeaderVerified: true, boundedTimingsVerified: true, changedByteRejected: true, oneMockReceipt: true, noDraftOrSave: true })
+      await session.evaluate('window.showImageOperation("receipt-ocr","network")')
+      await session.waitFor('document.querySelector("input[type=file]")', 'receipt form')
+      await session.evaluate('localStorage.setItem("eden:receipt-route:local:synthetic-browser-only","smart");window.dispatchEvent(new Event("storage"))')
+      await setFile(trialPath)
+      await session.evaluate(`${action(['Read On Device'])}.click()`)
+      await session.waitFor('window.imageAiTest.localReads===1 && document.body.innerText.includes("Local reading could not finish")', 'incomplete Smart read')
+      assert(await session.evaluate(`!${cloudAction} && !window.imageAiTest.calls.length && !window.imageAiTest.eligibleChecks`))
+      await session.evaluate('localStorage.setItem("eden:receipt-route:local:synthetic-browser-only","cloud-first");window.dispatchEvent(new Event("storage"))')
+      results.push({ width, stagingSmartNeverOffersGemini: true })
+      await session.evaluate('window.showSuccessOperation("receipt-ocr")')
+      await session.waitFor('document.querySelector("#start-capture")', 'takeover capture')
+      await session.click('#start-capture')
+      await session.waitFor('document.querySelector(\'[aria-label="Expense Receipt"]\')', 'takeover receipt')
+      await session.click('[aria-label="Expense Receipt"]')
+      await session.waitFor('document.querySelector("input[type=file]")', 'takeover input')
+      await setFile(trialPath)
+      await session.evaluate('window.imageAiTest.code="delayed";window.imageAiTest.returnLocal=true')
+      await session.evaluate(`${cloudAction}.click()`)
+      await session.waitFor('window.imageAiTest.calls.length===1 && document.body.innerText.includes("Waiting for Gemini")', 'delayed cloud')
+      await delay(350)
+      const takeover = action(['Use device now'])
+      assert(await session.evaluate(`(()=>{const b=${takeover},r=b.getBoundingClientRect();return !b.disabled&&r.top>=0&&r.bottom<=innerHeight&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`))
+      await session.shot(path.join(output,`trial-takeover-${width}.png`))
+      await session.evaluate(`${takeover}.click()`)
+      await session.waitFor(action(['Review Expense']), 'device took over')
+      assert(await session.evaluate(`!${cloudAction} && !!document.querySelector("img") && window.imageAiTest.calls.length===1 && window.imageAiTest.localReads===1`))
+      await session.evaluate(`${action(['Review Expense'])}.click()`)
+      await session.waitFor('document.body.innerText.includes("Read on this device.")', 'device source')
+      await session.evaluate('window.releaseTrial()')
+      await delay(350)
+      assert(await session.evaluate('window.imageAiTest.calls.length===1 && !document.body.textContent.includes("Read by Gemini.")'))
+      await session.shot(path.join(output,`trial-device-edit-${width}.png`))
+      await finishLocalTrial()
+      results.push({ width, fitnessManualOnly: true, immediateDeviceSwitchVisible: true, ignoredLateCloudResult: true, noResend: true, deviceTrialNoSave: true })
+      for (const mode of ['timeout', 'offline', 'smart', 'edited', 'ordinary']) {
+        const route = mode === 'smart' || mode === 'ordinary' ? 'smart' : 'cloud-first'
+        await session.evaluate(`localStorage.setItem("eden:receipt-route:local:synthetic-browser-only","${route}");window.dispatchEvent(new Event("storage"));window.showSuccessOperation("receipt-ocr");window.imageAiTest.returnLocal=true`)
+        await session.click('#start-capture')
+        await session.waitFor('document.querySelector(\'[aria-label="Expense Receipt"]\')', 'local test receipt')
+        await session.click('[aria-label="Expense Receipt"]')
+        await session.waitFor('document.querySelector("input[type=file]")', 'local test input')
+        if (mode === 'ordinary') {
+          await session.evaluate(chooseSyntheticImage)
+          await session.waitFor('document.querySelector("img")?.complete', 'unrelated image')
+        } else await setFile(trialPath)
+        if (mode === 'edited') {
+          await session.evaluate(`window.originalPreview=document.querySelector("img").src;${action(['Rotate'])}.click()`)
+          await session.waitFor('document.querySelector("img")?.src && document.querySelector("img").src!==window.originalPreview', 'edited receipt')
+        }
+        if (mode === 'offline') await session.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 })
+        const read = mode === 'timeout' || mode === 'offline' ? cloudAction : action(['Read On Device'])
+        await session.waitFor(`${read} && !${read}.disabled`, 'local trial read')
+        await session.evaluate(`${read}.click()`)
+        if (route !== 'smart') {
+          await session.waitFor(action(['Review Expense']), 'local result for ' + mode)
+          await session.evaluate(`${action(['Review Expense'])}.click()`)
+        }
+        if (mode === 'offline') await session.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+        await session.waitFor('document.body.innerText.includes("Read on this device.")', 'local edit for ' + mode)
+        assert.equal(await session.evaluate('window.imageAiTest.calls.length'), mode === 'timeout' ? 1 : 0)
+        assert.equal(await session.evaluate('window.imageAiTest.localReads'), 1)
+        if (mode === 'ordinary') {
+          assert(await session.evaluate(`!!${action(['Review'])} && !document.body.innerText.includes("Saving is disabled")`))
+        } else await finishLocalTrial()
+        results.push({ width, mode, deviceTrialNoSave: mode !== 'ordinary', ordinaryReviewUnaffected: mode === 'ordinary' })
+      }
+      await session.evaluate('localStorage.setItem("eden:receipt-route:local:synthetic-browser-only","cloud-first");window.dispatchEvent(new Event("storage"))')
+      await session.evaluate('window.showImageOperation("receipt-ocr","network")')
+      await session.waitFor('document.querySelector("input[type=file]")&&!document.querySelector("img")', 'reset trial form')
+    }
+  }
+  if (!trial) for (const width of [390, 1440]) {
     await session.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 })
     for (const operation of ['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot']) {
       const cases = legacy ? [['request-key', 'temporarily unavailable']] : [['ai-forbidden', 'approved Google accounts'], ['ai-quota', 'allowance is currently unavailable'], ['provider-unknown', 'uncertain outcome'], ['request-in-progress', 'still being processed'], ['ai-busy', 'Previous request is still processing'], ['network', 'Check your connection'], ['request-key', 'Update EdenOS']]
@@ -109,24 +294,39 @@ try {
         await session.waitFor('document.querySelector("input[type=file]") && !document.querySelector("img")', 'fresh image form')
         await session.evaluate(chooseSyntheticImage)
         await session.waitFor('document.querySelector("img")', 'synthetic image prepared')
-        const clickLast = `Array.from(document.querySelectorAll('main button')).at(-1).click()`
-        await session.evaluate(clickLast)
+        const hybrid = !legacy && operation === 'receipt-ocr'
+        const read = hybrid ? cloudAction : originalAction
+        const clickRead = `${read}.click()`
+        assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 0)
+        await session.evaluate(clickRead)
         await session.waitFor(`document.body.textContent.includes(${JSON.stringify(message)})`, 'friendly guarded error')
+        if (hybrid) await assertDeviceFallback(1)
         const waits = ['ai-busy','provider-unknown','request-in-progress'].includes(code)
         if (waits) {
           await session.waitFor('document.querySelector("[role=timer]")?.textContent.includes("00:02")', 'live countdown')
-          assert(await session.evaluate('Array.from(document.querySelectorAll("main button")).at(-1).disabled'))
-          await session.evaluate(clickLast)
+          if (hybrid) assert(await session.evaluate(`!${read}`))
+          else {
+            assert(await session.evaluate(`${read}.disabled`))
+            await session.evaluate(clickRead)
+          }
           assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
-          await session.waitFor('!document.querySelector("[role=timer]")', 'retry re-enabled after countdown')
+          await session.waitFor('!document.querySelector("[role=timer]")', 'countdown ended')
           assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
           await session.evaluate('window.imageAiTest.code = "network"')
         }
-        if (code === 'provider-unknown') assert(await session.evaluate('document.body.innerText.includes("Starting a new request may use another")'))
-        await session.evaluate(legacy ? clickLast : `${clickLast};${clickLast}`)
-        await session.waitFor('window.imageAiTest.calls.length===2', 'one explicit retry or new request')
-        const check = await session.evaluate(`({sameKey:window.imageAiTest.calls[0].key===window.imageAiTest.calls[1].key,operations:window.imageAiTest.calls.map(x=>x.operation),overflow:document.documentElement.scrollWidth>innerWidth+1,buttons:Array.from(document.querySelectorAll('button')).map(b=>({text:b.textContent,disabled:b.disabled}))})`)
-        assert.equal(check.sameKey, code !== 'provider-unknown')
+        if (hybrid) {
+          assert(await session.evaluate(`!${read} && document.body.innerText.includes('won’t be sent again')`))
+          await session.evaluate(`${action(['Read On Device'])}.click()`)
+          await session.waitFor('window.imageAiTest.localReads===2 && document.body.innerText.includes("Local reading could not finish")', 'local retry')
+          assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 1)
+          assert.equal(await session.evaluate('window.imageAiTest.confirmations'), 1)
+        } else {
+          if (code === 'provider-unknown') assert(await session.evaluate('document.body.innerText.includes("Starting a new request may use another")'))
+          await session.evaluate(legacy ? clickRead : `{const button=${read};button.click();button.click()}`)
+          await session.waitFor('window.imageAiTest.calls.length===2', 'one explicit retry or new request')
+        }
+        const check = await session.evaluate(`({sameKey:window.imageAiTest.calls.length>1&&window.imageAiTest.calls[0].key===window.imageAiTest.calls[1].key,operations:window.imageAiTest.calls.map(x=>x.operation),overflow:document.documentElement.scrollWidth>innerWidth+1,buttons:Array.from(document.querySelectorAll('button')).map(b=>({text:b.textContent,disabled:b.disabled}))})`)
+        if (!hybrid) assert.equal(check.sameKey, code !== 'provider-unknown')
         if (legacy) {
           assert.equal(await session.evaluate('window.imageAiTest.calls.every(call=>call.key===undefined)'), true)
           await session.waitFor('document.body.textContent.includes("An EdenOS update is ready")', 'existing PWA update prompt')
@@ -134,14 +334,15 @@ try {
           await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Update now').click()`)
           await session.waitFor('window.imageAiTest.updates===1', 'explicit PWA update consent')
         }
-        assert.deepEqual(check.operations, [operation, operation])
+        assert.deepEqual(check.operations, hybrid ? [operation] : [operation, operation])
         assert.equal(check.overflow, false)
         assert(check.buttons.every((b) => !b.disabled))
         if (code === 'ai-forbidden') await session.shot(path.join(output, `${width}-${operation}.png`), true)
         await session.evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(operation === 'batch-transactions-screenshot' ? 'Cancel' : 'Enter manually')}).click()`)
         assert.equal(await session.evaluate('window.imageAiTest.manual'), 1)
         results.push({ width, operation, code, sameRetryKey: check.sameKey && !legacy, countdown: waits,
-          legacyKeyAbsent: legacy, explicitUpdateOnly: legacy, manualExit: true, noOverflow: true })
+          legacyKeyAbsent: legacy, explicitUpdateOnly: legacy, manualExit: true, noOverflow: true,
+          ...(hybrid ? { explicitConsents: 1, eligibilityChecks: 1, deviceFallbacks: 1, localRetries: 1, imageRetained: true } : {}) })
       }
     }
     if (!legacy) for (const operation of ['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot']) {
@@ -159,16 +360,25 @@ try {
       await session.waitFor('document.querySelector("input[type=file]")', 'success image input')
       await session.evaluate(chooseSyntheticImage)
       await session.waitFor('document.querySelector("img")', 'success preview')
-      const readImage = `Array.from(document.querySelectorAll('button')).find(button=>['Continue','Extract Transactions'].includes(button.textContent)&&!button.disabled)`
+      const readImage = operation === 'receipt-ocr' ? cloudAction : originalAction
       await session.evaluate(`${readImage}.click()`)
       await session.waitFor('document.body.textContent.includes("Image reading timed out")', 'recoverable first upload timeout')
       await session.evaluate('window.imageAiTest.code="success"')
-      const startNew = `Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Start new request'&&!button.disabled)`
-      await session.waitFor(startNew, 'start new request immediately with existing image')
+      if (operation === 'receipt-ocr') {
+        await assertDeviceFallback(1)
+        await session.evaluate(chooseSyntheticImage)
+        await session.waitFor('document.body.textContent.includes("A cloud attempt was already requested")', 'same bytes blocked')
+        assert(await session.evaluate(`!${cloudAction} && window.imageAiTest.calls.length===1`))
+        await session.evaluate(chooseSyntheticImage.replace('width=200', 'width=201'))
+        await session.waitFor('document.querySelector("img")?.naturalWidth===201', 'new image')
+      }
+      const startNew = operation === 'receipt-ocr' ? cloudAction : action(['Start new request'])
+      await session.waitFor(`${startNew} && !${startNew}.disabled`, 'new request only on eligible image')
       assert(await session.evaluate('Boolean(document.querySelector("img"))'))
       await session.evaluate(`${startNew}.click()`)
       if (operation === 'receipt-ocr') {
         await session.waitFor('Array.from(document.querySelectorAll("button")).some(button=>button.textContent==="Review")', 'receipt editable candidate')
+        assert(await session.evaluate('document.body.innerText.includes("Read by Gemini.") && !window.imageAiTest.drafts'))
         await session.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Review').click()`)
       }
       const confirm = operation === 'receipt-ocr' ? 'Confirm expense' : operation === 'fitness-screenshot' ? 'Confirm exercise' : 'Confirm Transactions'
@@ -176,6 +386,11 @@ try {
       const keys = await session.evaluate('window.imageAiTest.calls.map(call=>call.key)')
       assert.equal(keys.length, 2)
       assert(keys.every(Boolean) && keys[0] !== keys[1])
+      if (operation === 'receipt-ocr') {
+        assert.equal(await session.evaluate('window.imageAiTest.eligibleChecks'), 2)
+        assert.equal(await session.evaluate('window.imageAiTest.confirmations'), 2)
+        assert.equal(await session.evaluate('window.imageAiTest.drafts'), 1)
+      }
       await delay(350)
       const layout = await session.evaluate(`(()=>{const dialog=document.querySelector('[role=dialog]');const r=dialog.getBoundingClientRect(),s=getComputedStyle(dialog);return{bounds:{x:r.x,y:r.y,width:r.width,height:r.height},width:innerWidth,height:innerHeight,scrollX,scrollY,translate:s.translate,transform:s.transform,top:s.top,left:s.left,animation:s.animationName}})()`)
       assert(layout.bounds.x >= -1 && layout.bounds.y >= -1)
@@ -188,7 +403,7 @@ try {
         originalReviewReached: true, reviewWithinViewport: true, noRecordConfirmation: true, layout })
     }
   }
-  if (!legacy) {
+  if (!legacy && !trial) {
     await session.send('Page.reload')
     await session.waitFor('window.showImageOperation && !document.querySelector("img")', 'fresh form after reopening')
     assert.equal(await session.evaluate('window.imageAiTest.calls.length'), 0)
@@ -196,8 +411,9 @@ try {
     await session.waitFor('document.querySelector("input[type=file]")', 'ready to reselect image')
     await session.evaluate(chooseSyntheticImage)
     await session.waitFor('document.querySelector("img")', 'reopened preview')
-    await session.evaluate('Array.from(document.querySelectorAll("main button")).at(-1).click()')
+    await session.evaluate(`${cloudAction}.click()`)
     await session.waitFor('document.querySelector("[role=timer]")', 'server restores wait after reopening')
+    await assertDeviceFallback(1)
     results.push({ width: 1440, operation: 'receipt-ocr', code: 'reopen', noAutomaticUpload: true, restoredServerWait: true })
   }
   assert.deepEqual(session.errors, [])

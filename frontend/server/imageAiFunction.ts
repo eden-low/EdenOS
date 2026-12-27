@@ -1,9 +1,10 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { imageAiBuildScope, imageAiReceiptTimingGrant } from './imageAiBuildContext'
+import { imageAiBuildScope, imageAiReceiptTimingGrant, imageAiRuntimeSampleGrant } from './imageAiBuildContext'
+import { receiptTrialHeader, receiptTrialName } from '../shared/receiptTrial'
 import type { ImageOperation } from './imageAiBudget'
 import type { createImageAiRuntime } from './imageAiRuntime'
 import { createImageRequestTime, type ImageRequestTime } from './imageAiTiming'
-import { createImageAiTimingTrace, type ImageAiTimingTrace } from './imageAiTimingTrace'
+import { createImageAiTimingTrace, imageAiStageTimings, type ImageAiTimingTrace } from './imageAiTimingTrace'
 import { createNetlifyLegacyHandler, type NetlifyLegacyEvent, type NetlifyLegacyResponse } from './netlifyLegacyAdapter'
 
 export interface ImageLambdaContext { getRemainingTimeInMillis?: () => number; invokedFunctionArn?: string }
@@ -25,37 +26,73 @@ function sample(context?: ImageLambdaContext) {
       ? { atMs, remainingMs: Math.floor(remainingMs) } : null
   } catch { return null }
 }
-function receiptTimingAuthorized(event: NetlifyLegacyEvent, operation: ImageOperation, grant: string | null) {
-  if (operation !== 'receipt-ocr' || imageAiBuildScope !== 'staging' || event.httpMethod !== 'POST' || !grant) return false
+function capabilityValid(event: NetlifyLegacyEvent, grant: string | null, token: string | undefined) {
+  if (imageAiBuildScope !== 'staging' || event.httpMethod !== 'POST' || !grant) return false
   const match = /^(\d{13})\.(\d{13})\.([a-f0-9]{64})$/.exec(grant)
   if (!match) return false
   const [, start, end, hash] = match
   const now = Date.now(), from = Number(start), until = Number(end)
   if (until <= from || until - from > 15 * 60000 || now < from || now >= until) return false
-  const token = header(event, receiptTimingHeader)
   return token !== undefined && /^[a-f0-9]{64}$/.test(token) &&
     timingSafeEqual(createHash('sha256').update(token).digest(), Buffer.from(hash, 'hex'))
 }
 /** 诊断门禁保持独立；普通 OCR 在解析 body 前捕获本次调用的可信时间预算。 */
 export function createImageAiFunction(fetchHandler: (request: Request, time?: ImageRequestTime | null, trace?: ImageAiTimingTrace) => Promise<Response>, operation: ImageOperation,
-  runtime: Pick<ReturnType<typeof createImageAiRuntime>, 'inspectAdmin'>, env: NodeJS.ProcessEnv = process.env) {
+  runtime: Pick<ReturnType<typeof createImageAiRuntime>, 'inspectAdmin'> & { hybridReceipt?: true }, env: NodeJS.ProcessEnv = process.env) {
   return async (event: NetlifyLegacyEvent, context?: ImageLambdaContext): Promise<NetlifyLegacyResponse> => {
     if (!Object.keys(event.headers).some(key => key.toLowerCase() === diagnosticHeader)) {
       // 在鉴权或请求读取前采样。能力凭据仅控制日志，普通 OCR 鉴权仍独立执行。
-      const trace = receiptTimingAuthorized(event, operation, imageAiReceiptTimingGrant)
+      const authorizedTiming = operation === 'receipt-ocr' &&
+        capabilityValid(event, imageAiReceiptTimingGrant, header(event, receiptTimingHeader))
+      const trial = imageAiBuildScope === 'staging' && operation === 'receipt-ocr' && runtime.hybridReceipt &&
+        header(event, receiptTrialHeader) === receiptTrialName
+      const trace = authorizedTiming || trial
         ? createImageAiTimingTrace(randomUUID()) : undefined
-      const time = createImageRequestTime(() => context?.getRemainingTimeInMillis?.() ?? NaN, trace)
+      const time = createImageRequestTime(() => context?.getRemainingTimeInMillis?.() ?? NaN, trace,
+        operation === 'receipt-ocr' && runtime.hybridReceipt === true)
       const result = await createNetlifyLegacyHandler(request =>
         trace ? fetchHandler(request, time, trace) : fetchHandler(request, time))(event)
-      if (trace) {
+      // The trial only records timing after a validated, admitted dispatch. No image,
+      // field value, bearer, UID, provider payload or policy is part of the trace.
+      if (trace && (authorizedTiming || trace.attempts[0]?.atMs.fetchStart !== undefined)) {
+        if (trial) {
+          const measure = (stage: string) => {
+            const value = header(event, 'x-edenos-' + stage + '-ms')
+            return value && /^\d{1,5}$/.test(value) && Number(value) <= 60000 ? Number(value) : undefined
+          }
+          trace.clientPreparationMs = measure('preprocessing')
+          trace.clientEligibilityMs = measure('eligibility')
+        }
         trace.completionRemainingMs = sample(context)?.remainingMs
         trace.httpStatus = result.statusCode
         const { elapsedMs, ...fields } = trace
-        console.info('Receipt OCR timing', JSON.stringify({ ...fields, elapsedMs: elapsedMs() }))
+        console.info('Receipt OCR timing', JSON.stringify({ ...fields, elapsedMs: elapsedMs(), stages: imageAiStageTimings(trace) }))
       }
       return result
     }
     const entry = sample(context)
+    if (header(event, diagnosticHeader) === 'timing-v2') {
+      const bearer = header(event, 'authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
+      if (!capabilityValid(event, imageAiRuntimeSampleGrant, bearer) || (event.body !== null && event.body !== '')) {
+        return response(404, { code: 'not-found' })
+      }
+      // Never enter the request adapter, Admin, Firestore or any provider. Apply the
+      // same clock calculation as a live request, using the actual entry reading.
+      const trace = createImageAiTimingTrace(randomUUID())
+      const clock = createImageRequestTime(() => entry?.remainingMs ?? NaN, trace,
+        operation === 'receipt-ocr' && runtime.hybridReceipt === true)
+      if (!entry || !clock) return response(503, { code: 'diagnostic-unavailable' })
+      await new Promise(resolve => setTimeout(resolve, 120))
+      const end = sample(context)
+      if (!end || end.atMs < entry.atMs || end.remainingMs >= entry.remainingMs ||
+        Math.abs((entry.atMs + entry.remainingMs) - (end.atMs + end.remainingMs)) > 1000 ||
+        !capabilityValid(event, imageAiRuntimeSampleGrant, bearer)) return response(503, { code: 'diagnostic-unavailable' })
+      return response(200, { schema: 2, operation, source: 'same-function-lambda-context',
+        entryRemainingMs: trace.entryRemainingMs, completionRemainingMs: end.remainingMs, elapsedMs: end.atMs - entry.atMs,
+        entryResponseBudgetMs: trace.entryResponseBudgetMs, entryModelBudgetMs: trace.entryModelBudgetMs,
+        responseCapMs: trace.responseCapMs, platformMarginMs: trace.platformMarginMs,
+        settlementReserveMs: trace.settlementReserveMs, maximumVerified: false })
+    }
     const hash = env.IMAGE_AI_DIAGNOSTICS_TOKEN_SHA256 ?? ''
     const window = env.IMAGE_AI_DIAGNOSTICS_WINDOW?.match(/^(\d{13})\.(\d{13})$/)
     const now = Date.now(), from = Number(window?.[1]), until = Number(window?.[2])

@@ -37,6 +37,16 @@ beforeEach(() => {
 })
 
 describe('BatchImportDialog', () => {
+  it.each(['local-only', 'manual'])('keeps Batch text-only in %s', route => {
+    localStorage.setItem('eden:receipt-route:guest', route)
+    try {
+      renderDialog()
+      expect(screen.queryByRole('button', { name: 'Upload Screenshot' })).toBeNull()
+      expect(screen.getByLabelText('Transactions')).toBeTruthy()
+      expect(readBatchTransactionScreenshot).not.toHaveBeenCalled()
+    } finally { localStorage.removeItem('eden:receipt-route:guest') }
+  })
+
   it('reviews separate currencies, applies bank override, prevents duplicate writes and saves only final sen', async () => {
     renderDialog()
     pasteAndParse('2026-09-17 Coffee -USD 25\n2026-09-17 Books -SGD 10\n2026-09-17 Salary +5000')

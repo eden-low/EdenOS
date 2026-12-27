@@ -1,0 +1,33 @@
+@import "../../src/index.css";
+@source "../../src/components";
+.lab { max-width: 1110px; margin: auto; padding: 24px 32px 60px; }
+.lab header, .lab header > span, .lab .row, .lab h2, .lab .samples, .lab .timings { display:flex; flex-wrap:wrap; gap: 10px; align-items:center; }
+.lab header, .lab .row { justify-content:space-between; }
+.lab header { font-size:18px; font-weight:650; border-bottom:1px solid var(--border-subtle); padding-bottom:20px; }
+.lab small, .lab .safe, .lab .row button { font-size:13px; color:var(--accent-primary); font-weight:550; }
+.lab h1 { font-size:clamp(28px,4vw,40px); font-weight:650; margin:26px 0 6px; letter-spacing:-.035em; }
+.lab .intro { max-width:730px; font-size:15px; color:var(--text-secondary); margin-bottom:24px; line-height:1.6; }
+.lab .layout { display:grid; gap:20px; grid-template-columns:minmax(0, 4fr) minmax(0, 6fr); align-items:start; }
+.lab .panel { padding:22px; background:var(--surface-primary); border:1px solid var(--border-subtle); border-radius:22px; min-width:0; }
+.lab .controls > div { margin:0; padding:0; border:0; }
+.lab .workspace { display:grid; min-width:0; gap:18px; }
+.lab h2 { font-size:19px; font-weight:600; margin:0 0 16px; }
+.lab .samples { padding-bottom:16px; margin-bottom:16px; border-bottom:1px solid var(--border-subtle); }
+.lab .experiment { background:var(--surface-secondary); }
+.lab .experiment label { display:grid; gap:6px; font-size:14px; }
+.lab .experiment select { width:100%; padding:10px; color:var(--text-primary); background:var(--surface-primary); border:1px solid var(--border-strong); border-radius:10px; }
+.lab .row, .lab .timings { font-size:13px; color:var(--text-secondary); margin-top:12px; }
+.lab .settings-head { margin:0 0 16px; color:var(--text-primary); }
+.lab .settings-head h2 { margin:0; }
+.lab .settings-head a { color:var(--accent-primary); display:none; }
+.lab .timings { font-variant-numeric:tabular-nums; }
+.lab label:has(input[type=radio]:checked) { background:var(--accent-wash); border-color:var(--accent-primary); }
+.lab input[type=radio] { accent-color:var(--accent-primary); }
+.lab button:not(:disabled), .lab label:has(input[type=radio]) { cursor:pointer; }
+@media(max-width:800px) {
+  .lab {padding:18px 14px 34px}
+  .lab .layout {grid-template-columns:minmax(0,1fr)}
+  .lab .panel {padding:16px}
+  .lab .settings-head a {display:inline}
+  .lab h1 {margin-top:18px}
+}

@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { useOcrMode, ocrModes } from '../../ocr/useOcrMode'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { FirebaseAuthContext } from '../../state/firebaseAuthContextDefinition'
+import { checkReceiptAccess } from '../../services/receiptAccess'
+import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
+import { useOcrMode, ocrModes, receiptRoutes, useReceiptRoute, type ReceiptRoute } from '../../ocr/useOcrMode'
 import { ocrResourceStatus, paddleBytes, prepareOcrResources } from '../../ocr/ocrResources'
 import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
@@ -8,29 +11,74 @@ const options = {
   lightweight: ['Lightweight', 'Read on this device with the smaller reader. Its files may be needed on first use.'],
   smart: ['Smart', 'Start with the smaller reader. Use Enhanced only if the complete package is already saved and the result needs it.'],
   enhanced: ['Enhanced', 'Use both readers. Prepare the larger package below before scanning.'],
-  manual: ['Manual', 'Enter receipt details yourself. No recognition files are downloaded.'],
+} as const
+const routes = {
+  'cloud-first': ['Cloud First', stagingBuildInfo
+    ? 'Staging test only. The approved Google account can confirm one upload of the original synthetic Receipt A to Gemini. A sent request may be charged.'
+    : 'Send a purchase receipt to Gemini when you confirm. If it fails, continue on this device. Approved Google accounts only.'],
+  smart: ['Smart', stagingBuildInfo ? 'Read locally first. Cloud uploads are limited to the Cloud First test.'
+    : 'Read locally first. If details are missing, you can choose to send the image to Gemini.'],
+  'local-only': ['Local Only', 'Keep receipts on this device. Use prepared readers offline.'],
+  manual: ['Manual', 'Open the expense form directly. No OCR models are loaded.'],
 } as const
 const size = (bytes: number) => (bytes / 1_000_000).toFixed(1) + ' MB'
 
-export function OcrCameraSettings({ embedded = false }: { embedded?: boolean }) {
+export function OcrCameraSettings({ embedded = false, offline = false }: { embedded?: boolean; offline?: boolean }) {
+  const session = useContext(FirebaseAuthContext)
+  const [route, setRoute] = useReceiptRoute()
+  const [notice, setNotice] = useState('')
+  const access = useRef<AbortController | null>(null)
+  useEffect(() => () => access.current?.abort(), [session?.uid, route])
+  async function choose(next: ReceiptRoute) {
+    access.current?.abort()
+    setNotice('')
+    if (next === 'cloud-first') {
+      if (offline || !session || session.isAnonymous) return
+      const job = new AbortController()
+      access.current = job
+      setNotice('Checking Google account access without an image…')
+      const allowed = await checkReceiptAccess(session.uid, job.signal)
+      if (job.signal.aborted) return
+      if (!allowed) {
+        setNotice('Cloud access could not be verified. Your reading preference is unchanged.')
+        return
+      }
+      setNotice('')
+    }
+    if (!setRoute(next)) setNotice('This browser could not save your preference.')
+  }
   const [mode, setMode] = useOcrMode()
   return <div className="my-4 grid gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
     {embedded && <h3 className="font-semibold">OCR &amp; Camera</h3>}
     <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-      <strong className="font-semibold">OCR Beta.</strong> Receipt reading runs on this device.
+      <strong className="font-semibold">OCR Beta.</strong> Choose how to read purchase receipts.
       Check the merchant, amount and date before confirming. Electronic payment screenshots may need manual entry.
     </p>
     <fieldset className="grid gap-2">
-      <legend className="mb-2 text-sm font-semibold">Receipt reading mode</legend>
+      <legend className="mb-2 text-sm font-semibold">Receipt routing</legend>
+      {receiptRoutes.map(option => <label key={option} className="flex min-h-11 items-start gap-3 rounded-xl border border-[var(--border-subtle)] p-2.5">
+        <input type="radio" name="receipt-routing" className="mt-1 accent-[var(--accent)]" checked={route === option}
+          disabled={option === 'cloud-first' && (offline || !session || session.isAnonymous)}
+          onChange={() => void choose(option)} />
+        <span className="min-w-0"><span className="block text-sm font-semibold">{routes[option][0]}</span>
+          <span className="block text-xs leading-relaxed text-[var(--text-secondary)]">{routes[option][1]}</span></span>
+      </label>)}
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {offline && <p className="text-sm">Offline receipt checks always stay on this device.</p>}
+    </fieldset>
+    {route !== 'manual' && <fieldset className="grid gap-2">
+      <legend className="mb-2 text-sm font-semibold">On-device reader</legend>
       {ocrModes.map(option => <label key={option} className="flex min-h-11 items-start gap-3 rounded-xl border border-[var(--border-subtle)] p-2.5">
-        <input type="radio" name="receipt-reading-mode" className="mt-1 accent-[var(--accent)]" checked={mode === option}
+        <input type="radio" name="receipt-reading-mode" aria-label={'On-device ' + options[option][0]} className="mt-1 accent-[var(--accent)]" checked={mode === option}
           onChange={() => setMode(option)} />
         <span className="min-w-0"><span className="block text-sm font-semibold">{options[option][0]}</span>
           <span className="block text-xs leading-relaxed text-[var(--text-secondary)]">{options[option][1]}</span></span>
       </label>)}
-    </fieldset>
-    {!embedded && <EnhancedResources />}
-    <p className="text-xs leading-relaxed text-[var(--text-secondary)]">Camera permission is requested when you take a photo. You can also choose a photo or enter the details manually.</p>
+    </fieldset>}
+    {!embedded && route !== 'manual' && <EnhancedResources />}
+    <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{stagingBuildInfo
+      ? 'During this test use manual Fitness entry and text for Batch.'
+      : 'Fitness and Batch screenshots need Gemini. Local Only and Manual keep those tools in manual or text entry.'} Camera access is requested only when you take a photo.</p>
   </div>
 }
 

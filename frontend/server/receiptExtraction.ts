@@ -127,6 +127,19 @@ function normalized(value: ValidatedReceiptExtraction, fallbackUsed: boolean): R
     category: value.category, amountIssue: value.amountIssue, fallbackUsed }
 }
 
+/** Hybrid 的云端尝试必须持有许可。失败后交给本机，禁止隐式切换到第二个模型。 */
+export async function extractSingleReceipt(
+  provider: ReceiptExtractionProvider, input: ReceiptExtractionInput, model: string, execution: ImageExecution,
+): Promise<ReceiptExtractionResult> {
+  const value = await execution.attempt(model, (options) => provider.extract(input, model, options))
+  const result = validateReceiptExtraction(value)
+  // SDK 已返回但正文损坏时，按已知结束结算，不把截断内容预填或误判为供应商仍在执行。
+  if (!result.schemaValid || (!result.merchant && !result.amountSen && !result.receiptDate)) {
+    throw new ReceiptExtractionUnavailableError()
+  }
+  return normalized(result, false)
+}
+
 export async function extractReceipt(
   provider: ReceiptExtractionProvider,
   input: ReceiptExtractionInput,

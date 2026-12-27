@@ -2,7 +2,7 @@ import { cert, getApps, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
 import { imageAiBuildScope } from './imageAiBuildContext'
-import { createImageAiBudget, ImageAiError } from './imageAiBudget'
+import { checkImageAccess, createImageAiBudget, ImageAiError } from './imageAiBudget'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
 import { inspectImageAiAdmin } from './imageAiAdminDiagnostics'
 
@@ -35,6 +35,10 @@ export function createImageAiRuntime(env: NodeJS.ProcessEnv = process.env) {
       if (!account) return null
       const decoded = await getAuth(app()).verifyIdToken(token, true)
       return { uid: decoded.uid, google: isGoogleImageIdentity(decoded) }
+    },
+    async checkAccess(uid: string) {
+      if (!configured() || !scope) throw new ImageAiError('ai-disabled')
+      await checkImageAccess(createFirestoreImageAiStore(getFirestore(app())), scope, uid)
     },
     getBudget() {
       if (!configured() || !scope) throw new ImageAiError('ai-disabled')

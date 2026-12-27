@@ -1,18 +1,22 @@
 import { imageAiFailureMessage, imageAiMessages } from '../../services/imageAiTransport'
 import { useImageAiRetry } from '../../hooks/useImageAiRetry'
 import { useImagePaste } from '../../hooks/useImagePaste'
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { lazy, Suspense, useContext, useLayoutEffect, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ReceiptImageInputError } from '../../services/receiptImage'
-import { readReceiptImage, ReceiptOcrError } from '../../services/receiptOcrService'
+import { FirebaseAuthContext } from '../../state/firebaseAuthContextDefinition'
+import { readCloudOnce, readyForReceiptReview, receiptSelectionKey, requiresSeparateReview } from '../../ocr/hybridReceipt'
+import { startReceiptStage } from '../../ocr/receiptTiming'
+import { ReceiptOcrError } from '../../services/receiptOcrService'
 import type { ReceiptCandidate } from '../../types/receipt'
 import { Button } from '../ui/button'
-import { ImageAiRetryNotice } from '../ui/ImageAiRetryNotice'
 import { InlineError } from '../ui/InlineError'
 import { editPhoto, HeifDecodeError, prepareCaptureImage, uncropped, type Crop } from '../../ocr/photo'
 import type { LocalReceipt } from '../../ocr/localReceipt'
-import { useOcrMode, useOcrSubject } from '../../ocr/useOcrMode'
+import { useOcrMode, useOcrSubject, useReceiptRoute } from '../../ocr/useOcrMode'
 import { preparedPaddle } from '../../ocr/ocrResources'
 import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
+import { matchesTrialReceipt } from '../../../shared/receiptTrial'
 import { EnhancedResources, OcrCameraSettings } from './OcrCameraSettings'
 
 const ReceiptCamera = lazy(() => import('./ReceiptCamera').then(module => ({ default: module.ReceiptCamera })))
@@ -24,14 +28,21 @@ const errorMessages = {
   invalid: 'This image could not be read. Try another photo or enter the expense manually.',
   auth: 'Your session could not be verified. Try again after reconnecting.',
   'not-configured': 'Receipt reading is not available yet. You can enter this expense manually.',
-  provider: 'Receipt reading failed. Keep this image to try again, or enter the expense manually.',
+  provider: 'Gemini could not read this receipt.',
+  'ai-timeout': 'Image reading timed out. A sent request may still be charged.',
+  'provider-unknown': 'The cloud request has an uncertain outcome. A sent request may still be charged.',
+  'request-processed': 'This image request has already been handled.',
+  'request-key': 'Update EdenOS before using cloud recognition again.',
   network: 'Could not reach receipt reading. Check your connection and try again.',
 } as const
 
 interface SelectedImage {
   blob: Blob
   previewUrl: string
+  trial: boolean
 }
+
+export type ReceiptRecognitionSource = 'gemini' | 'device' | 'device-trial'
 
 type ReceiptCaptureProps = {
   onCancel: () => void
@@ -39,15 +50,26 @@ type ReceiptCaptureProps = {
   onDirtyChange: (isDirty: boolean) => void
 } & (
   | { localOnly: true; onContinue?: never }
-  | { localOnly?: false; onContinue: (candidate: ReceiptCandidate) => void }
+  | { localOnly?: false; onContinue: (candidate: ReceiptCandidate, source: ReceiptRecognitionSource) => void }
 )
 
 export function ReceiptCaptureForm(props: ReceiptCaptureProps) {
   const subject = useOcrSubject()
   const privacy = usePrivacyLock()
-  const { onDirtyChange } = props
+  const [route] = useReceiptRoute()
+  const enteredManual = useRef(false)
+  const { onDirtyChange, onManual } = props
+  useEffect(() => {
+    if (route !== 'manual') { enteredManual.current = false; return }
+    if (!privacy.locked && !enteredManual.current) {
+      enteredManual.current = true
+      onDirtyChange(false)
+      onManual()
+    }
+  }, [route, privacy.locked, onDirtyChange, onManual])
   useEffect(() => { if (privacy.locked) onDirtyChange(false) }, [privacy.locked, onDirtyChange])
   if (privacy.locked) return <div className="space-y-3"><p>Unlock financial values to continue receipt capture.</p><Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button></div>
+  if (route === 'manual') return null
   return <ReceiptCaptureForAccount key={subject} {...props} />
 }
 
@@ -59,22 +81,36 @@ function ReceiptCaptureForAccount({
   onDirtyChange,
 }: ReceiptCaptureProps) {
   const [mode] = useOcrMode()
+  const [route] = useReceiptRoute()
+  const session = useContext(FirebaseAuthContext)
+  const cloudFirst = !localOnly && route === 'cloud-first' && !!session && !session.isAnonymous
+  const [localAttempted, setLocalAttempted] = useState(false)
+  const [cloudPhase, setCloudPhase] = useState<'idle' | 'checking' | 'waiting'>('idle')
+  const cloudBusy = cloudPhase !== 'idle'
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null)
   const [settings, setSettings] = useState(false)
   const runtime = useRef({ paddlePaused: false })
   const [image, setImage] = useState<SelectedImage | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
-  const [hasFailed, setHasFailed] = useState(false)
   const [camera, setCamera] = useState(false)
   const [cropOpen, setCropOpen] = useState(false)
   const [crop, setCrop] = useState<Crop>(uncropped)
   const [result, setResult] = useState<LocalReceipt | null>(null)
   const resultPanel = useRef<HTMLDivElement>(null)
+  const cloudPanel = useRef<HTMLElement>(null)
+  const noticePanel = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
-    if (result) resultPanel.current?.scrollIntoView?.({ block: 'start' })
+    if (result) resultPanel.current?.scrollIntoView?.({ block: 'nearest' })
   }, [result])
+  useEffect(() => {
+    // 小屏幕中状态和接管操作可能落在预览图下方，状态切换时让它们进入可见区。
+    if (cloudBusy) cloudPanel.current?.scrollIntoView?.({ block: 'nearest' })
+    else if (cloudNotice) noticePanel.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [cloudBusy, cloudNotice])
   const [transactionNeedsReview, setTransactionNeedsReview] = useState(false)
   const [cloudChosen, setCloudChosen] = useState(false)
+  const attempted = useRef(new Set<string>())
   const retry = useImageAiRetry()
   const previewRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -86,7 +122,7 @@ function ReceiptCaptureForAccount({
     onDirtyChange(Boolean(image))
   }, [image, onDirtyChange])
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     generationRef.current += 1
     abortRef.current?.abort()
     inputAbortRef.current?.abort()
@@ -98,6 +134,12 @@ function ReceiptCaptureForAccount({
       exportRef.current = null
     }
   }, [])
+
+  // 其他标签页也可撤回云端选择。中止已失效的读取，保留本页图片。
+  const cancelStaleRead = useEffectEvent(() => {
+    if (abortRef.current) cancelRead()
+  })
+  useLayoutEffect(() => { cancelStaleRead() }, [route, localOnly, session?.isAnonymous])
 
   const releaseForPage = useEffectEvent(() => {
     clearImage()
@@ -124,7 +166,6 @@ function ReceiptCaptureForAccount({
       URL.revokeObjectURL(exportRef.current.url)
       exportRef.current = null
     }
-    if (hasFailed) retry.replaceAfterFailure()
     generationRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
@@ -134,7 +175,9 @@ function ReceiptCaptureForAccount({
     previewRef.current = null
     setImage(null)
     setError(null)
-    setHasFailed(false)
+    setLocalAttempted(false)
+    setCloudPhase('idle')
+    setCloudNotice(null)
     setReading(false)
     setResult(null)
     setTransactionNeedsReview(false)
@@ -143,18 +186,29 @@ function ReceiptCaptureForAccount({
     setCrop(uncropped)
   }
 
-  async function receiveReceiptImage(input: Blob) {
+  async function receiveReceiptImage(input: Blob, edited?: { cloudChosen: boolean; trial: boolean }) {
     setCamera(false)
     clearImage()
     const generation = generationRef.current
     const controller = new AbortController()
     inputAbortRef.current = controller
     try {
-      const blob = await prepareCaptureImage(input, controller.signal)
+      const prepared = startReceiptStage('preprocessing')
+      const blob = await prepareCaptureImage(input, controller.signal).finally(prepared)
       if (generation !== generationRef.current) return
+      // 即使选择器提供了新的 File，重复选择也不能绕过同图的单次许可。编辑副本沿用该限制。
+      const key = stagingBuildInfo || attempted.current.size ? await receiptSelectionKey(blob).catch(() => null) : null
+      if (generation !== generationRef.current) return
+      if (edited?.cloudChosen || (key && attempted.current.has(key))) {
+        if (key) attempted.current.add(key)
+        setCloudChosen(true)
+        setCloudNotice('A cloud attempt was already requested for this image. Use the device reader or enter it manually.')
+      }
       const previewUrl = URL.createObjectURL(blob)
       previewRef.current = previewUrl
-      setImage({ blob, previewUrl })
+      // 原样命中的验收图及其编辑副本在本地接管后仍不得保存。上传资格另按当前字节严格校验。
+      const trial = Boolean(stagingBuildInfo && (edited?.trial || matchesTrialReceipt(blob.type, blob.size, key)))
+      setImage({ blob, previewUrl, trial })
     } catch (cause) {
       if (generation !== generationRef.current) return
       setError(cause instanceof HeifDecodeError
@@ -167,43 +221,71 @@ function ReceiptCaptureForAccount({
 
 
   async function handleCloudRead() {
-    if (localOnly || !image || mode === 'manual' || abortRef.current || retry.isWaiting() || transactionNeedsReview) return
-    if (!cloudChosen && result?.context.direction !== 'expense' &&
-      !window.confirm('Confirm this image is a purchase receipt. Gemini will receive the selected image.')) return
-    setCloudChosen(true)
+    if (localOnly || !image || !session || session.isAnonymous || cloudChosen || abortRef.current || transactionNeedsReview ||
+      !(cloudFirst || (!stagingBuildInfo && route === 'smart' && localAttempted))) return
+    if (retry.isWaiting() || !navigator.onLine) {
+      setCloudNotice(retry.isWaiting() ? 'Cloud recognition is cooling down.' : 'You are offline. No image was sent.')
+      if (cloudFirst && !result) await handleLocalRead(true)
+      return
+    }
+    if (!window.confirm(stagingBuildInfo
+      ? 'Send the original synthetic Receipt A to Gemini once? A test attempt may be charged. Never send a private receipt.'
+      : 'Send this purchase receipt to Gemini? Do not send refunds, transfers or income. An AI attempt may be charged.')) return
     const controller = new AbortController()
     abortRef.current = controller
+    setCloudChosen(true)
+    setCloudPhase('checking')
+    const finish = startReceiptStage('total')
     setReading(true)
+    setCloudNotice(null)
     setError(null)
     try {
-      const candidate = await readReceiptImage(image.blob, controller.signal, retry.needsNewRequest ? 'new' : 'retry')
-      if (controller.signal.aborted) return
+      const key = await receiptSelectionKey(image.blob)
+      if (controller.signal.aborted || abortRef.current !== controller) return
+      if (stagingBuildInfo && !matchesTrialReceipt(image.blob.type, image.blob.size, key)) {
+        setCloudNotice('This is not the original synthetic Receipt A. No image was sent. Read it on this device or select the original PNG.')
+        return
+      }
+      if (key) {
+        if (attempted.current.has(key)) throw new ReceiptOcrError('request-processed')
+        attempted.current.add(key)
+      }
+      const candidate = await readCloudOnce(image.blob, session.uid, controller.signal, 'retry',
+        () => setCloudPhase('waiting'))
+      if (controller.signal.aborted || abortRef.current !== controller) return
       clearImage()
-      onContinue?.(candidate)
+      onContinue?.(candidate, 'gemini')
     } catch (cause) {
-      if (controller.signal.aborted) return
-      retry.recordFailure(cause instanceof ReceiptOcrError ? cause : { code: 'network' })
-      setHasFailed(true)
-      setError(cause instanceof ReceiptOcrError
-        ? (imageAiFailureMessage(cause) ?? errorMessages[cause.code])
-        : errorMessages.network)
+      if (controller.signal.aborted || abortRef.current !== controller) return
+      const failure = cause instanceof ReceiptOcrError ? cause : new ReceiptOcrError('network')
+      retry.recordFailure(failure)
+      setCloudNotice(failure.code === 'provider-unknown' ? errorMessages[failure.code] :
+        imageAiFailureMessage(failure) ?? errorMessages[failure.code])
+      if (cloudFirst && !result) {
+        abortRef.current = null
+        setCloudPhase('idle')
+        await handleLocalRead(true)
+      }
     } finally {
-      if (!controller.signal.aborted) setReading(false)
-      if (abortRef.current === controller) abortRef.current = null
+      finish()
+      if (abortRef.current === controller) {
+        setReading(false)
+        setCloudPhase('idle')
+        abortRef.current = null
+      }
     }
   }
 
-  async function handleLocalRead() {
-    if (mode === 'manual') { clearImage(); onManual(); return }
+  async function handleLocalRead(fallback = false) {
     if (!image || abortRef.current) return
+    const finish = startReceiptStage('local')
     const controller = new AbortController()
     abortRef.current = controller
     setReading(true)
     setError(null)
-    setCloudChosen(false)
     setResult(null)
     try {
-      if (mode === 'enhanced' && !await preparedPaddle(controller.signal)) {
+      if (!fallback && mode === 'enhanced' && !await preparedPaddle(controller.signal)) {
         controller.signal.throwIfAborted()
         setSettings(true)
         setError('Prepare the Enhanced files to use both readers, or choose Lightweight or Manual.')
@@ -215,19 +297,23 @@ function ReceiptCaptureForAccount({
       controller.signal.throwIfAborted()
       const read = await recognizeLocalReceipt(picture, controller.signal, mode, runtime.current)
       if (!controller.signal.aborted) {
+        // 只有完整且无风险的本机结果才直接进入原有编辑与审阅。永不自动保存。
+        if (!localOnly && route === 'smart' && onContinue && !transactionNeedsReview && readyForReceiptReview(read)) {
+          clearImage()
+          onContinue(read.candidate, image.trial ? 'device-trial' : 'device')
+          return
+        }
+        setLocalAttempted(true)
         setResult(read)
-        const electronicAmountConflict = read.diagnostics?.electronicDocument &&
-          (read.diagnostics.withheldReason === 'arithmetic-or-amount-conflict' || read.diagnostics.withheldReason === 'engine-conflict')
-        setTransactionNeedsReview(Boolean(read.engineDisagreement || read.context.directionAmbiguous ||
-          read.settlementStatus === 'pending' || read.settlementStatus === 'failed' || read.settlementNeedsReview || electronicAmountConflict ||
-          read.diagnostics?.withheldReason === 'date-missing' ||
-          !['expense', 'unknown'].includes(read.context.direction)))
+        setTransactionNeedsReview(transactionNeedsReview || requiresSeparateReview(read))
       }
     } catch {
+      if (!controller.signal.aborted) setLocalAttempted(true)
       if (!controller.signal.aborted) setError(localOnly
         ? 'The on-device reader could not finish. Try another prepared mode, enter the details manually, or reconnect to prepare missing files.'
         : 'Local reading could not finish. Retake the photo, choose another image, or enter the details manually.')
     } finally {
+      finish()
       if (abortRef.current === controller) {
         abortRef.current = null
         setReading(false)
@@ -239,6 +325,10 @@ function ReceiptCaptureForAccount({
     abortRef.current?.abort()
     abortRef.current = null
     setReading(false)
+    if (cloudBusy) setCloudNotice(cloudPhase === 'waiting'
+      ? 'Stopped waiting for Gemini. A sent request may still be charged.'
+      : 'Stopped checking cloud access. No image was sent.')
+    setCloudPhase('idle')
   }
 
   async function applyPhotoEdit(rotation: number, margin: Crop, quality = .89) {
@@ -247,7 +337,7 @@ function ReceiptCaptureForAccount({
     setReading(true)
     try {
       const edited = await editPhoto(image.blob, rotation, margin, 1800, quality)
-      if (generation === generationRef.current) await receiveReceiptImage(edited)
+      if (generation === generationRef.current) await receiveReceiptImage(edited, { cloudChosen, trial: image.trial })
     } catch {
       if (generation === generationRef.current) setError('Could not edit the photo.')
     } finally {
@@ -275,7 +365,8 @@ function ReceiptCaptureForAccount({
     }, 5000) }
   }
 
-  const canReviewExpense = !localOnly && onContinue && result?.context.direction === 'expense' && !transactionNeedsReview && mode !== 'manual'
+  const canReviewExpense = !localOnly && onContinue && result?.context.direction === 'expense' && !transactionNeedsReview
+  const showCloud = !localOnly && (cloudFirst || (!stagingBuildInfo && route === 'smart' && localAttempted))
 
   return (
     <div>
@@ -300,11 +391,16 @@ function ReceiptCaptureForAccount({
       {camera && <Suspense fallback={<p>Opening camera…</p>}><ReceiptCamera onCancel={() => setCamera(false)}
         onCapture={blob => { setCamera(false); void receiveReceiptImage(blob) }} /></Suspense>}
       <p className="mt-3 text-sm text-[var(--text-muted)]">
-        <strong className="font-semibold">OCR Beta.</strong> Read on this device and check the details before confirming.
+        <strong className="font-semibold">OCR Beta.</strong>{' '}
+        {cloudFirst ? 'Cloud First sends this purchase receipt to Gemini only when you confirm. If unavailable, reading continues on this device. '
+          : 'Read on this device and check the details before confirming. '}
         To paste an image, use Paste Image or Ctrl+V / Cmd+V.
       </p>
       <Button type="button" variant="ghost" aria-expanded={settings} disabled={reading || camera} onClick={() => setSettings(!settings)}>OCR &amp; Camera</Button>
-      {settings && !camera && <OcrCameraSettings embedded />}
+      {stagingBuildInfo && cloudFirst && <p role="note" className="mt-2 text-sm font-semibold">
+        Staging only · Original synthetic Receipt A only. Never confirm or save a test expense.
+      </p>}
+      {settings && !camera && !reading && <OcrCameraSettings embedded offline={localOnly} />}
       {image && (
         <div className="mt-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3">
           <img src={image.previewUrl} alt="Receipt preview" className="mx-auto max-h-64 max-w-full object-contain" />
@@ -323,11 +419,27 @@ function ReceiptCaptureForAccount({
           </div>}
         </div>
       )}
+      {cloudBusy && <section ref={cloudPanel} className="mt-4 grid gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3">
+        <p role="status" className="text-sm font-semibold">
+          {cloudPhase === 'checking' ? 'Checking cloud access before sending your image…' : 'Waiting for Gemini to read this receipt…'}
+        </p>
+        <p className="text-sm text-[var(--text-secondary)]">Switch to this device at any time. A sent request may still be charged.</p>
+        <Button type="button" onClick={() => {
+          cancelRead()
+          if (!result) void handleLocalRead(true)
+        }}>Use device now</Button>
+      </section>}
+      {showCloud && cloudNotice && <p ref={noticePanel} role="status" className="mt-3 text-sm text-[var(--text-secondary)]">
+        {cloudNotice} {cloudChosen && 'This image won’t be sent again.'}
+      </p>}
+      {reading && !cloudBusy && abortRef.current && <p role="status" className="mt-3 text-sm font-semibold">Reading on this device…</p>}
       {error && <InlineError message={error} />}
       {!result && transactionNeedsReview && <p className="mt-3 text-sm text-[var(--text-secondary)]" role="status">
         The previous read flagged this photo for separate review. You can enter the details manually or try reading again.
       </p>}
-      {cloudChosen && <ImageAiRetryNotice seconds={retry.seconds} needsNewRequest={Boolean(image) && retry.needsNewRequest} />}
+      {showCloud && retry.seconds > 0 && <p role="timer" aria-live="off" className="mt-2 text-sm text-[var(--text-secondary)]">
+        Cloud cooldown · {String(Math.floor(retry.seconds / 60)).padStart(2, '0')}:{String(retry.seconds % 60).padStart(2, '0')}. Local reading and manual entry are available.
+      </p>}
       {result && <div ref={resultPanel} className="mt-4 scroll-mt-2 rounded-xl border border-[var(--border-subtle)] p-3" role="status">
         <p className="text-sm">{result.crossChecked ? 'Tesseract + PaddleOCR v6 Tiny' : result.engine === 'paddle' ? 'PaddleOCR v6 Tiny' : 'Tesseract'} · on this device</p>
         <p>{result.context.counterparty ? 'Counterparty: ' + result.context.counterparty :
@@ -351,20 +463,21 @@ function ReceiptCaptureForAccount({
       {!camera && (settings || mode === 'smart' || mode === 'enhanced') &&
         <EnhancedResources inline={!settings} smart={mode === 'smart'} allowPreparation={!localOnly}
           retryPhoto={result?.localFallback === 'assets-missing' && !result.confirmedAmount && !canReviewExpense} />}
-      <div className="receipt-actions mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+      <div className="receipt-actions mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:flex-wrap sm:justify-end">
         <Button type="button" variant="ghost" onClick={() => { clearImage(); onCancel() }}>Back</Button>
         <Button type="button" variant="secondary" onClick={() => {
           const missingReceiptDate = Boolean(result && !result.receiptDate)
           clearImage()
           onManual(missingReceiptDate)
         }}>Enter manually</Button>
-        {reading && <Button type="button" variant="secondary" onClick={cancelRead}>Cancel Reading</Button>}
-        {!localOnly && image && mode !== 'manual' && <Button type="button" variant="ghost" onClick={() => void handleCloudRead()}
-          disabled={reading || camera || retry.seconds > 0 || Boolean(transactionNeedsReview)}>
-          {cloudChosen && retry.needsNewRequest ? 'Start new cloud request' : cloudChosen && hasFailed ? 'Retry cloud reading' : 'Use Gemini (cloud)'}</Button>}
-        {canReviewExpense
-          ? <Button type="button" disabled={reading || camera} onClick={() => { clearImage(); onContinue(result.candidate) }}>Review Expense</Button>
-          : mode !== 'manual' && <Button type="button" onClick={() => void handleLocalRead()} disabled={!image || reading || camera}>Read On Device</Button>}
+        {reading && !cloudBusy && <Button type="button" variant="secondary" onClick={cancelRead}>Cancel Reading</Button>}
+        {showCloud && image && !cloudChosen && <Button type="button" variant={cloudFirst ? 'primary' : 'ghost'}
+          onClick={() => void handleCloudRead()}
+          disabled={reading || camera || !session || session.isAnonymous || retry.seconds > 0 || transactionNeedsReview}>
+          Use Gemini (cloud)</Button>}
+        {!cloudBusy && (canReviewExpense
+          ? <Button type="button" disabled={reading || camera} onClick={() => { clearImage(); onContinue(result.candidate, image?.trial ? 'device-trial' : 'device') }}>Review Expense</Button>
+          : <Button type="button" variant={cloudFirst && !cloudChosen ? 'secondary' : 'primary'} onClick={() => void handleLocalRead()} disabled={!image || reading || camera}>Read On Device</Button>)}
       </div>
     </div>
   )
