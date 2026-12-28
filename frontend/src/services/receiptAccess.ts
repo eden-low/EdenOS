@@ -1,21 +1,55 @@
 import { firebaseInitialization } from '../lib/firebase'
+import type { ObserveCloud, TrialState } from '../ocr/receiptRecognition'
+import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
+import { matchesTrialReceipt, receiptTrialName } from '../../shared/receiptTrial'
+import { receiptSelectionKey } from '../ocr/receiptSelectionKey'
 
-// 此步骤没有图片、幂等键或额度预留。每次发送前都重新检查，不缓存授权。
-export async function checkReceiptAccess(uid: string, signal: AbortSignal) {
-  if (!uid || !navigator.onLine || firebaseInitialization.status !== 'ready') return false
+interface ReceiptAccess {
+  eligible: boolean
+  trial?: TrialState
+  expiresAt?: number
+  sample?: Blob
+}
+
+// No image in the request, no reservation, no reused authorization.
+async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, observe?: ObserveCloud): Promise<ReceiptAccess> {
+  const denied = { eligible: false }
+  if (!uid || !navigator.onLine || signal.aborted || firebaseInitialization.status !== 'ready') return denied
   const auth = firebaseInitialization.services.auth
   const user = auth.currentUser
-  if (!user || user.isAnonymous || user.uid !== uid || signal.aborted) return false
-  const scope = AbortSignal.any([signal, AbortSignal.timeout(5000)])
-  const denied = new Promise<false>(resolve => scope.addEventListener('abort', () => resolve(false), { once: true }))
+  if (!user || user.isAnonymous || user.uid !== uid || (sample && !stagingBuildInfo)) return denied
+  const scope = AbortSignal.any([signal, AbortSignal.timeout(sample ? 12000 : 5000)])
+  const interrupted = new Promise<ReceiptAccess>(resolve => scope.addEventListener('abort', () => resolve(denied), { once: true }))
+  const valid = () => !scope.aborted && auth.currentUser === user && !user.isAnonymous
   try {
-    return await Promise.race([denied, (async () => {
+    return await Promise.race([interrupted, (async (): Promise<ReceiptAccess> => {
       const token = await user.getIdToken()
-      if (scope.aborted || auth.currentUser !== user) return false
+      if (!valid()) return denied
       const response = await fetch('/.netlify/functions/receipt-eligibility', {
-        headers: { Authorization: 'Bearer ' + token }, signal: scope, redirect: 'error', cache: 'no-store',
+        headers: { Authorization: 'Bearer ' + token, ...(stagingBuildInfo && sample ? { 'X-EdenOS-Sample': receiptTrialName } : {}) },
+        signal: scope, redirect: 'error', cache: 'no-store',
       })
-      return response.ok && (await response.json())?.eligible === true && !scope.aborted && auth.currentUser === user
+      const data = await response.json()
+      if (!valid() || typeof data?.eligible !== 'boolean') return denied
+      const trial: TrialState | undefined = stagingBuildInfo && response.status === 403 &&
+        (data.trial === 'expired' || data.trial === 'used') ? data.trial : undefined
+      observe?.({ eligibility: true, ...(trial ? { trial } : {}) })
+      if (!response.ok || !data.eligible) return { eligible: false, trial }
+      if (!sample) return { eligible: true }
+      if (!stagingBuildInfo || data.trial !== 'ready' || !Number.isSafeInteger(data.expiresAt) ||
+        data.expiresAt <= Date.now() || typeof data.sampleBase64 !== 'string' || data.sampleBase64.length !== 51032) return denied
+      const blob = new Blob([Uint8Array.from(atob(data.sampleBase64), ch => ch.charCodeAt(0))], { type: 'image/png' })
+      const key = await receiptSelectionKey(blob)
+      if (!valid() || !matchesTrialReceipt(blob.type, blob.size, key)) return denied
+      return { eligible: true, trial: 'ready', expiresAt: data.expiresAt, sample: blob }
     })()])
-  } catch { return false }
+  } catch { return denied }
+}
+
+export async function checkReceiptAccess(uid: string, signal: AbortSignal, observe?: ObserveCloud) {
+  return (await inspectAccess(uid, signal, false, observe)).eligible
+}
+
+export function loadTrialReceipt(uid: string, signal: AbortSignal) {
+  return inspectAccess(uid, signal, true)
 }

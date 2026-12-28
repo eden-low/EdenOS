@@ -5,10 +5,13 @@ import { detectCurrency, hasForeignCurrencyHint, newConversion, resolvedAmountSe
 import { CurrencyConversion } from '../finance/CurrencyConversion'
 import type { ExpenseCategory, ExpenseData } from '../../types/records'
 import type { ReceiptCandidate } from '../../types/receipt'
+import type { ReceiptRecognition } from '../../ocr/receiptRecognition'
+import { ReceiptRecognitionInfo } from './ReceiptRecognitionInfo'
 import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
 
 interface ExpenseFormProps {
+  recognition?: ReceiptRecognition | null
   concealed?: boolean
   initialData?: ExpenseData
   receiptCandidate?: ReceiptCandidate
@@ -29,6 +32,7 @@ interface FormErrors {
 }
 
 export function ExpenseForm({
+  recognition,
   concealed = false,
   initialData,
   receiptCandidate,
@@ -127,7 +131,8 @@ export function ExpenseForm({
   if (concealed) return null
 
   return (
-    <form onSubmit={handleSubmit} noValidate>
+    <form className={receiptCandidate || initialData?.source === 'photo' ? 'receipt-expense-editor' : undefined} onSubmit={handleSubmit} noValidate>
+      {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
       <div>
         <label htmlFor="expense-amount" className="form-label">Amount</label>
         <div className="relative">

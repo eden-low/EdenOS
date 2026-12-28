@@ -1,3 +1,4 @@
+import type { ObserveCloud } from '../ocr/receiptRecognition'
 import { imageAiCodes, ImageAiTransportTimeout, requestImageAi, type ImageAiCode, type ImageAiRequestMode, type ImageAiResponse } from './imageAiTransport'
 import { firebaseInitialization } from '../lib/firebase'
 import { combineLocalDateTime, toLocalTimeInput } from '../lib/date'
@@ -28,7 +29,8 @@ const serverCodes = new Set<ReceiptOcrErrorCode>([
   ...imageAiCodes, 'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
 ])
 
-export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?: ImageAiRequestMode, expectedUid?: string): Promise<ReceiptCandidate> {
+export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?: ImageAiRequestMode, expectedUid?: string,
+  observe?: ObserveCloud, expired?: () => boolean): Promise<ReceiptCandidate> {
   if (firebaseInitialization.status !== 'ready') throw new ReceiptOcrError('auth')
   const auth = firebaseInitialization.services.auth
   const user = auth.currentUser
@@ -39,9 +41,11 @@ export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?:
     const identity = { uid: user.uid, async getIdToken() {
       const token = await user.getIdToken()
       if (auth.currentUser !== user || (expectedUid !== undefined && user.isAnonymous)) throw new ReceiptOcrError('auth')
+      // Suspended tabs may resume token refresh before the timeout task runs.
+      if (expired?.()) throw new ReceiptOcrError('ai-timeout')
       return token
     } }
-    response = await requestImageAi('receipt-ocr', image, identity, signal, mode)
+    response = await requestImageAi('receipt-ocr', image, identity, signal, mode, observe)
     if (auth.currentUser !== user) throw new ReceiptOcrError('auth')
   } catch (error) {
     if (signal?.aborted || error instanceof ReceiptOcrError) throw error

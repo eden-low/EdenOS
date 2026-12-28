@@ -1,5 +1,6 @@
 import { checkReceiptAccess } from '../services/receiptAccess'
 import { readReceiptImage, ReceiptOcrError } from '../services/receiptOcrService'
+import type { ObserveCloud } from './receiptRecognition'
 import type { ImageAiRequestMode } from '../services/imageAiTransport'
 import type { LocalReceipt } from './localReceipt'
 import { enhancementReasons } from './localReceiptMode'
@@ -9,7 +10,7 @@ import { startReceiptStage } from './receiptTiming'
 export const cloudWaitMs = 26_000
 
 export async function readCloudOnce(image: Blob, uid: string, signal: AbortSignal, mode: ImageAiRequestMode,
-  onRequestStart?: () => void) {
+  onRequestStart?: () => void, observe?: ObserveCloud) {
   signal.throwIfAborted()
   const attempt = new AbortController()
   const started = performance.now()
@@ -23,14 +24,15 @@ export async function readCloudOnce(image: Blob, uid: string, signal: AbortSigna
     attempt.signal.addEventListener('abort', () => reject(attempt.signal.reason), { once: true }))
   try {
     const endAccess = startReceiptStage('eligibility')
-    const eligible = await Promise.race([checkReceiptAccess(uid, attempt.signal), stopped]).finally(endAccess)
+    const eligible = await Promise.race([checkReceiptAccess(uid, attempt.signal, observe), stopped]).finally(endAccess)
     attempt.signal.throwIfAborted()
     if (!eligible) throw new ReceiptOcrError('ai-forbidden')
     if (expired()) throw timeout()
+    observe?.({ eligibility: true })
     onRequestStart?.()
     attempt.signal.throwIfAborted()
     const endCloud = startReceiptStage('cloud')
-    const result = await Promise.race([readReceiptImage(image, attempt.signal, mode, uid), stopped]).finally(endCloud)
+    const result = await Promise.race([readReceiptImage(image, attempt.signal, mode, uid, observe, expired), stopped]).finally(endCloud)
     attempt.signal.throwIfAborted()
     if (expired()) throw timeout()
     return result
@@ -41,12 +43,7 @@ export async function readCloudOnce(image: Blob, uid: string, signal: AbortSigna
   }
 }
 
-// 只在当前账号的收据表单内比较已准备图片，摘要不写日志、缓存、存储或网络。
-export async function receiptSelectionKey(blob: Blob) {
-  if (!globalThis.crypto?.subtle || typeof blob.arrayBuffer !== 'function') return null
-  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-}
+export { receiptSelectionKey } from './receiptSelectionKey'
 
 export function requiresSeparateReview(read: LocalReceipt) {
   const electronicConflict = read.diagnostics?.electronicDocument &&

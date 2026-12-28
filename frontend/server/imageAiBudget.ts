@@ -71,12 +71,17 @@ function authorize(policy: ImagePolicy, scope: ImageScope, uidHash: string) {
 
 // 只检查当前身份的资格。上传后的原子准入仍须复核策略、额度、并发和幂等键。
 const trialRequestId = digest('staging:phase441:receipt-a')
+export class ReceiptTrialUsedError extends ImageAiError {
+  constructor() { super('ai-forbidden', 403) }
+}
 export async function checkImageAccess(store: GuardStore, scope: ImageScope, uid: string) {
   await store.transact(async tx => {
     const policy = readImagePolicy((await tx.get(guardPath('policy'))).data)
     authorize(policy, scope, digest(uid))
-    if (scope === 'staging' && (policy.scopes.staging.allowedUids.length !== 1 ||
-      (await tx.get(guardPath(`req_${trialRequestId}`))).data)) throw new ImageAiError('ai-forbidden', 403)
+    if (scope === 'staging') {
+      if (policy.scopes.staging.allowedUids.length !== 1) throw new ImageAiError('ai-forbidden', 403)
+      if ((await tx.get(guardPath(`req_${trialRequestId}`))).data) throw new ReceiptTrialUsedError()
+    }
   })
 }
 interface Counter { spent: number; reserved: number; stagingSpent: number; stagingReserved: number; retainUntilMs: number }

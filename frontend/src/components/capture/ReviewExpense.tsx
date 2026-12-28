@@ -2,10 +2,13 @@ import { expenseCategoryLabels } from '../../domain/expense'
 import { formatLongDate, formatTime } from '../../lib/date'
 import { formatMoneyExact } from '../../lib/format'
 import type { ExpenseDraft } from '../../types/records'
+import type { ReceiptRecognition } from '../../ocr/receiptRecognition'
+import { ReceiptRecognitionInfo } from './ReceiptRecognitionInfo'
 import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
 
 export function ReviewExpense({
+  recognition,
   draft,
   onEdit,
   onConfirm,
@@ -13,6 +16,7 @@ export function ReviewExpense({
   error,
 }: {
   draft: ExpenseDraft
+  recognition?: ReceiptRecognition | null
   onEdit: () => void
   onConfirm: () => Promise<void>
   isConfirming: boolean
@@ -20,6 +24,7 @@ export function ReviewExpense({
 }) {
   return (
     <div>
+      {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
       <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-5 sm:p-6">
         <p className="section-label">Expense draft</p>
         <h3 className="mt-4 text-xl font-semibold text-[var(--text-primary)]">{draft.data.title}</h3>

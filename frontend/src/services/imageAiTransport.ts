@@ -1,3 +1,4 @@
+import { receiptResponseEvidence, type ObserveCloud } from '../ocr/receiptRecognition'
 import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName } from '../../shared/receiptTrial'
 import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
 
@@ -62,7 +63,7 @@ export function parseImageAiRetryAfter(header: string | null, now = Date.now()):
 // 仅当前图片/账户/操作的内存身份；不持久化图片、结果、Token 或策略。
 export async function requestImageAi(operation: string, image: Blob,
   user: { uid: string; getIdToken(): Promise<string> }, parentSignal?: AbortSignal,
-  mode: ImageAiRequestMode = 'retry'): Promise<ImageAiResponse> {
+  mode: ImageAiRequestMode = 'retry', observe?: ObserveCloud): Promise<ImageAiResponse> {
   if (!user.uid) throw new Error('Missing image request identity')
   if (stagingBuildInfo) {
     const denied = { ok: false, status: 403, value: { code: 'ai-forbidden' } }
@@ -93,11 +94,14 @@ export async function requestImageAi(operation: string, image: Blob,
       const token = await user.getIdToken()
       if (controller.signal.aborted) throw new DOMException('Image request interrupted', 'AbortError')
       const body = new FormData(); body.append('image', image, operation)
+      // Calling fetch alone does not prove that any bytes reached the server.
+      if (stagingBuildInfo && operation === 'receipt-ocr') observe?.({ sent: null })
       const response = await fetch(`/.netlify/functions/${operation}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
           ...(stagingBuildInfo ? trialHeaders() : {}) },
         body, cache: 'no-store', redirect: 'error', signal: controller.signal,
       })
+      if (stagingBuildInfo && operation === 'receipt-ocr' && !controller.signal.aborted) observe?.(receiptResponseEvidence(response))
       const requestState = requestStates.find(state => state === response.headers.get('X-Image-AI-Request-State'))
       const retryAfter = parseImageAiRetryAfter(response.headers.get('Retry-After'))
       return { ok: response.ok, status: response.status, value: await response.json().catch(() => null),

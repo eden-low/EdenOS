@@ -1,6 +1,8 @@
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { matchesTrialReceipt } from '../shared/receiptTrial'
 
 export function isStagingDiagnosticsBuild(env: NodeJS.ProcessEnv): boolean {
   return env.NETLIFY === 'true' && env.CONTEXT === 'branch-deploy' && env.BRANCH === 'staging'
@@ -41,11 +43,35 @@ export function receiptTimingGrantForBuild(env: NodeJS.ProcessEnv, readCommit = 
   }
 }
 
+// 样本仅写入资格函数单独引用的服务端模块。其他构建必须覆盖前一次生成的内容。
+export function imageAiBuildFiles(env: NodeJS.ProcessEnv, readCommit?: () => string,
+  readFixture = () => readFileSync(new URL('../server/fixtures/receipt-a.png', import.meta.url))) {
+  const scope = imageAiScopeForBuild(env)
+  const start = Number(receiptTimingGrantForBuild(env, readCommit, 'trial')) || null
+  let sample: string | null = null
+  if (scope === 'staging' && start !== null) {
+    const bytes = readFixture()
+    if (!matchesTrialReceipt('image/png', bytes.length, createHash('sha256').update(bytes).digest('hex'))) {
+      throw new Error('Synthetic Receipt A failed its build integrity check')
+    }
+    sample = bytes.toString('base64')
+  }
+  // 试验构建不签发历史诊断探针，即使合并说明还带有旧标记。
+  const timing = start === null ? receiptTimingGrantForBuild(env, readCommit) : null
+  const runtime = start === null ? receiptTimingGrantForBuild(env, readCommit, 'runtime') : null
+  return {
+    context: '// Rewritten only by the trusted Netlify build; no policy or credentials are embedded.\n' +
+      `export const imageAiBuildScope: 'production' | 'staging' | null = ${JSON.stringify(scope)}\n` +
+      `export const imageAiReceiptTimingGrant: string | null = ${JSON.stringify(timing)}\n` +
+      `export const imageAiRuntimeSampleGrant: string | null = ${JSON.stringify(runtime)}\n` +
+      `export const imageAiReceiptTrialStart: number | null = ${start}\n`,
+    sample: '// Only an authorized Staging trial build embeds the verified synthetic fixture.\n' +
+      `export const receiptTrialSample: string | null = ${JSON.stringify(sample)}\n`,
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  writeFileSync(new URL('../server/imageAiBuildContext.ts', import.meta.url),
-    '// Rewritten only by the trusted Netlify build; no policy or credentials are embedded.\n' +
-    `export const imageAiBuildScope: 'production' | 'staging' | null = ${JSON.stringify(imageAiScopeForBuild(process.env))}\n` +
-    `export const imageAiReceiptTimingGrant: string | null = ${JSON.stringify(receiptTimingGrantForBuild(process.env))}\n` +
-    `export const imageAiRuntimeSampleGrant: string | null = ${JSON.stringify(receiptTimingGrantForBuild(process.env, undefined, 'runtime'))}\n` +
-    `export const imageAiReceiptTrialStart: number | null = ${Number(receiptTimingGrantForBuild(process.env, undefined, 'trial')) || null}\n`)
+  const files = imageAiBuildFiles(process.env)
+  writeFileSync(new URL('../server/imageAiBuildContext.ts', import.meta.url), files.context)
+  writeFileSync(new URL('../server/receiptTrialSample.ts', import.meta.url), files.sample)
 }

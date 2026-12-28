@@ -120,6 +120,7 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
         latestAttempt++
         outcome = 'unsent'
         settlementNeeded = true
+        if (input.receiptTrial && trace) trace.admission = undefined
         const admitted = fallback
           ? budget.start(owner, model, permit!, check)
           : budget.admit(input, owner, model, check)
@@ -128,6 +129,7 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
         const authorized = permit
         if (authorized.owner !== owner.owner || authorized.requestId !== owner.requestId ||
           authorized.attempt !== latestAttempt || !Number.isFinite(authorized.validForMs)) throw new ImageAiError('budget-unavailable')
+        if (input.receiptTrial && trace) trace.admission = 'accepted'
         const acknowledgedAt = performance.now()
         cooldownLeft = () => authorized.cooldownRemainingMs - (performance.now() - acknowledgedAt)
         const windowDeadline = check()
@@ -191,7 +193,10 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
         if (enteredTransport) outcome = providerEnded ? 'ended' : 'unknown'
         else if (providerEnded && permit?.attempt === latestAttempt) outcome = 'ended'
         if (stage === 'admission' && error instanceof ImageAiError &&
-          error.code !== 'ai-timeout' && error.code !== 'budget-unavailable') settlementNeeded = false
+          error.code !== 'ai-timeout' && error.code !== 'budget-unavailable') {
+          settlementNeeded = false
+          if (input.receiptTrial && trace && !permit) trace.admission = 'rejected'
+        }
         failure = { stage, errorType: imageAiErrorType(error), upstreamStatus, elapsedMs: Math.round(performance.now() - started) }
         if (outcome === 'unknown') {
           throw new ImageAiError('provider-unknown', error instanceof ImageAiError && error.code === 'ai-timeout' ? 504 : 503,

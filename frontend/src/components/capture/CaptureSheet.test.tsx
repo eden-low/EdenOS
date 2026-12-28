@@ -396,7 +396,7 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'synthetic.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     await act(async () => { await vi.dynamicImportSettled() })
     expect(recognizeLocalReceipt).toHaveBeenCalledOnce()
     const previousSignal = recognizeLocalReceipt.mock.lastCall?.[1] as AbortSignal | undefined
@@ -429,7 +429,7 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'synthetic.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     await waitFor(() => expect(recognizeLocalReceipt.mock.lastCall?.[1]).toBeInstanceOf(AbortSignal))
     const signal = recognizeLocalReceipt.mock.lastCall?.[1] as AbortSignal
     rerender(view(true))
@@ -458,7 +458,7 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     await screen.findByText(/MYR 15.90/)
     expect(URL.revokeObjectURL).toHaveBeenCalledOnce()
     expect(screen.queryByAltText('Receipt preview')).toBeNull()
@@ -496,11 +496,11 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
     })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Review Expense' }))
 
     await waitFor(() => expect(screen.getByText('Edit receipt expense')).toBeTruthy())
-    expect(screen.getByText('Read on this device.')).toBeTruthy()
+    expect(screen.getByText('Tesseract · On Device')).toBeTruthy()
     expect(screen.getByLabelText('Amount').getAttribute('value')).toBe('15.90')
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
     expect(confirmExpenseDraft).not.toHaveBeenCalled()
@@ -538,7 +538,7 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
     })
     await waitFor(() => expect(screen.getByAltText('Receipt preview')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Review Expense' }))
     await waitFor(() => expect(screen.getByText('Several totals were found. Enter the correct amount.')).toBeTruthy())
     expect(screen.getByLabelText('Amount').getAttribute('value')).toBe('')
@@ -563,19 +563,19 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'refund.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     await screen.findByText(/118.85/)
     expect(screen.queryByAltText('Receipt preview')).toBeNull()
     fireEvent.change(screen.getByLabelText('Choose receipt image'), {
       target: { files: [new File(['image'], 'refund.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     await screen.findByText(/Local reading could not finish/)
     expect(screen.queryByText(/118.85/)).toBeNull()
     expect(screen.getByText(/previous read flagged this photo/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Try Gemini' })?.matches(':enabled') ?? false).toBe(false)
     expect(readReceiptImage).not.toHaveBeenCalled()
   })
 
@@ -590,7 +590,7 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     await waitFor(() => expect(recognizeLocalReceipt).toHaveBeenCalledOnce())
     const signal = recognizeLocalReceipt.mock.lastCall?.[1] as AbortSignal
     fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
@@ -619,10 +619,10 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['image'], 'wallet.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     expect(await screen.findByText(/needs separate review/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Try Gemini' })?.matches(':enabled') ?? false).toBe(false)
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
   })
 
@@ -639,10 +639,10 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['synthetic'], 'wallet.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     expect(await screen.findByText('Payment status: ' + settlementStatus + '.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Try Gemini' })?.matches(':enabled') ?? false).toBe(false)
     expect(screen.getByRole('button', { name: 'Enter manually' })).toBeTruthy()
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
     expect(readReceiptImage).not.toHaveBeenCalled()
@@ -650,11 +650,11 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['synthetic'], 'wallet.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     await screen.findByText(/Local reading could not finish/)
     expect(screen.queryByText('Payment status: ' + settlementStatus + '.')).toBeNull()
     expect(screen.getByText(/previous read flagged this photo/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Try Gemini' })?.matches(':enabled') ?? false).toBe(false)
   })
 
   it('holds an unproven electronic payment for separate review and leaves manual entry available', async () => {
@@ -671,10 +671,10 @@ describe('Receipt Capture', () => {
       target: { files: [new File(['synthetic'], 'wallet.png', { type: 'image/png' })] },
     })
     await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
     expect(await screen.findByText('Payment completion needs confirmation.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Try Gemini' })?.matches(':enabled') ?? false).toBe(false)
     expect(screen.getByRole('button', { name: 'Enter manually' })).toBeTruthy()
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
   })
@@ -699,10 +699,10 @@ describe('Receipt Capture', () => {
         target: { files: [new File(['synthetic'], 'retail.png', { type: 'image/png' })] },
       })
       await screen.findByAltText('Receipt preview')
-      fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Recognize Receipt' }))
       expect(await screen.findByText(message)).toBeTruthy()
       expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-      expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
+      expect(screen.queryByRole('button', { name: 'Try Gemini' })?.matches(':enabled') ?? false).toBe(false)
       fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
       expect((screen.getByLabelText('Date') as HTMLInputElement).value).toBe('')
       expect((screen.getByLabelText('Amount', { exact: true }) as HTMLInputElement).value).toBe('')

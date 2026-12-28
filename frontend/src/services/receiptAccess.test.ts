@@ -26,6 +26,19 @@ it('fails closed on a missing route or malformed response', async () => {
   expect(await checkReceiptAccess('alice', new AbortController().signal)).toBe(false)
 })
 
+it('does not start a late upload after a frozen tab resumes credential refresh', async () => {
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  let expired = false
+  vi.spyOn(auth.currentUser, 'getIdToken').mockImplementationOnce(async () => {
+    expired = true
+    return 'synthetic'
+  })
+  await expect(readReceiptImage(new Blob(), undefined, 'retry', 'alice', undefined, () => expired))
+    .rejects.toMatchObject({ code: 'ai-timeout' })
+  expect(fetch).not.toHaveBeenCalled()
+})
+
 it('blocks the upload if Firebase changes while refreshing credentials', async () => {
   const initial = auth.currentUser
   const fetch = vi.fn()

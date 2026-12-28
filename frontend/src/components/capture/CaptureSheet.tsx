@@ -23,6 +23,7 @@ import { ExerciseTextCaptureForm } from './ExerciseTextCaptureForm'
 import { FitnessScreenshotCaptureForm } from './FitnessScreenshotCaptureForm'
 import { ReviewExercise } from './ReviewExercise'
 import { ReviewExpense } from './ReviewExpense'
+import type { ReceiptRecognition } from '../../ocr/receiptRecognition'
 import { ReceiptCaptureForm, type ReceiptRecognitionSource } from './ReceiptCaptureForm'
 import { useCaptureExit, useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { useOcrSubject, useReceiptRoute } from '../../ocr/useOcrMode'
@@ -61,6 +62,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [hasUnsavedFormChanges, setHasUnsavedFormChanges] = useState(false)
   const [receiptCandidate, setReceiptCandidate] = useState<ReceiptCandidate | null>(null)
+  const [recognition, setRecognition] = useState<ReceiptRecognition | null>(null)
   const [receiptSource, setReceiptSource] = useState<ReceiptRecognitionSource | null>(null)
   const stagingReceipt = Boolean(stagingBuildInfo && (receiptSource === 'gemini' || receiptSource === 'device-trial'))
   const [discardConfirmationOpen, setDiscardConfirmationOpen] = useState(false)
@@ -113,6 +115,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
     setHasUnsavedFormChanges(false)
     setReceiptCandidate(null)
     setReceiptSource(null)
+    setRecognition(null)
     setDiscardConfirmationOpen(false)
     setExerciseText('')
     setExerciseTextError(null)
@@ -375,6 +378,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               Capture the essentials now. Nothing is trusted until you confirm it.
             </DialogDescription>
             <ExpenseForm
+              recognition={recognition}
               concealed={privacy.concealed}
               initialData={activeExpenseDraft?.data}
               startWithEmptyDate={step === 'expense-receipt-manual-date'}
@@ -422,7 +426,8 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               Choose or paste one receipt image, then edit what was read.
             </DialogDescription>
             <ReceiptCaptureForm
-              onContinue={(candidate, source) => {
+              onContinue={(candidate, source, details) => {
+                setRecognition(details)
                 setReceiptCandidate(candidate)
                 setReceiptSource(source)
                 setHasUnsavedFormChanges(true)
@@ -435,6 +440,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               onManual={(missingReceiptDate) => {
                 setReceiptCandidate(null)
                 setReceiptSource(null)
+                setRecognition(null)
                 setHasUnsavedFormChanges(false)
                 setStep(missingReceiptDate ? 'expense-receipt-manual-date' : 'expense')
               }}
@@ -449,7 +455,6 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               Edit receipt expense
             </DialogTitle>
             <DialogDescription className="mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]">
-              <strong>{receiptSource === 'gemini' ? 'Read by Gemini.' : 'Read on this device.'}</strong>{' '}
               {stagingReceipt
                 ? 'Staging test only. Record the source, extracted fields and status, then finish. Saving is disabled.'
                 : 'Check every field before review.'} The receipt image is no longer kept.
@@ -462,6 +467,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               </p>
             )}
             <ExpenseForm
+              recognition={recognition}
               concealed={privacy.concealed}
               receiptCandidate={receiptCandidate}
               submitLabel={stagingReceipt ? 'Finish test without saving' : 'Review'}
@@ -469,6 +475,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               onCancel={() => {
                 setReceiptCandidate(null)
                 setReceiptSource(null)
+                setRecognition(null)
                 setHasUnsavedFormChanges(false)
                 setStep('menu')
               }}
@@ -486,6 +493,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               Check this draft before it joins your records.
             </DialogDescription>
             {!privacy.concealed && <ReviewExpense
+              recognition={recognition}
               draft={visibleExpenseDraft}
               onEdit={() => {
                 setConfirmError(null)

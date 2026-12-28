@@ -5,6 +5,9 @@ import { lazy, Suspense, useContext, useLayoutEffect, useEffect, useEffectEvent,
 import { ReceiptImageInputError } from '../../services/receiptImage'
 import { FirebaseAuthContext } from '../../state/firebaseAuthContextDefinition'
 import { readCloudOnce, readyForReceiptReview, receiptSelectionKey, requiresSeparateReview } from '../../ocr/hybridReceipt'
+import { localEngine, type ReceiptRecognition, type ReceiptEngine, type TakeoverReason, type TrialState } from '../../ocr/receiptRecognition'
+import { ReceiptRecognitionInfo } from './ReceiptRecognitionInfo'
+import { loadTrialReceipt } from '../../services/receiptAccess'
 import { startReceiptStage } from '../../ocr/receiptTiming'
 import { ReceiptOcrError } from '../../services/receiptOcrService'
 import type { ReceiptCandidate } from '../../types/receipt'
@@ -61,7 +64,7 @@ type ReceiptCaptureProps = {
   onDirtyChange: (isDirty: boolean) => void
 } & (
   | { localOnly: true; rechecking?: boolean; onContinue?: never }
-  | { localOnly?: false; onContinue: (candidate: ReceiptCandidate, source: ReceiptRecognitionSource) => void }
+  | { localOnly?: false; onContinue: (candidate: ReceiptCandidate, source: ReceiptRecognitionSource, recognition: ReceiptRecognition) => void }
 )
 
 export function ReceiptCaptureForm(props: ReceiptCaptureProps) {
@@ -97,6 +100,13 @@ function ReceiptCaptureForAccount({
   const [route] = useReceiptRoute()
   const session = useContext(FirebaseAuthContext)
   const cloudFirst = !localOnly && route === 'cloud-first' && !!session && !session.isAnonymous
+  const [recognition, setRecognition] = useState<ReceiptRecognition | null>(null)
+  const [trial, setTrial] = useState<TrialState>()
+  const [expiresAt, setExpiresAt] = useState<number>()
+  const [loadingSample, setLoadingSample] = useState(false)
+  const sampleJob = useRef<AbortController | null>(null)
+  const run = useRef<{ start: number; data: ReceiptRecognition } | null>(null)
+  const trialClosed = trial === 'expired' || trial === 'used'
   const [localAttempted, setLocalAttempted] = useState(false)
   const [cloudPhase, setCloudPhase] = useState<'idle' | 'checking' | 'waiting'>('idle')
   const cloudBusy = cloudPhase !== 'idle'
@@ -138,6 +148,7 @@ function ReceiptCaptureForAccount({
 
   useLayoutEffect(() => () => {
     generationRef.current += 1
+    sampleJob.current?.abort()
     abortRef.current?.abort()
     inputAbortRef.current?.abort()
     if (previewRef.current) URL.revokeObjectURL(previewRef.current)
@@ -151,6 +162,7 @@ function ReceiptCaptureForAccount({
 
   // 其他标签页也可撤回云端选择。中止已失效的读取，保留本页图片。
   const cancelStaleRead = useEffectEvent(() => {
+    if (sampleJob.current) cancelSample()
     if (abortRef.current) cancelRead()
   })
   useLayoutEffect(() => { cancelStaleRead() }, [route, localOnly, session?.isAnonymous])
@@ -181,7 +193,65 @@ function ReceiptCaptureForAccount({
     flagged.current.clear()
   })
 
+  useEffect(() => {
+    if (!stagingBuildInfo || !expiresAt || trialClosed) return
+    const expire = () => { if (Date.now() >= expiresAt) setTrial('expired') }
+    const timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()))
+    document.addEventListener('visibilitychange', expire)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', expire)
+    }
+  }, [expiresAt, trialClosed])
+
+  function cancelSample() {
+    sampleJob.current?.abort()
+    sampleJob.current = null
+    setLoadingSample(false)
+  }
+
+  async function chooseSample() {
+    if (!stagingBuildInfo || !cloudFirst || privacy.concealed || !session || trialClosed ||
+      image || result || reading || sampleJob.current || inputAbortRef.current) return
+    const job = new AbortController()
+    sampleJob.current = job
+    cancelPaste()
+    setLoadingSample(true)
+    setError(null)
+    try {
+      const access = await loadTrialReceipt(session.uid, job.signal)
+      if (job.signal.aborted || sampleJob.current !== job) return
+      if (access.trial) setTrial(access.trial)
+      if (access.sample && access.eligible && access.trial === 'ready') {
+        setExpiresAt(access.expiresAt)
+        await receiveReceiptImage(access.sample)
+      } else if (!access.trial) {
+        setError('Could not verify access or the sample. No receipt was uploaded.')
+      }
+    } finally {
+      if (sampleJob.current === job) cancelSample()
+    }
+  }
+
+  function startRead(cloud = false) {
+    const data: ReceiptRecognition = {
+      route, eligibility: cloud ? null : false, sent: false,
+      ...(result && cloud ? { engine: localEngine(result) } : {}),
+    }
+    run.current = { start: performance.now(), data }
+    setRecognition(data)
+    return run.current
+  }
+
+  function finishRead(engine?: ReceiptEngine, takeover?: TakeoverReason) {
+    const active = run.current ?? startRead()
+    const data = { ...active.data, engine, takeover, elapsedMs: Math.round(performance.now() - active.start) }
+    setRecognition(data)
+    return data
+  }
+
   function releasePhoto() {
+    cancelSample()
     cancelPaste()
     if (exportRef.current) {
       window.clearTimeout(exportRef.current.timer)
@@ -204,6 +274,9 @@ function ReceiptCaptureForAccount({
 
   function clearImage() {
     releasePhoto()
+    run.current = null
+    setRecognition(null)
+    if (trial === 'ready') setTrial(undefined)
     setError(null)
     setLocalAttempted(false)
     setCloudNotice(null)
@@ -230,6 +303,7 @@ function ReceiptCaptureForAccount({
       // Smart may offer cloud only after an explicit re-selection of the same bytes.
       const sameCheck = Boolean(key && key === result?.key && !edited)
       if (!sameCheck) {
+        setRecognition(null)
         setResult(null)
         setLocalAttempted(false)
         setCloudChosen(false)
@@ -261,9 +335,22 @@ function ReceiptCaptureForAccount({
   async function handleCloudRead() {
     if (privacy.concealed || localOnly || !image || !session || session.isAnonymous || cloudChosen || abortRef.current || transactionNeedsReview ||
       !(cloudFirst || (!stagingBuildInfo && route === 'smart' && localAttempted))) return
+    if (trialClosed || (expiresAt && Date.now() >= expiresAt)) {
+      if (!trialClosed) setTrial('expired')
+      return
+    }
     if (retry.isWaiting() || !navigator.onLine) {
       setCloudNotice(retry.isWaiting() ? 'Cloud recognition is cooling down.' : 'You are offline. No image was sent.')
-      if (cloudFirst && !result) await handleLocalRead(true)
+      if (cloudFirst && !result) {
+        startRead()
+        await handleLocalRead(retry.isWaiting() ? 'cooldown' : 'offline')
+      }
+      return
+    }
+    if (stagingBuildInfo && !matchesTrialReceipt(image.blob.type, image.blob.size, image.key)) {
+      startRead()
+      finishRead()
+      setCloudNotice('This is not the original synthetic Receipt A. No image was sent. Read it on this device or select the original PNG.')
       return
     }
     if (!window.confirm(stagingBuildInfo
@@ -271,6 +358,7 @@ function ReceiptCaptureForAccount({
       : 'Send this purchase receipt to Gemini? Do not send refunds, transfers or income. An AI attempt may be charged.')) return
     const controller = new AbortController()
     abortRef.current = controller
+    const active = startRead(true)
     setCloudChosen(true)
     setCloudPhase('checking')
     const finish = startReceiptStage('total')
@@ -280,31 +368,35 @@ function ReceiptCaptureForAccount({
     try {
       const key = image.key
       if (controller.signal.aborted || abortRef.current !== controller) return
-      if (stagingBuildInfo && !matchesTrialReceipt(image.blob.type, image.blob.size, key)) {
-        setCloudNotice('This is not the original synthetic Receipt A. No image was sent. Read it on this device or select the original PNG.')
-        return
-      }
       if (key) {
         if (attempted.current.has(key)) throw new ReceiptOcrError('request-processed')
         attempted.current.add(key)
       }
       const candidate = await readCloudOnce(image.blob, session.uid, controller.signal, 'retry',
-        () => setCloudPhase('waiting'))
+        () => setCloudPhase('waiting'), update => {
+          if (controller.signal.aborted || abortRef.current !== controller) return
+          active.data = { ...active.data, ...update }
+          setRecognition(active.data)
+          if (update.trial) setTrial(update.trial)
+        })
       if (controller.signal.aborted || abortRef.current !== controller) return
+      const completed = finishRead('gemini')
       clearImage()
-      onContinue?.(candidate, 'gemini')
+      onContinue?.(candidate, 'gemini', completed)
     } catch (cause) {
       if (controller.signal.aborted || abortRef.current !== controller) return
       const failure = cause instanceof ReceiptOcrError ? cause : new ReceiptOcrError('network')
       retry.recordFailure(failure)
       setCloudNotice(failure.code === 'provider-unknown' ? errorMessages[failure.code] :
         imageAiFailureMessage(failure) ?? errorMessages[failure.code])
-      if (result) releasePhoto()
-      else if (cloudFirst) {
+      if (result) {
+        finishRead(localEngine(result), failure.code)
+        releasePhoto()
+      } else if (cloudFirst) {
         abortRef.current = null
         setCloudPhase('idle')
-        await handleLocalRead(true)
-      }
+        await handleLocalRead(failure.code)
+      } else finishRead()
     } finally {
       finish()
       if (abortRef.current === controller) {
@@ -315,31 +407,35 @@ function ReceiptCaptureForAccount({
     }
   }
 
-  async function handleLocalRead(fallback = false) {
+  async function handleLocalRead(takeover?: TakeoverReason, strength = mode) {
     if (!image || abortRef.current) return
+    if (!takeover) startRead()
     const finish = startReceiptStage('local')
     const controller = new AbortController()
     abortRef.current = controller
     setReading(true)
     setError(null)
-    setResult(null)
     try {
-      if (!fallback && mode === 'enhanced' && !await preparedPaddle(controller.signal)) {
+      if (!takeover && strength === 'enhanced' && !await preparedPaddle(controller.signal)) {
         controller.signal.throwIfAborted()
+        if (result) setRecognition(recognition)
+        else setRecognition(null)
         setSettings(true)
         setError('Prepare the Enhanced files to use both readers, or choose Lightweight or Manual.')
         return
       }
+      setResult(null)
       const [{ recognizeLocalReceipt }, picture] = await Promise.all([
         import('../../ocr/localReceipt'), editPhoto(image.blob, 0, uncropped),
       ])
       controller.signal.throwIfAborted()
-      const read = await recognizeLocalReceipt(picture, controller.signal, mode, runtime.current)
+      const read = await recognizeLocalReceipt(picture, controller.signal, strength, runtime.current)
       if (!controller.signal.aborted) {
+        const completed = finishRead(localEngine(read), takeover)
         // 只有完整且无风险的本机结果才直接进入原有编辑与审阅。永不自动保存。
         if (!localOnly && route === 'smart' && onContinue && !transactionNeedsReview && readyForReceiptReview(read)) {
           clearImage()
-          onContinue(read.candidate, image.trial ? 'device-trial' : 'device')
+          onContinue(read.candidate, image.trial ? 'device-trial' : 'device', completed)
           return
         }
         const restricted = transactionNeedsReview || requiresSeparateReview(read)
@@ -350,7 +446,10 @@ function ReceiptCaptureForAccount({
         releasePhoto()
       }
     } catch {
-      if (!controller.signal.aborted) setLocalAttempted(true)
+      if (!controller.signal.aborted) {
+        finishRead(undefined, takeover)
+        setLocalAttempted(true)
+      }
       if (!controller.signal.aborted) setError(localOnly
         ? 'The on-device reader could not finish. Try another prepared mode, enter the details manually, or reconnect to prepare missing files.'
         : 'Local reading could not finish. Retake the photo, choose another image, or enter the details manually.')
@@ -367,7 +466,10 @@ function ReceiptCaptureForAccount({
     abortRef.current?.abort()
     abortRef.current = null
     setReading(false)
-    if (result && cloudBusy) releasePhoto()
+    if (result && cloudBusy) {
+      finishRead(localEngine(result), 'user')
+      releasePhoto()
+    } else setRecognition(null)
     if (cloudBusy) setCloudNotice(cloudPhase === 'waiting'
       ? 'Stopped waiting for Gemini. A sent request may still be charged.'
       : 'Stopped checking cloud access. No image was sent.')
@@ -409,7 +511,25 @@ function ReceiptCaptureForAccount({
   }
 
   const canReviewExpense = !localOnly && onContinue && result?.context.direction === 'expense' && !transactionNeedsReview
-  const showCloud = !localOnly && (cloudFirst || (!stagingBuildInfo && route === 'smart' && localAttempted))
+  const smart = route === 'smart' && !localOnly
+  const showCloud = cloudFirst || (!stagingBuildInfo && smart && localAttempted && !!session && !session.isAnonymous)
+  const canChooseCloud = showCloud && image && !cloudChosen && !trialClosed
+  const canRead = !!image && !reading && !camera
+  const exactTrial = Boolean(stagingBuildInfo && image && matchesTrialReceipt(image.blob.type, image.blob.size, image.key))
+  const inlineTrialActions = exactTrial && cloudFirst && !trialClosed && !cloudChosen && !result && !camera && !reading
+  const recognitionActions = <>
+    {cloudFirst && !cloudChosen && !trialClosed && !result && <>
+      <p className="text-center text-sm font-semibold text-[var(--accent-soft)]">Gemini Cloud · Confirmation required</p>
+      <Button type="button" onClick={() => void handleCloudRead()}
+        disabled={!canRead || retry.seconds > 0 || transactionNeedsReview}>Recognize Receipt</Button>
+    </>}
+    {!canReviewExpense && (!result || image) && <Button type="button"
+      variant={cloudFirst && !cloudChosen && !trialClosed ? 'secondary' : 'primary'}
+      onClick={() => void handleLocalRead()} disabled={!canRead}>
+      {cloudFirst ? 'Use On-Device Instead' : smart ? 'Recognize Receipt' : 'Read On Device'}
+    </Button>}
+  </>
+  const canEnhance = smart && image && !reading && !camera && !transactionNeedsReview
 
   return (
     <div>
@@ -428,6 +548,21 @@ function ReceiptCaptureForAccount({
         <p>Receipt details hidden.</p>
         {privacy.locked && <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button>}
       </div> : <>
+      {stagingBuildInfo && cloudFirst && <section aria-label="Cloud test" className="mb-4 grid min-w-0 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3 text-sm">
+        <strong>Staging · Synthetic Receipt A only</strong>
+        <p>Loading the sample checks access. It does not send an image to Gemini or save an expense.</p>
+        {!image && !result && !camera && !trialClosed &&
+          <Button type="button" variant="secondary" className="h-auto min-h-11 whitespace-normal" disabled={loadingSample || reading}
+            onClick={() => void chooseSample()}>Use Synthetic Receipt A</Button>}
+        <div role="status" className="font-semibold text-[var(--accent-soft)]">
+          {loadingSample ? 'Verifying eligibility…' : trial === 'expired' ? 'Trial expired' : trial === 'used' ? 'Trial already used'
+            : exactTrial && !cloudBusy && !cloudChosen ? <>
+              {trial === 'ready' && <p>Eligibility verified</p>}
+              <p>Ready for cloud test</p>
+            </> : image?.trial && !cloudBusy && !cloudChosen ? 'Edited copy. Reload the original sample for a cloud test.' : null}
+        </div>
+        {inlineTrialActions && <div className="receipt-actions grid min-w-0 gap-2">{recognitionActions}</div>}
+      </section>}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="button" variant="secondary" disabled={reading || camera}
           onClick={() => { cancelPaste(); setCamera(true) }}>{image ? 'Retake Photo' : 'Take Photo'}</Button>
@@ -439,14 +574,12 @@ function ReceiptCaptureForAccount({
         onCapture={blob => { setCamera(false); void receiveReceiptImage(blob) }} /></Suspense>}
       <p className="mt-3 text-sm text-[var(--text-muted)]">
         <strong className="font-semibold">OCR Beta.</strong>{' '}
-        {cloudFirst ? 'Choose Use Gemini (cloud) and confirm to send this receipt in Cloud First mode. Read On Device stays local. If Gemini is unavailable, reading continues on this device. '
-          : 'Read on this device and check the details before confirming. '}
+        {cloudFirst ? 'Confirm before uploading. If cloud recognition fails, reading continues on this device. '
+          : smart ? 'Smart starts on this device. Enhance Recognition uses the extra on-device reader. '
+          : 'Recognition stays on this device. '}
         To paste an image, use Paste Image or Ctrl+V / Cmd+V.
       </p>
       <Button type="button" variant="ghost" aria-expanded={settings} disabled={reading || camera} onClick={() => setSettings(!settings)}>OCR &amp; Camera</Button>
-      {stagingBuildInfo && cloudFirst && <p role="note" className="mt-2 text-sm font-semibold">
-        Staging only · Original synthetic Receipt A only. Never confirm or save a test expense.
-      </p>}
       {settings && !camera && !reading && <OcrCameraSettings embedded offline={localOnly} />}
       {image && (
         <div className="mt-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3">
@@ -473,7 +606,7 @@ function ReceiptCaptureForAccount({
         <p className="text-sm text-[var(--text-secondary)]">Switch to this device at any time. A sent request may still be charged.</p>
         <Button type="button" onClick={() => {
           cancelRead()
-          if (!result) void handleLocalRead(true)
+          if (!result) void handleLocalRead('user')
         }}>Use device now</Button>
       </section>}
       {showCloud && cloudNotice && <p ref={noticePanel} role="status" className="mt-3 text-sm text-[var(--text-secondary)]">
@@ -487,8 +620,9 @@ function ReceiptCaptureForAccount({
       {showCloud && retry.seconds > 0 && <p role="timer" aria-live="off" className="mt-2 text-sm text-[var(--text-secondary)]">
         Cloud cooldown · {String(Math.floor(retry.seconds / 60)).padStart(2, '0')}:{String(retry.seconds % 60).padStart(2, '0')}. Local reading and manual entry are available.
       </p>}
+      {recognition && !result && stagingBuildInfo && <ReceiptRecognitionInfo recognition={recognition} />}
       {result && <div ref={resultPanel} className="mt-4 scroll-mt-2 rounded-xl border border-[var(--border-subtle)] p-3" role="status">
-        <p className="text-sm">{result.crossChecked ? 'Tesseract + PaddleOCR v6 Tiny' : result.engine === 'paddle' ? 'PaddleOCR v6 Tiny' : 'Tesseract'} · on this device</p>
+        {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
         <p>{result.context.counterparty ? 'Counterparty: ' + result.context.counterparty :
           result.context.merchant || 'Merchant needs confirmation'}
           {result.context.platform !== 'receipt' && result.context.platform !== 'unknown' && ' · ' + result.context.platform}
@@ -508,28 +642,36 @@ function ReceiptCaptureForAccount({
           : 'Confirm that this is a purchase before entering an expense manually.'}</p>}
       </div>}
       {result && !image && <p className="mt-2 text-sm text-[var(--text-secondary)]">
-        Photo released. {showCloud && !cloudChosen && !transactionNeedsReview && result.key
-          ? 'To use Gemini, choose the same image again, then confirm the cloud request.'
+        Photo released. {smart && !transactionNeedsReview
+          ? showCloud && !cloudChosen && result.key
+            ? 'Choose the same image again to enhance it on this device or select Try Gemini and confirm.'
+            : 'Choose the image again to enhance it on this device.'
           : 'Choose an image again to read it.'}
       </p>}
       {!camera && (settings || mode === 'smart' || mode === 'enhanced') &&
         <EnhancedResources inline={!settings} smart={mode === 'smart'} allowPreparation={!localOnly}
           retryPhoto={!!image && result?.localFallback === 'assets-missing' && !result.confirmedAmount && !canReviewExpense} />}
-      <div className="receipt-actions mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:flex-wrap sm:justify-end">
-        <Button type="button" variant="ghost" onClick={() => { clearImage(); onCancel() }}>Back</Button>
-        <Button type="button" variant="secondary" onClick={() => {
-          const missingReceiptDate = Boolean(result && !result.receiptDate)
-          clearImage()
-          onManual(missingReceiptDate)
-        }}>Enter manually</Button>
+      <div className="receipt-actions mt-5 grid min-w-0 gap-2">
+        {!cloudBusy && !reading && <>
+          {canReviewExpense && recognition && <Button type="button" disabled={camera} onClick={() => {
+            clearImage()
+            onContinue(result.candidate, result.trial ? 'device-trial' : 'device', recognition)
+          }}>Review Expense</Button>}
+          {!inlineTrialActions && recognitionActions}
+          {canEnhance && <Button type="button" variant="secondary" onClick={() => void handleLocalRead(undefined, 'enhanced')}>
+            Enhance Recognition</Button>}
+          {smart && canChooseCloud && !transactionNeedsReview && <Button type="button" variant="ghost"
+            disabled={!canRead || retry.seconds > 0} onClick={() => void handleCloudRead()}>Try Gemini</Button>}
+        </>}
         {reading && !cloudBusy && <Button type="button" variant="secondary" onClick={cancelRead}>Cancel Reading</Button>}
-        {showCloud && image && !cloudChosen && <Button type="button" variant={cloudFirst ? 'primary' : 'ghost'}
-          onClick={() => void handleCloudRead()}
-          disabled={reading || camera || !session || session.isAnonymous || retry.seconds > 0 || transactionNeedsReview}>
-          Use Gemini (cloud)</Button>}
-        {!cloudBusy && (canReviewExpense
-          ? <Button type="button" disabled={reading || camera} onClick={() => { clearImage(); onContinue(result.candidate, result.trial ? 'device-trial' : 'device') }}>Review Expense</Button>
-          : <Button type="button" variant={cloudFirst && !cloudChosen ? 'secondary' : 'primary'} onClick={() => void handleLocalRead()} disabled={!image || reading || camera}>Read On Device</Button>)}
+        <div className="flex flex-wrap justify-between gap-1">
+          <Button type="button" variant="ghost" onClick={() => { clearImage(); onCancel() }}>Back</Button>
+          <Button type="button" variant="ghost" onClick={() => {
+            const missingReceiptDate = Boolean(result && !result.receiptDate)
+            clearImage()
+            onManual(missingReceiptDate)
+          }}>Enter manually</Button>
+        </div>
       </div>
       </>}
     </div>
