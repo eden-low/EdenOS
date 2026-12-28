@@ -9,6 +9,7 @@ import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
 
 interface ExpenseFormProps {
+  concealed?: boolean
   initialData?: ExpenseData
   receiptCandidate?: ReceiptCandidate
   startWithEmptyDate?: boolean
@@ -28,6 +29,7 @@ interface FormErrors {
 }
 
 export function ExpenseForm({
+  concealed = false,
   initialData,
   receiptCandidate,
   startWithEmptyDate = false,
@@ -94,7 +96,7 @@ export function ExpenseForm({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const nextErrors: FormErrors = {}
-    if (submitInFlight.current || isSubmitting) return
+    if (concealed || submitInFlight.current || isSubmitting) return
     const amountSen = resolvedAmountSen(amount, conversion, date)
     const occurredAt = combineLocalDateTime(date, time)
 
@@ -120,6 +122,9 @@ export function ExpenseForm({
       source: initialData?.source ?? (receiptCandidate ? 'photo' : 'manual'),
     })).finally(() => { submitInFlight.current = false })
   }
+
+  // Keep controlled drafts in this mounted component, never in storage or hidden inputs.
+  if (concealed) return null
 
   return (
     <form onSubmit={handleSubmit} noValidate>

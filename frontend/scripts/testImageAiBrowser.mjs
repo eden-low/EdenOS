@@ -132,7 +132,7 @@ const server = await createServer({
     }) },
   }],
   optimizeDeps: { entries: [] },
-  server: { host: '127.0.0.1', port: 0, strictPort: true, watch: { ignored: ['**/artifacts/**'] } },
+  server: { host: '127.0.0.1', port: 0, strictPort: true, watch: null },
 })
 let session
 const results = []
@@ -140,11 +140,29 @@ try {
   await server.listen()
   session = await createBrowserSession()
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
+  let cancelledLocalIntercepts = 0
+  session.onIntercept = async ({ requestId, request }) => {
+    if (!request.url.startsWith(origin + '/')) {
+      await session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
+      return
+    }
+    // Vite 首次优化依赖时会刷新页面，Chrome 已取消的旧页面请求无法再放行。
+    try { await session.send('Fetch.continueRequest', { requestId }) }
+    catch (error) {
+      if (error.message !== 'Invalid InterceptionId.') throw error
+      cancelledLocalIntercepts++
+    }
+  }
+  await session.send('Fetch.enable', { patterns: [{ urlPattern: 'http://*' }, { urlPattern: 'https://*' }] })
   await session.send('Page.navigate', { url: origin + '/__image-ai-check' })
   await session.waitFor('window.showImageOperation', 'local synthetic harness')
   const action = labels => `Array.from(document.querySelectorAll('button')).find(b=>${JSON.stringify(labels)}.includes(b.textContent))`
   const cloudAction = action(['Use Gemini (cloud)'])
   const originalAction = action(['Continue', 'Extract Transactions', 'Start new request', 'Retry', 'Retry extraction'])
+  const releasedReceipt = `!document.querySelector('img[alt="Receipt preview"]') && !document.querySelector('#receipt-file')?.files.length`
+  const assertDeviceResult = async () => {
+    await session.waitFor(`${releasedReceipt} && [...document.querySelectorAll('[role="status"]')].some(el=>el.textContent.includes('on this device'))`, 'completed device result released image')
+  }
   const assertDeviceFallback = async count => {
     await session.waitFor(`window.imageAiTest.localReads===${count} && document.body.innerText.includes('Local reading could not finish')`, 'automatic on-device fallback')
     assert.equal(await session.evaluate('window.imageAiTest.eligibleChecks'), count)
@@ -220,7 +238,7 @@ try {
       await setFile(trialPath)
       await session.evaluate(`${action(['Read On Device'])}.click()`)
       await session.waitFor('window.imageAiTest.localReads===1 && document.body.innerText.includes("Local reading could not finish")', 'incomplete Smart read')
-      assert(await session.evaluate(`!${cloudAction} && !window.imageAiTest.calls.length && !window.imageAiTest.eligibleChecks`))
+      assert(await session.evaluate(`!!document.querySelector('img[alt="Receipt preview"]') && !${cloudAction} && !window.imageAiTest.calls.length && !window.imageAiTest.eligibleChecks`))
       await session.evaluate('localStorage.setItem("eden:receipt-route:local:synthetic-browser-only","cloud-first");window.dispatchEvent(new Event("storage"))')
       results.push({ width, stagingSmartNeverOffersGemini: true })
       await session.evaluate('window.showSuccessOperation("receipt-ocr")')
@@ -239,7 +257,8 @@ try {
       await session.shot(path.join(output,`trial-takeover-${width}.png`))
       await session.evaluate(`${takeover}.click()`)
       await session.waitFor(action(['Review Expense']), 'device took over')
-      assert(await session.evaluate(`!${cloudAction} && !!document.querySelector("img") && window.imageAiTest.calls.length===1 && window.imageAiTest.localReads===1`))
+      await assertDeviceResult()
+      assert(await session.evaluate(`!${cloudAction} && window.imageAiTest.calls.length===1 && window.imageAiTest.localReads===1`))
       await session.evaluate(`${action(['Review Expense'])}.click()`)
       await session.waitFor('document.body.innerText.includes("Read on this device.")', 'device source')
       await session.evaluate('window.releaseTrial()')
@@ -247,7 +266,20 @@ try {
       assert(await session.evaluate('window.imageAiTest.calls.length===1 && !document.body.textContent.includes("Read by Gemini.")'))
       await session.shot(path.join(output,`trial-device-edit-${width}.png`))
       await finishLocalTrial()
-      results.push({ width, fitnessManualOnly: true, immediateDeviceSwitchVisible: true, ignoredLateCloudResult: true, noResend: true, deviceTrialNoSave: true })
+      results.push({ width, fitnessManualOnly: true, immediateDeviceSwitchVisible: true, ignoredLateCloudResult: true, noResend: true, deviceTrialNoSave: true, releasedDevicePreview: true })
+      // 本机抛错时没有结果可恢复，用户必须还能重用同一张图。迟到的云端响应无权清除它。
+      await session.evaluate('window.showImageOperation("receipt-ocr","delayed")')
+      await session.waitFor('document.querySelector("#receipt-file")', 'takeover failure input')
+      await setFile(trialPath)
+      await session.evaluate(`${cloudAction}.click()`)
+      await session.waitFor('window.imageAiTest.calls.length===1 && document.body.innerText.includes("Waiting for Gemini")', 'takeover failure pending')
+      await session.evaluate(`${takeover}.click()`)
+      await assertDeviceFallback(1)
+      await session.evaluate('window.releaseTrial()')
+      await delay(350)
+      await assertDeviceFallback(1)
+      assert(await session.evaluate(`!${cloudAction} && !window.imageAiTest.drafts`))
+      results.push({ width, takeoverFailureRetainedPreview: true, ignoredLateCloudResult: true, noResend: true })
       for (const mode of ['timeout', 'offline', 'smart', 'edited', 'ordinary']) {
         const route = mode === 'smart' || mode === 'ordinary' ? 'smart' : 'cloud-first'
         await session.evaluate(`localStorage.setItem("eden:receipt-route:local:synthetic-browser-only","${route}");window.dispatchEvent(new Event("storage"));window.showSuccessOperation("receipt-ocr");window.imageAiTest.returnLocal=true`)
@@ -269,10 +301,12 @@ try {
         await session.evaluate(`${read}.click()`)
         if (route !== 'smart') {
           await session.waitFor(action(['Review Expense']), 'local result for ' + mode)
+          await assertDeviceResult()
           await session.evaluate(`${action(['Review Expense'])}.click()`)
         }
         if (mode === 'offline') await session.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
         await session.waitFor('document.body.innerText.includes("Read on this device.")', 'local edit for ' + mode)
+        assert(await session.evaluate(releasedReceipt))
         assert.equal(await session.evaluate('window.imageAiTest.calls.length'), mode === 'timeout' ? 1 : 0)
         assert.equal(await session.evaluate('window.imageAiTest.localReads'), 1)
         if (mode === 'ordinary') {
@@ -418,7 +452,7 @@ try {
   }
   assert.deepEqual(session.errors, [])
   assert(session.requests.every((url) => url.startsWith(origin) || url.startsWith('data:') || url.startsWith('blob:')))
-  await writeFile(path.join(output, 'results.json'), JSON.stringify({ success: true, syntheticOnly: true, legacyBaseline: legacy ? baseline : null, results, runtimeErrors: session.errors }, null, 2))
+  await writeFile(path.join(output, 'results.json'), JSON.stringify({ success: true, syntheticOnly: true, legacyBaseline: legacy ? baseline : null, results, cancelledLocalIntercepts, runtimeErrors: session.errors }, null, 2))
   console.log(JSON.stringify({ success: true, cases: results.length, legacy, widths: [390, 1440], realAuth: false, realProvider: false }))
 } catch (error) {
   if (session) {

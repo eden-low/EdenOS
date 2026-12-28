@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useLocalReceiptSession } from './useLocalReceiptSession'
+import { useLocalReceiptAccess, useLocalReceiptSession } from './useLocalReceiptSession'
 
 const firebase = vi.hoisted(() => {
   type FakeToken = { expirationTime: string; claims: { sub: string; aud: string } }
@@ -64,5 +64,54 @@ describe('offline receipt session', () => {
     await notify(null)
     await act(async () => resolveToken(token(10000)))
     expect(result.current).toBe(false)
+  })
+
+  it('denies the public boolean until a foreground check succeeds', async () => {
+    const { result, rerender } = renderHook(({ uid }) => useLocalReceiptSession(uid, 0), {
+      initialProps: { uid: 'guest-a' },
+    })
+    const user = { uid: 'guest-a', getIdTokenResult: vi.fn(async () => token(10000)) }
+    await notify(user)
+    expect(result.current).toBe(true)
+    let release!: (value: ReturnType<typeof token>) => void
+    user.getIdTokenResult.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(result.current).toBe(false)
+    await act(async () => release(token(10000)))
+    expect(result.current).toBe(true)
+    rerender({ uid: 'guest-b' })
+    expect(result.current).toBe(false)
+    rerender({ uid: 'guest-a' })
+    expect(result.current).toBe(false)
+  })
+
+  it('expires the old workspace even while its token refresh is pending', async () => {
+    vi.useFakeTimers()
+    const { result } = renderHook(() => useLocalReceiptAccess('guest-a', 0))
+    const user = { uid: 'guest-a', getIdTokenResult: vi.fn(async () => token(1000)) }
+    await notify(user)
+    const first = result.current.generation
+    let release!: (value: ReturnType<typeof token>) => void
+    user.getIdTokenResult.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    await notify(user)
+    expect(result.current).toEqual({ verified: false, rechecking: true, generation: first })
+    act(() => vi.advanceTimersByTime(1000))
+    expect(result.current).toMatchObject({ verified: false, rechecking: false })
+    await act(async () => release(token(10000)))
+    expect(result.current.verified).toBe(true)
+    expect(result.current.generation).not.toBe(first)
+  })
+
+  it('checks the previous expiry after a frozen page returns with a fresh token', async () => {
+    vi.useFakeTimers()
+    const { result } = renderHook(() => useLocalReceiptAccess('guest-a', 0))
+    await notify({ uid: 'guest-a', getIdTokenResult: async () => token(1000) })
+    const first = result.current.generation
+    act(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })) })
+    expect(result.current).toEqual({ verified: false, rechecking: true, generation: first })
+    vi.setSystemTime(Date.now() + 1200)
+    await act(async () => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })) })
+    expect(result.current.verified).toBe(true)
+    expect(result.current.generation).not.toBe(first)
   })
 })

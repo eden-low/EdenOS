@@ -24,13 +24,22 @@ import { FitnessScreenshotCaptureForm } from './FitnessScreenshotCaptureForm'
 import { ReviewExercise } from './ReviewExercise'
 import { ReviewExpense } from './ReviewExpense'
 import { ReceiptCaptureForm, type ReceiptRecognitionSource } from './ReceiptCaptureForm'
-import { useReceiptRoute } from '../../ocr/useOcrMode'
+import { useCaptureExit, useCapturePrivacy } from '../../privacy/useCapturePrivacy'
+import { useOcrSubject, useReceiptRoute } from '../../ocr/useOcrMode'
 import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
 import { TextCaptureForm } from './TextCaptureForm'
 
 type CaptureStep = 'menu' | 'expense' | 'expense-text' | 'expense-receipt' | 'expense-receipt-edit' | 'expense-receipt-manual-date' | 'expense-review' | 'exercise' | 'exercise-text' | 'exercise-screenshot' | 'exercise-review'
 
-export function CaptureSheet({ children }: { children: ReactNode }) {
+type CaptureProps = { children: ReactNode; requireUnlock?: boolean }
+
+export function CaptureSheet(props: CaptureProps) {
+  const subject = useOcrSubject()
+  return <AccountCaptureSheet key={subject} {...props} />
+}
+
+function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
+  const privacy = useCapturePrivacy()
   const [receiptRoute] = useReceiptRoute()
   const deviceOnly = Boolean(stagingBuildInfo) || receiptRoute === 'manual' || receiptRoute === 'local-only'
   const {
@@ -113,14 +122,23 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
     setClosingDraft(null)
   }
 
+  useCaptureExit(() => {
+    if (!open || !step.startsWith('expense')) return
+    if (activeExpenseDraft && !confirmInFlight.current) discardDraft(activeExpenseDraft.id)
+    clearCaptureState()
+    setOpen(false)
+  })
+
   function resetAndClose() {
-    setClosingDraft(activeExpenseDraft ?? activeExerciseDraft ?? null)
+    if (step.startsWith('expense')) clearCaptureState()
+    else setClosingDraft(activeExerciseDraft ?? null)
     setOpen(false)
     setDiscardConfirmationOpen(false)
   }
 
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
+      if (requireUnlock && privacy.locked) { privacy.requestUnlock(); return }
       clearCaptureState()
       setSuccessMessage(null)
       setOpen(true)
@@ -143,6 +161,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
 
   function handleExpenseReview(data: ExpenseData) {
     // 合成验收只检查编辑页，在草稿进入共享数据层之前就结束。
+    if (privacy.concealed) return
     if (stagingReceipt) { resetAndClose(); return }
     if (activeExpenseDraft) {
       updateExpenseDraft(activeExpenseDraft.id, data)
@@ -200,7 +219,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
   }
 
   async function handleExpenseConfirm() {
-    if (stagingReceipt || !activeExpenseDraft || confirmInFlight.current) return
+    if (privacy.concealed || stagingReceipt || !activeExpenseDraft || confirmInFlight.current) return
 
     confirmInFlight.current = true
     setIsConfirming(true)
@@ -253,6 +272,11 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
       >
         <div className="capture-scroll-region" style={{ height: stepHeight ?? undefined }}>
           <div ref={setStepContent} key={step} className="capture-step">
+        {privacy.concealed && step.startsWith('expense') && step !== 'expense-receipt' &&
+          <div role="status">
+            <p>Financial details hidden.</p>
+            {privacy.locked && <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button>}
+          </div>}
         {step === 'menu' && (
           <>
             <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
@@ -351,6 +375,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               Capture the essentials now. Nothing is trusted until you confirm it.
             </DialogDescription>
             <ExpenseForm
+              concealed={privacy.concealed}
               initialData={activeExpenseDraft?.data}
               startWithEmptyDate={step === 'expense-receipt-manual-date'}
               submitLabel="Review"
@@ -373,6 +398,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               Describe one expense, then review it before confirming.
             </DialogDescription>
             <TextCaptureForm
+              concealed={privacy.concealed}
               onContinue={handleExpenseReview}
               onCancel={() => {
                 setHasUnsavedFormChanges(false)
@@ -428,7 +454,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
                 ? 'Staging test only. Record the source, extracted fields and status, then finish. Saving is disabled.'
                 : 'Check every field before review.'} The receipt image is no longer kept.
             </DialogDescription>
-            {receiptCandidate.amountIssue && (
+            {!privacy.concealed && receiptCandidate.amountIssue && (
               <p className="mb-5 text-sm text-[var(--text-secondary)]">
                 {receiptCandidate.amountIssue === 'ambiguous'
                   ? 'Several totals were found. Enter the correct amount.'
@@ -436,6 +462,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               </p>
             )}
             <ExpenseForm
+              concealed={privacy.concealed}
               receiptCandidate={receiptCandidate}
               submitLabel={stagingReceipt ? 'Finish test without saving' : 'Review'}
               onSubmit={handleExpenseReview}
@@ -458,7 +485,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
             <DialogDescription className="mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]">
               Check this draft before it joins your records.
             </DialogDescription>
-            <ReviewExpense
+            {!privacy.concealed && <ReviewExpense
               draft={visibleExpenseDraft}
               onEdit={() => {
                 setConfirmError(null)
@@ -468,7 +495,7 @@ export function CaptureSheet({ children }: { children: ReactNode }) {
               onConfirm={handleExpenseConfirm}
               isConfirming={isConfirming}
               error={confirmError}
-            />
+            />}
           </>
         )}
 

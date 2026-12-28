@@ -31,6 +31,10 @@ const { readFitnessScreenshot } = vi.hoisted(() => ({
 vi.mock('../../services/receiptOcrService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../services/receiptOcrService')>(), readReceiptImage,
 }))
+vi.mock('../../ocr/hybridReceipt', async original => ({
+  ...await original<typeof import('../../ocr/hybridReceipt')>(),
+  receiptSelectionKey: async (file: File) => [file.name, file.size, file.type].join('/'),
+}))
 vi.mock('../../services/fitnessScreenshotService', () => ({ readFitnessScreenshot }))
 vi.mock('../../ocr/photo', async importOriginal => ({
   ...(await importOriginal<typeof import('../../ocr/photo')>()), editPhoto: vi.fn(async (blob: Blob) => blob),
@@ -443,6 +447,47 @@ describe('Receipt Capture', () => {
     expect(callbacks.onContinue).not.toHaveBeenCalled()
   })
 
+  it('masks completed reads and edited fields, unlocks into the same draft, and forgets an explicit discard', async () => {
+    const view = (locked: boolean) => <PrivacyLockContext.Provider value={{ ...unlockedPrivacyLock, enabled: true, locked }}>
+      <Harness />
+    </PrivacyLockContext.Provider>
+    const { rerender } = render(view(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['image'], 'receipt.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
+    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
+    await screen.findByText(/MYR 15.90/)
+    expect(URL.revokeObjectURL).toHaveBeenCalledOnce()
+    expect(screen.queryByAltText('Receipt preview')).toBeNull()
+    fireEvent(window, new Event('blur'))
+    expect(screen.queryByText(/MYR 15.90|STARBUCKS/)).toBeNull()
+    fireEvent(window, new Event('focus'))
+    expect(screen.getByText(/MYR 15.90/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review Expense' }))
+    const fields = { Amount: '17.30', 'Merchant / title': 'Edited cafe', Date: '2026-12-18', Time: '14:56', Category: 'other' }
+    for (const [name, value] of Object.entries(fields)) fireEvent.change(screen.getByLabelText(name), { target: { value } })
+    fireEvent(window, new PageTransitionEvent('pagehide', { persisted: true }))
+    expect(screen.queryByLabelText('Amount')).toBeNull()
+    rerender(view(true))
+    fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }))
+    expect(screen.queryByDisplayValue('Edited cafe')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull()
+    rerender(view(false))
+    for (const [name, value] of Object.entries(fields)) expect((screen.getByLabelText(name) as HTMLInputElement).value).toBe(value)
+    expect(screen.getByTestId('draft-count').textContent).toBe('0')
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }))
+    fireEvent.click(screen.getByRole('button', { name: /Discard/i }))
+    openExpenseForm()
+    expect((screen.getByLabelText('Amount') as HTMLInputElement).value).toBe('')
+    expect(screen.queryByDisplayValue('Edited cafe')).toBeNull()
+    expect(recognizeLocalReceipt).toHaveBeenCalledOnce()
+    expect(readReceiptImage).not.toHaveBeenCalled()
+    expect(confirmExpenseDraft).not.toHaveBeenCalled()
+  })
+
   it('keeps OCR untrusted through Edit, Review, and explicit Confirm', async () => {
     render(<Harness />)
     fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
@@ -520,12 +565,17 @@ describe('Receipt Capture', () => {
     await screen.findByAltText('Receipt preview')
     fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
     await screen.findByText(/118.85/)
+    expect(screen.queryByAltText('Receipt preview')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['image'], 'refund.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
     fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
     await screen.findByText(/Local reading could not finish/)
     expect(screen.queryByText(/118.85/)).toBeNull()
     expect(screen.getByText(/previous read flagged this photo/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
     expect(readReceiptImage).not.toHaveBeenCalled()
   })
 
@@ -572,7 +622,7 @@ describe('Receipt Capture', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
     expect(await screen.findByText(/needs separate review/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
   })
 
@@ -592,15 +642,19 @@ describe('Receipt Capture', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
     expect(await screen.findByText('Payment status: ' + settlementStatus + '.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
     expect(screen.getByRole('button', { name: 'Enter manually' })).toBeTruthy()
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
     expect(readReceiptImage).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
+      target: { files: [new File(['synthetic'], 'wallet.png', { type: 'image/png' })] },
+    })
+    await screen.findByAltText('Receipt preview')
     fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
     await screen.findByText(/Local reading could not finish/)
     expect(screen.queryByText('Payment status: ' + settlementStatus + '.')).toBeNull()
     expect(screen.getByText(/previous read flagged this photo/)).toBeTruthy()
-    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
   })
 
   it('holds an unproven electronic payment for separate review and leaves manual entry available', async () => {
@@ -620,7 +674,7 @@ describe('Receipt Capture', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
     expect(await screen.findByText('Payment completion needs confirmation.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-    expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
     expect(screen.getByRole('button', { name: 'Enter manually' })).toBeTruthy()
     expect(screen.getByTestId('draft-count').textContent).toBe('0')
   })
@@ -648,7 +702,7 @@ describe('Receipt Capture', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
       expect(await screen.findByText(message)).toBeTruthy()
       expect(screen.queryByRole('button', { name: 'Review Expense' })).toBeNull()
-      expect((screen.getByRole('button', { name: 'Use Gemini (cloud)' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(screen.queryByRole('button', { name: 'Use Gemini (cloud)' })?.matches(':enabled') ?? false).toBe(false)
       fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
       expect((screen.getByLabelText('Date') as HTMLInputElement).value).toBe('')
       expect((screen.getByLabelText('Amount', { exact: true }) as HTMLInputElement).value).toBe('')

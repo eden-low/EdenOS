@@ -3,6 +3,7 @@ import { Button } from '../components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { createPrivacyLockRecord, privacyAutoLockMs, privacyLockStorageKey, privacyRetryDelayMs, readPrivacyLockRecord, verifyPrivacyPin } from './privacyLock'
 import { PrivacyLockContext, type PrivacyLockContextValue } from './privacyLockContext'
+import { observeVisibility } from './captureVisibility'
 import { useGenesisLaunch } from '../boot/genesisLaunchContext'
 
 function readDevicePin() {
@@ -55,20 +56,30 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('storage', refreshDevicePin)
   }, [])
 
-  useEffect(() => {
-    function visibility() {
-      if (document.visibilityState === 'hidden') hiddenAt.current = Date.now()
-      else if (hiddenAt.current !== null) {
-        if (Date.now() - hiddenAt.current >= privacyAutoLockMs && record) {
-          pinGeneration.current += 1
-          setLocked(true)
-        }
-        hiddenAt.current = null
-      }
+  useEffect(() => observeVisibility(background => {
+    if (background) {
+      hiddenAt.current ??= Date.now()
+      return
     }
-    document.addEventListener('visibilitychange', visibility)
-    return () => document.removeEventListener('visibilitychange', visibility)
-  }, [record])
+    if (hiddenAt.current === null) return
+    const expired = Date.now() - hiddenAt.current >= privacyAutoLockMs
+    hiddenAt.current = null
+    // A frozen document may have missed a PIN change in a different tab.
+    const next = readDevicePin()
+    const changed = next.storageVerified !== storageVerified ||
+      next.record?.verifier !== record?.verifier || next.record?.salt !== record?.salt
+    if (changed || (expired && record)) {
+      pinGeneration.current += 1
+      if (changed) {
+        setDevicePin(next)
+        setUnlockOpen(false)
+      }
+      // On timeout keep an existing unlock prompt above the protected screen.
+      setLocked(next.record !== null)
+      setPin('')
+      setUnlockError('')
+    }
+  }), [record, storageVerified])
 
   const value = useMemo<PrivacyLockContextValue>(() => ({
     enabled: record !== null || !storageVerified,

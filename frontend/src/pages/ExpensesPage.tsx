@@ -78,9 +78,7 @@ export function ExpensesPage({ onOpenRecords }: { onOpenRecords: () => void }) {
         <div className="finance-quick-actions">
           <Button type="button" onClick={() => openEntry('expense')}><ArrowUpRight aria-hidden="true" size={17} /><span>Add Expense</span></Button>
           <Button type="button" variant="secondary" onClick={() => openEntry('income')}><ArrowDownLeft aria-hidden="true" size={17} /><span>Add Income</span></Button>
-          {privacy.locked
-            ? <Button type="button" variant="secondary" onClick={privacy.requestUnlock}><ScanLine aria-hidden="true" size={17} /><span>Capture</span></Button>
-            : <CaptureSheet><Button type="button" variant="secondary"><ScanLine aria-hidden="true" size={17} /><span>Capture</span></Button></CaptureSheet>}
+          <CaptureSheet requireUnlock><Button type="button" variant="secondary"><ScanLine aria-hidden="true" size={17} /><span>Capture</span></Button></CaptureSheet>
           <Button type="button" variant="secondary" onClick={openBatchImport}><FileInput aria-hidden="true" size={17} /><span>Batch Import</span></Button>
         </div>
       </div>
