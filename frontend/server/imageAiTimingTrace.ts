@@ -43,6 +43,7 @@ export interface ImageAiTimingTrace {
   trialMerchantMatch?: boolean
   trialAmountMatch?: boolean
   trialMyrEvidence?: boolean
+  admission?: 'accepted' | 'rejected'
   settlementState?: 'not-required' | 'not-sent' | 'ended' | 'unknown' | 'unconfirmed'
   elapsedMs(): number
   requestMs: Partial<Record<RequestPhase, number>>

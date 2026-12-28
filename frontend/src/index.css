@@ -704,6 +704,34 @@ button:not(:disabled) {
   color: var(--text-muted);
 }
 
+/* Keep WebKit's native menu, but paint the closed receipt control in the app theme. */
+.receipt-expense-editor select.form-control {
+  appearance: none;
+  -webkit-appearance: none;
+  color-scheme: dark;
+  min-width: 0;
+  max-width: 100%;
+  padding-right: 2.25rem;
+  background-color: var(--surface-primary);
+  color: var(--text-primary);
+  -webkit-text-fill-color: currentColor;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 1.125rem center, right .75rem center;
+  background-size: .375rem .375rem;
+  background-repeat: no-repeat;
+}
+:root[data-theme="light"] .receipt-expense-editor select.form-control { color-scheme: light; }
+.receipt-expense-editor select.form-control option {
+  background-color: var(--surface-primary);
+  color: var(--text-primary);
+}
+.receipt-expense-editor :is(input, select, textarea), .receipt-expense-editor .grid > div { min-width: 0; }
+.receipt-actions button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+@media (forced-colors: active) {
+  .receipt-expense-editor select.form-control { appearance: auto; background-image: none; }
+}
+
 /* Match the unlayered form-control cascade without changing other forms. */
 .form-control.command-search-input { padding-inline: 2.75rem 3.5rem; }
 .command-search-icon { position: absolute; inset-inline-start: 1rem; top: 50%; transform: translateY(-50%); pointer-events: none; }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { imageAiBuildScope, imageAiReceiptTimingGrant, imageAiRuntimeSampleGrant } from './imageAiBuildContext'
+import { imageAiBuildScope, imageAiReceiptTimingGrant, imageAiReceiptTrialStart, imageAiRuntimeSampleGrant } from './imageAiBuildContext'
 import { receiptTrialHeader, receiptTrialName } from '../shared/receiptTrial'
 import type { ImageOperation } from './imageAiBudget'
 import type { createImageAiRuntime } from './imageAiRuntime'
@@ -52,6 +52,10 @@ export function createImageAiFunction(fetchHandler: (request: Request, time?: Im
         operation === 'receipt-ocr' && runtime.hybridReceipt === true)
       const result = await createNetlifyLegacyHandler(request =>
         trace ? fetchHandler(request, time, trace) : fetchHandler(request, time))(event)
+      if (trial && trace) {
+        result.headers['x-edenos-correlation'] = trace.correlation
+        if (trace.admission) result.headers['x-edenos-admission'] = trace.admission
+      }
       // The trial only records timing after a validated, admitted dispatch. No image,
       // field value, bearer, UID, provider payload or policy is part of the trace.
       if (trace && (authorizedTiming || trace.attempts[0]?.atMs.fetchStart !== undefined)) {
@@ -70,6 +74,8 @@ export function createImageAiFunction(fetchHandler: (request: Request, time?: Im
       }
       return result
     }
+    // 合成验收构建不开放任何独立探针，包括来自旧环境配置的 v1 诊断。
+    if (imageAiBuildScope === 'staging' && imageAiReceiptTrialStart !== null) return response(404, { code: 'not-found' })
     const entry = sample(context)
     if (header(event, diagnosticHeader) === 'timing-v2') {
       const bearer = header(event, 'authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]

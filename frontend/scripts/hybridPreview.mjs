@@ -35,6 +35,10 @@ const server = await preview({ ...config, appType: 'mpa',
       if (!['GET', 'HEAD'].includes(req.method) || req.url.startsWith('/.netlify/')) { res.writeHead(405).end(); return }
       res.setHeader('Content-Security-Policy', "connect-src 'self'; frame-ancestors 'none'")
       res.setHeader('Referrer-Policy', 'no-referrer')
+      // Vite preview leaves .tar untyped. Supply the MIME expected by the validated model loader.
+      if (release.descriptor.paddle.some(asset => asset.path.endsWith('.tar') && req.url === release.descriptor.base + asset.path)) {
+        res.setHeader('Content-Type', 'application/octet-stream')
+      }
       next()
     })
   } }],

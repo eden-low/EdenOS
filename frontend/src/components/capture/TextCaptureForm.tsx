@@ -15,11 +15,13 @@ const parseMessages: Record<ExpenseTextParseFailure, string> = {
 }
 
 export function TextCaptureForm({
+  concealed = false,
   onContinue,
   onCancel,
   onManual,
   onDirtyChange,
 }: {
+  concealed?: boolean
   onContinue: (data: ExpenseData) => void
   onCancel: () => void
   onManual: () => void
@@ -43,6 +45,8 @@ export function TextCaptureForm({
     setError(null)
     onContinue(result.data)
   }
+
+  if (concealed) return null
 
   return (
     <form onSubmit={handleSubmit} noValidate>

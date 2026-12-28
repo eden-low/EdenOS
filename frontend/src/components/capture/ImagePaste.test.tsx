@@ -45,6 +45,8 @@ describe.each(entries)('$name image input', ({ component: Component, preview, in
     await waitFor(() => expect(screen.getByAltText(preview)).toBeTruthy())
     fireEvent.change(document.getElementById(input)!, { target: { files: [blob()] } })
     await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:synthetic-1'))
+    // Releasing the old URL precedes async preparation of the replacement.
+    await waitFor(() => expect(screen.getByAltText(preview).getAttribute('src')).toBe('blob:synthetic-2'))
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:synthetic-2')
     fireEvent.change(document.getElementById(input)!, { target: { files: [blob()] } })

@@ -29,6 +29,8 @@ function imageType(bytes: Uint8Array): ReceiptExtractionInput['mimeType'] | null
 }
 export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencies: ReceiptOcrDependencies<T>, operation: ImageOperation = 'receipt-ocr') {
   return async (request: Request, time?: ImageRequestTime | null, trace?: ImageAiTimingTrace): Promise<Response> => {
+    // 准入前的拒绝未触发记账。开始事务后，仅凭明确的提交确认或拒绝才能重新赋值。
+    if (trace && imageAiBuildScope === 'staging' && operation === 'receipt-ocr') trace.admission = 'rejected'
     if (request.method !== 'POST') return json(405, { code: 'method' })
     const token = request.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]
     if (!token) return json(401, { code: 'auth' })
@@ -71,7 +73,11 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         let image: FormDataEntryValue | null
         try {
           const bodyDeadline = requestTime.deadline('model', true)
-          image = (await until(request.formData(), bodyDeadline)).get('image')
+          const form = await until(request.formData(), bodyDeadline)
+          if (trial && (Array.from(form.keys()).length !== 1 || !form.has('image'))) {
+            return json(403, { code: 'ai-forbidden' })
+          }
+          image = form.get('image')
         }
         catch (error) { if (error instanceof ImageAiError) throw error; return json(400, { code: 'invalid' }) }
         if (!(image instanceof Blob) || !image.size) return json(400, { code: 'invalid' })

@@ -4,6 +4,7 @@ import { ScanLine, FlaskConical, ShieldCheck } from 'lucide-react'
 import './preview.css'
 import { OcrCameraSettings } from '../../src/components/capture/OcrCameraSettings'
 import { ReceiptCaptureForm } from '../../src/components/capture/ReceiptCaptureForm'
+import { ReceiptRecognitionInfo } from '../../src/components/capture/ReceiptRecognitionInfo'
 import { ExpenseForm } from '../../src/components/capture/ExpenseForm'
 import { ReviewExpense } from '../../src/components/capture/ReviewExpense'
 import { FirebaseAuthContext } from '../../src/state/firebaseAuthContextDefinition'
@@ -65,7 +66,7 @@ export function Lab() {
   const [route] = useReceiptRoute()
   const [step, setStep] = useState('scan')
   const [candidate, setCandidate] = useState()
-  const [source, setSource] = useState()
+  const [recognition, setRecognition] = useState()
   const [data, setData] = useState()
   const [count, update] = useState(mock.count)
   const [scenario, setScenario] = useState(mock.scenario)
@@ -83,7 +84,7 @@ export function Lab() {
     update(0)
     setRevision(current => current + 1)
     setCandidate(undefined)
-    setSource(undefined)
+    setRecognition(undefined)
     setData(undefined)
     performance.clearMeasures()
     setStep('scan')
@@ -124,12 +125,12 @@ export function Lab() {
               <Button id="partial" type="button" variant="secondary" onClick={() => sample(true)}>Missing total</Button>
             </div>
             <ReceiptCaptureForm key={revision} onDirtyChange={idle} onCancel={reset}
-              onManual={() => { setCandidate(undefined); setSource(undefined); setStep('edit') }}
-              onContinue={(value, origin) => { setCandidate(value); setSource(origin); setStep('edit') }} />
+              onManual={() => { setCandidate(undefined); setRecognition(undefined); setStep('edit') }}
+              onContinue={(value, _source, info) => { setCandidate(value); setRecognition(info); setStep('edit') }} />
           </>}
           {step === 'edit' && <>
             <h2>{candidate ? 'Edit receipt expense' : 'Quick Expense'}</h2>
-            {candidate && <p role="status" className="mb-4 text-sm">{source === 'gemini' ? 'Read by Gemini.' : 'Read on this device.'} Check every field before review.</p>}
+            {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
             <ExpenseForm initialData={data} receiptCandidate={candidate} submitLabel="Review" onCancel={reset}
               onSubmit={value => { setData(value); setStep('review') }} />
           </>}

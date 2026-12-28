@@ -66,6 +66,32 @@ describe('dedicated dashboards', () => {
     expect(retryExpenseSubscription).toHaveBeenCalled()
   })
 
+  it('keeps the Finance capture editor mounted under PIN while blocking new locked entry', () => {
+    const requestUnlock = vi.fn()
+    const page = (locked: boolean) => <PrivacyLockContext.Provider value={{ ...unlockedPrivacyLock, enabled: true, locked, requestUnlock }}>
+      <ExpensesPage onOpenRecords={vi.fn()} />
+    </PrivacyLockContext.Provider>
+    const { rerender } = render(page(true))
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    expect(requestUnlock).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: 'Expense Receipt' })).toBeNull()
+    rerender(page(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expense Receipt' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '14.70' } })
+    fireEvent.change(screen.getByLabelText('Merchant / title'), { target: { value: 'Synthetic cafe' } })
+    rerender(page(true))
+    expect(screen.queryByDisplayValue('14.70')).toBeNull()
+    expect(screen.queryByDisplayValue('Synthetic cafe')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock financial values' }))
+    expect(requestUnlock).toHaveBeenCalledTimes(2)
+    rerender(page(false))
+    expect((screen.getByLabelText('Amount') as HTMLInputElement).value).toBe('14.70')
+    expect((screen.getByLabelText('Merchant / title') as HTMLInputElement).value).toBe('Synthetic cafe')
+    expect(vi.mocked(useRecords).mock.results.at(-1)?.value.createExpenseDraft).not.toHaveBeenCalled()
+  })
+
   it('masks Income, Expenses, Net Cashflow, chart values, and unified transaction amounts while locked', () => {
     render(<PrivacyLockContext.Provider value={{ ...unlockedPrivacyLock, enabled: true, locked: true, requestUnlock: vi.fn() }}><ExpensesPage onOpenRecords={vi.fn()} /></PrivacyLockContext.Provider>)
     expect(screen.getByText('Unlock to view finance trend')).toBeTruthy()

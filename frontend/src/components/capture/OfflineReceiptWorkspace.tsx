@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { usePrivacyLock } from '../../privacy/usePrivacyLock'
-import { useLocalReceiptSession } from '../../state/useLocalReceiptSession'
+import { useLocalReceiptAccess } from '../../state/useLocalReceiptSession'
 import { AppStatusScreen } from '../layout/AppStatusScreen'
 import { Button } from '../ui/button'
 import { ReceiptCaptureForm } from './ReceiptCaptureForm'
@@ -9,20 +10,17 @@ import { useReceiptRoute } from '../../ocr/useOcrMode'
 const ignoreDirty = () => undefined
 
 export function OfflineReceiptWorkspace({ uid, retry, onRetry }: { uid: string; retry: number; onRetry: () => void }) {
-  const authorized = useLocalReceiptSession(uid, retry)
+  const { verified, rechecking, generation } = useLocalReceiptAccess(uid, retry)
   const privacy = usePrivacyLock()
 
-  if (!authorized || !privacy.storageVerified) {
+  if ((!verified && !rechecking) || !privacy.storageVerified) {
     return <AppStatusScreen status="offline" title="Receipt access is locked"
       message="Eden OS could not verify your saved session or device privacy settings. Reconnect and sign in again if prompted."
       onRetry={onRetry} />
   }
 
-  if (privacy.locked) {
-    return <ReceiptUnavailable onRetry={onRetry} action={privacy.requestUnlock} label="Unlock financial values" />
-  }
-
-  return <LocalReceiptCheck onRetry={onRetry} />
+  // 仅已验证且尚未过期的同一会话能保留内存。重验结束前不能用 PIN 代替身份校验。
+  return <LocalReceiptCheck key={generation} rechecking={rechecking} onRetry={onRetry} />
 }
 
 function ReceiptUnavailable({ onRetry, action, label }: { onRetry: () => void; action: () => void; label: string }) {
@@ -33,20 +31,17 @@ function ReceiptUnavailable({ onRetry, action, label }: { onRetry: () => void; a
   </AppStatusScreen>
 }
 
-function LocalReceiptCheck({ onRetry }: { onRetry: () => void }) {
+function LocalReceiptCheck({ rechecking, onRetry }: { rechecking: boolean; onRetry: () => void }) {
   const [route] = useReceiptRoute()
+  const { concealed, locked, requestUnlock } = useCapturePrivacy()
   const [step, setStep] = useState<'closed' | 'receipt' | 'manual'>('closed')
+  const [details, setDetails] = useState({ merchant: '', amount: '', currency: '', date: '' })
 
-  useEffect(() => {
-    const close = () => setStep('closed')
-    const onVisibility = () => { if (document.visibilityState === 'hidden') close() }
-    window.addEventListener('pagehide', close)
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      window.removeEventListener('pagehide', close)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [])
+  if (step !== 'receipt' && (concealed || rechecking)) {
+    if (!rechecking && locked) return <ReceiptUnavailable onRetry={onRetry} action={requestUnlock} label="Unlock financial values" />
+    return <AppStatusScreen status="loading" title="Receipt details hidden"
+      message={rechecking ? 'Checking your saved session.' : 'Return to this window to continue.'} />
+  }
 
   if (step === 'closed') {
     return <ReceiptUnavailable onRetry={onRetry} action={() => setStep('receipt')} label="Read a receipt offline" />
@@ -57,13 +52,19 @@ function LocalReceiptCheck({ onRetry }: { onRetry: () => void }) {
     <p className="mb-5 mt-2 text-sm text-[var(--text-secondary)]">On-device check only. Reconnect to use the expense form. Closing this screen clears the image and any details entered here.</p>
     {step === 'manual' ? <div className="space-y-3">
       <h2 className="font-semibold">Check details manually</h2>
-      <label className="form-label">Merchant<input className="form-control" autoComplete="off" /></label>
-      <label className="form-label">Amount<input className="form-control" inputMode="decimal" autoComplete="off" /></label>
-      <label className="form-label">Currency<input className="form-control" maxLength={3} autoComplete="off" /></label>
-      <label className="form-label">Receipt date<input className="form-control" type="date" autoComplete="off" /></label>
-      <Button variant="secondary" onClick={() => setStep(route === 'manual' ? 'closed' : 'receipt')}>Back</Button>
-    </div> : <div data-eden-capture data-state="open">
-      <ReceiptCaptureForm localOnly onDirtyChange={ignoreDirty} onCancel={() => setStep('closed')} onManual={() => setStep('manual')} />
-    </div>}
+      <label className="form-label">Merchant<input className="form-control" autoComplete="off" value={details.merchant} onChange={event => setDetails({ ...details, merchant: event.target.value })} /></label>
+      <label className="form-label">Amount<input className="form-control" inputMode="decimal" autoComplete="off" value={details.amount} onChange={event => setDetails({ ...details, amount: event.target.value })} /></label>
+      <label className="form-label">Currency<input className="form-control" maxLength={3} autoComplete="off" value={details.currency} onChange={event => setDetails({ ...details, currency: event.target.value })} /></label>
+      <label className="form-label">Receipt date<input className="form-control" type="date" autoComplete="off" value={details.date} onChange={event => setDetails({ ...details, date: event.target.value })} /></label>
+      <Button variant="secondary" onClick={() => {
+        setDetails({ merchant: '', amount: '', currency: '', date: '' })
+        setStep(route === 'manual' ? 'closed' : 'receipt')
+      }}>Back</Button>
+    </div> : <>
+      {rechecking && <p role="status">Checking your saved session.</p>}
+      <div data-eden-capture data-state="open" hidden={rechecking}>
+        <ReceiptCaptureForm localOnly rechecking={rechecking} onDirtyChange={ignoreDirty} onCancel={() => setStep('closed')} onManual={() => setStep('manual')} />
+      </div>
+    </>}
   </main>
 }

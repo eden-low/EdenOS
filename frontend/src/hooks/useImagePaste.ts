@@ -40,7 +40,7 @@ async function verifyImage(blob: Blob, signal: AbortSignal): Promise<Blob> {
   return prepared
 }
 
-export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: string) => void, onStart?: () => void) {
+export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: string) => void, onStart?: () => void, enabled = true) {
   const callbacks = useRef({ onImage, onError, onStart })
   useLayoutEffect(() => { callbacks.current = { onImage, onError, onStart } })
   const generation = useRef(0)
@@ -102,6 +102,7 @@ export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: 
   }
 
   useEffect(() => {
+    if (!enabled) return
     function paste(event: ClipboardEvent) {
       const data = event.clipboardData
       const blob = Array.from(data?.items ?? []).find((item) => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile()
@@ -120,8 +121,10 @@ export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: 
       void accept(blob, request)
     }
     document.addEventListener('paste', paste)
-    return () => { generation.current += 1; decoding.current?.abort(); document.removeEventListener('paste', paste) }
-  }, [])
+    return () => document.removeEventListener('paste', paste)
+  }, [enabled])
+
+  useLayoutEffect(() => () => { generation.current += 1; decoding.current?.abort() }, [])
 
   return { pasteImage, cancelPaste, pasting }
 }

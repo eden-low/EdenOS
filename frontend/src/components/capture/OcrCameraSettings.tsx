@@ -37,13 +37,18 @@ export function OcrCameraSettings({ embedded = false, offline = false }: { embed
       const job = new AbortController()
       access.current = job
       setNotice('Checking Google account access without an image…')
-      const allowed = await checkReceiptAccess(session.uid, job.signal)
+      let trialMessage = ''
+      const allowed = await checkReceiptAccess(session.uid, job.signal, update => {
+        if (!stagingBuildInfo) return
+        if (update.trial === 'expired') trialMessage = 'Trial expired'
+        if (update.trial === 'used') trialMessage = 'Trial already used'
+      })
       if (job.signal.aborted) return
       if (!allowed) {
-        setNotice('Cloud access could not be verified. Your reading preference is unchanged.')
+        setNotice(trialMessage || 'Cloud access could not be verified. Your reading preference is unchanged.')
         return
       }
-      setNotice('')
+      setNotice(stagingBuildInfo ? 'Eligibility verified' : '')
     }
     if (!setRoute(next)) setNotice('This browser could not save your preference.')
   }
@@ -157,7 +162,7 @@ export function EnhancedResources({ inline = false, smart, retryPhoto = false, a
     </p>}
     {!status && <p role="status">Checking this device…</p>}
     {status?.state === 'ready' && <p role="status">{inline
-      ? 'Enhanced is ready. Tap Read On Device to try this photo again.'
+      ? 'Enhanced is ready. You can read this photo again on this device.'
       : 'Ready on this device. The Enhanced files are available offline.'}</p>}
     {status?.state === 'unavailable' && <p role="status">Enhanced is unavailable here. Reopen Eden OS after the app update finishes, or use Lightweight or Manual.</p>}
     {status?.state === 'missing' && progress === null && <>
