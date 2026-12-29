@@ -95,7 +95,7 @@ export async function requestImageAi(operation: string, image: Blob,
       if (controller.signal.aborted) throw new DOMException('Image request interrupted', 'AbortError')
       const body = new FormData(); body.append('image', image, operation)
       // Calling fetch alone does not prove that any bytes reached the server.
-      if (stagingBuildInfo && operation === 'receipt-ocr') observe?.({ sent: null })
+      if (operation === 'receipt-ocr') observe?.({ sent: null })
       const response = await fetch(`/.netlify/functions/${operation}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
           ...(stagingBuildInfo ? trialHeaders() : {}) },

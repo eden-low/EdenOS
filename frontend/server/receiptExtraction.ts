@@ -1,7 +1,6 @@
 import { mayFallback, type ImageExecution, type ModelCallOptions } from './imageAiExecution'
-import { detectCurrency, amountFromEvidence } from '../src/domain/currencyConversion'
+import { assessReceipt, ordinaryExpense, platformHeading, type ReceiptDecision } from '../shared/receiptDecision'
 import { combineLocalDateTime } from '../src/lib/date'
-import { parseRinggitToSen } from '../src/lib/format'
 import type { ReceiptExtractionResponse } from '../src/types/receipt'
 import type { ExpenseCategory } from '../src/types/records'
 import { receiptCategory } from './receiptCategory'
@@ -16,6 +15,7 @@ export interface ReceiptExtractionProvider {
 }
 
 export interface ValidatedReceiptExtraction {
+  decision?: ReceiptDecision
   currency?: string
   originalAmount?: string
   merchant: string | null
@@ -35,19 +35,11 @@ const blank: ValidatedReceiptExtraction = {
 }
 
 const genericMerchant = /^(?:receipt|tax invoice|invoice|thank you|total|grand total)$/i
-const evidenceAmount = /(?:RM\s*)?(\d[\d,]*(?:\.\d{1,2})?)/gi
 
 function validDate(value: string): boolean {
   return combineLocalDateTime(value, '12:00') !== null
 }
 
-function evidenceMatches(evidence: string, amountSen: number): boolean {
-  if (/\b(?:subtotal|tax|sst|change|cash|discount)\b/i.test(evidence)) return false
-  const matches = [...evidence.matchAll(evidenceAmount)]
-    .map((match) => parseRinggitToSen(match[1].replaceAll(',', '')))
-    .filter((amount): amount is number => amount !== null)
-  return matches.length === 0 || (matches.length === 1 && matches[0] === amountSen)
-}
 
 export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtraction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...blank }
@@ -91,20 +83,16 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
     amountSen = fields.amountSen
   } else schemaValid = false
 
-  let amountIssue: 'missing' | 'ambiguous' | null = ambiguous ? 'ambiguous' : 'missing'
-  if (amountSen !== null && !ambiguous) {
-    if (typeof fields.amountEvidence === 'string' &&
-        !evidenceMatches(fields.amountEvidence, amountSen)) {
-      amountSen = null
-      amountIssue = 'ambiguous'
-      schemaValid = false
-    } else amountIssue = null
-  } else amountSen = null
-
-  const currency = typeof fields.amountEvidence === 'string' ? detectCurrency(fields.amountEvidence) : null
-  const originalAmount = currency && currency !== 'MYR' && !ambiguous && typeof fields.amountEvidence === 'string'
-    ? amountFromEvidence(fields.amountEvidence) : undefined
-  return { ...(currency ? { currency } : {}), ...(originalAmount ? { originalAmount } : {}), merchant, amountSen, receiptDate, category, amountIssue,
+  const line = typeof fields.amountEvidence === 'string' && fields.amountEvidence.length <= 120 ? fields.amountEvidence : ''
+  const context = [purchaseContext, typeof fields.dateEvidence === 'string' && fields.dateEvidence.length <= 120
+    ? fields.dateEvidence : null].filter(Boolean).join('\n')
+  const { decision, currency, digits } = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid)
+  if (merchant && platformHeading.test(merchant)) merchant = null
+  if (!ordinaryExpense(decision, amountSen)) amountSen = null
+  const amountIssue = amountSen ? null : decision.evidence === 'missing' ? 'missing' : 'ambiguous'
+  const originalAmount = amountSen && currency && currency !== 'MYR' ? digits : undefined
+  return { decision, ...(currency ? { currency } : {}), ...(originalAmount ? { originalAmount } : {}), merchant, amountSen, receiptDate,
+    category: decision.direction === 'expense' || decision.direction === 'unknown' ? category : null, amountIssue,
     usableAmount: amountSen !== null && schemaValid, schemaValid }
 }
 
@@ -134,10 +122,10 @@ export async function extractSingleReceipt(
   const value = await execution.attempt(model, (options) => provider.extract(input, model, options))
   const result = validateReceiptExtraction(value)
   // SDK 已返回但正文损坏时，按已知结束结算，不把截断内容预填或误判为供应商仍在执行。
-  if (!result.schemaValid || (!result.merchant && !result.amountSen && !result.receiptDate)) {
+  if (!result.merchant && !result.amountSen && !result.receiptDate && !result.decision?.reviewSen) {
     throw new ReceiptExtractionUnavailableError()
   }
-  return normalized(result, false)
+  return { ...normalized(result, false), decision: result.decision }
 }
 
 export async function extractReceipt(

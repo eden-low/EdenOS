@@ -29,7 +29,7 @@ window.fetch = async (input, options) => {
     await new Promise(resolve => setTimeout(resolve, scenario === 'late' ? 28500 : 550))
     if (scenario === 'success' || scenario === 'late') {
       return Response.json({ merchant: 'Larch Cafe', amountSen: 1850, currency: 'MYR', category: 'food',
-        receiptDate: '2026-12-05', amountIssue: null, fallbackUsed: false })
+        receiptDate: '2026-12-05', decision: { direction: 'expense', status: 'paid', platform: 'Unknown', service: 'Retail', evidence: 'matched', reviewSen: 1850 }, amountIssue: null, fallbackUsed: false })
     }
     return Response.json({ code: scenario }, { status: scenario === 'ai-timeout' ? 504 : 429,
       headers: scenario === 'ai-busy' ? { 'Retry-After': '300', 'X-Image-AI-Request-State': 'unknown' } : {} })

@@ -286,6 +286,40 @@ function sideEffects(state, uploads, samples, local) {
   return !c.invalid && !c.external && !c.records && !c.storage && state.storageUnchanged && c.samples === samples &&
     c.sends === uploads && c.checks === uploads && c.consent === uploads && c.local === local
 }
+async function separateReview(device) {
+  const id = device + '-refund'
+  await openPicker(device, '')
+  await selectReceipt()
+  await evaluate('lab.reply = "refund"')
+  await button(labels.cloud)
+  await wait('lab.release && lab.inspect().waiting', 'mock refund response')
+  await evaluate('lab.release()')
+  const panel = 'document.querySelector("section[aria-label=\\"Separate transaction review\\"]")'
+  await wait(panel + '?.innerText.includes("Refund")', 'isolated review')
+  await evaluate(panel + '.scrollIntoView({block:"center",behavior:"instant"})')
+  await shot(id)
+  const input = panel + '?.querySelector("input")'
+  assert.equal(await evaluate(input + '?.value'), '14.70')
+  assert(!await evaluate('document.querySelector("#expense-amount") || lab.button("Review Expense")'))
+  await evaluate('((el)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"19.87");el.dispatchEvent(new Event("input",{bubbles:true}))})(' + input + ')')
+  await wait(input + '?.value==="19.87"', 'review correction')
+  await evaluate('lab.event("blur"); lab.event("hidden")')
+  await wait('!' + panel, 'review hidden')
+  await evaluate('lab.event("visible",lab.threshold+1); lab.event("focus")')
+  await wait('lab.inspect().locked && lab.inspect().unlockAction', 'review PIN')
+  await button('Unlock financial values')
+  await wait('document.querySelector("#privacy-unlock-pin")', 'review PIN dialog')
+  await evaluate('lab.fillPin()')
+  await button('Unlock')
+  await wait(input + '?.value==="19.87"', 'restored review correction')
+  await button('Discard check')
+  await wait('!' + panel, 'review cleared')
+  const final = await inspect()
+  assert(sideEffects(final, 1, 0, 0) && !final.urls && !final.previewMounted)
+  results.push({id, failed: [], final})
+  console.log(id, 'ok')
+}
+
 async function extra(device, kind) {
   const id = [device, 'recognition', kind].join('-')
   const checks = {}
@@ -491,6 +525,7 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
         break
       }
       if (!baseline) {
+        await separateReview(device)
         const routes = ['manual', 'local-only', 'smart-enhance']
         if (!staging) routes.push('smart-cloud', 'smart-switch')
         for (const route of routes) await routing(device, route)

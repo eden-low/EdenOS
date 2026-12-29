@@ -35,7 +35,7 @@ const namedServices: readonly [Service, RegExp, ExpenseCategory?][] = [
   ['grabfood', /\bgrab\s*food\b|food\s+delivery/iu, 'food'],
   ['grabcar', /\bgrab\s*car\b|\bride\s+(?:fare|summary)\b/iu, 'transport'],
   ['grabexpress', /\bgrab\s*express\b|courier\s+delivery/iu, 'transport'],
-  ['grabmart', /\bgrab\s*mart\b|mart\s+delivery/iu, 'shopping'],
+  ['grabmart', /\bgrab\s*mart\b|mart\s+delivery/iu],
   ['tng-parking', /\bparking\b|tempat letak kereta/iu, 'transport'],
   ['tng-toll', /\btoll\b|lebuh raya/iu, 'transport'],
 ]
@@ -140,12 +140,12 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
     const matches = namedServices.filter(([service, pattern]) => service.startsWith(platform) && pattern.test(text))
     if (matches.length === 1) [service, , category] = matches[0]
     else if (matches.length === 0 && platform === 'tng' && /\b(?:merchant payment|paid to|payment completed)\b|支付给|支付給/iu.test(text)) service = 'tng-payment'
-    else if (platform === 'shopee' && /\b(?:order payment|order details|order completed)\b/iu.test(text)) { service = 'shopee-shopping'; category = 'shopping' }
+    else if (platform === 'shopee' && /\b(?:order payment|order details|order completed)\b/iu.test(text)) { service = 'shopee-shopping'; if (!/\bshopee\s*pay\b/i.test(text)) category = 'shopping' }
     else if (platform === 'shopee' && /\bshopeepay\b/i.test(headings)) service = 'shopeepay'
-    else if (platform === 'shopee' && /\b(?:order|shopping|seller|purchase)\b/i.test(text)) { service = 'shopee-shopping'; category = 'shopping' }
+    else if (platform === 'shopee' && /\b(?:order|shopping|seller|purchase)\b/i.test(text)) { service = 'shopee-shopping'; if (!/\bshopee\s*pay\b/i.test(text)) category = 'shopping' }
     else if (platform === 'duitnow' && /\bpayment\s+(?:successful|completed|confirmed)\b/iu.test(text)) service = 'duitnow-payment'
     else if (layout) service = 'retail'
-    else if (platform === 'receipt' && /\b(?:total(?:\s+paid)?|amount\s+paid|jumlah\s+bayar)\b|应付金额|总额|總額/iu.test(text) &&
+    else if (platform === 'receipt' && /\b(?:total(?:\s+paid)?|amount\s+paid|jumlah\s+bayar)\b|应付金额|实付金额|實付金額|合计|合計|总额|總額/iu.test(text) &&
       !/\border draft\b/iu.test(text)) service = 'retail'
   }
   // 收付款对手与商户分开。双方标签冲突时留空。
@@ -161,6 +161,12 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
     category = layout?.kind === 'retail' && /\b(?:minimart|mini mart|convenience store)\b/iu.test(merchant.value) ? 'shopping' :
       categoryFor.find(([, pattern]) => pattern.test(merchant.value!))?.[0]
   }
+  if (direction === 'expense' && (service === 'grabmart' || /\bshopee\s*pay\b/i.test(text))) {
+    if (/\b(?:headphones|electronics|clothing|shoes|apparel)\b/i.test(text)) category = 'shopping'
+    else if (/\b(?:groceries|grocery|fresh produce|bakery)\b/i.test(text)) category = 'food'
+    else if (service === 'grabmart') category ??= 'food'
+  }
+  if (merchant?.value && appleServices.test(merchant.value)) category = undefined
   const paymentMethod = /\bspaylater\b/i.test(text) ? 'pay-later' :
     /\bduitnow\b/i.test(text) ? 'duitnow' :
     /\b(?:card|visa|mastercard)\b/i.test(text) ? 'card' :

@@ -17,6 +17,10 @@ export function paymentMoney(text: string): PaymentMoney | null {
     .replace(/(?<=\d)([.,])\s+(?=\d{2}(?:\s|$))/gu, '$1')
   const match = /^\s*[:：]?\s*([+-])?\s*([A-Z]{2,3})?\s*([+-])?\s*(\d{1,3}(?:[.,]\d{3})+[.,]\d{2}|\d{1,7}[.,]\d{2})\s*([A-Z]{2,3})?\s*$/i.exec(formatted)
   if (!match || (match[1] && match[3]) || (match[2] && match[5])) return null
+  // A grouped amount must use a consistent thousands separator distinct from the decimal mark.
+  const separators = match[4].match(/[.,]/g) ?? []
+  if (separators.length > 1 && (separators[0] === separators.at(-1) ||
+    separators.slice(0, -1).some(mark => mark !== separators[0]))) return null
   const unit = (match[2] || match[5] || '').toUpperCase()
   if (!currencyCode.test(unit)) return null
   const currency = unit === 'RM' ? 'MYR' : unit === 'RMB' ? 'CNY' : unit
@@ -194,6 +198,15 @@ function signedWalletAmounts(lines: OcrLine[], context: TransactionContext, stat
 }
 
 export function paymentCandidates(lines: OcrLine[], context: TransactionContext, status: PaymentStatus) {
+  // Normalize a single printed row only. Never join unrelated columns by proximity alone.
+  lines = lines.map(line => {
+    const text = line.text.replace(/^(?:合计|合計|实付金额|實付金額)\s+TOTAL(?=\s|:)/iu, 'TOTAL')
+      .replace(/^TOTAL\s+(?:合计|合計|实付金额|實付金額)(?=\s|:)/iu, 'TOTAL')
+      .replace(/^(TOTAL|GRAND TOTAL|AMOUNT PAID|合计|合計|实付金额|實付金額)\s*\|\s*/iu, '$1 ')
+    const split = /^(.+?)\s*\|\s*(TOTAL|GRAND TOTAL|AMOUNT PAID|合计|合計|实付金额|實付金額)$/iu.exec(text)
+    if (split && paymentMoney(split[1])) return { ...line, text: split[2] + ' ' + split[1] }
+    return text === line.text ? line : { ...line, text }
+  })
   const wallet = signedWalletAmounts(lines, context, status)
   if (context.electronicPayment) {
     const labeled = lines.flatMap((line, index) => {

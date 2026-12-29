@@ -10,7 +10,10 @@ import { ReceiptCaptureForm } from './ReceiptCaptureForm'
 import { PrivacyLockContext, unlockedPrivacyLock } from '../../privacy/privacyLockContext'
 
 const { readReceiptImage } = vi.hoisted(() => ({
-  readReceiptImage: vi.fn(async () => ({ title: 'SHOP', amountSen: 123 })),
+  readReceiptImage: vi.fn(async (): Promise<import('../../types/receipt').ReceiptCandidate> => ({
+    title: 'SHOP', amountSen: 123, currency: 'MYR',
+    decision: { direction: 'expense', status: 'paid', platform: 'Unknown', service: 'Retail', evidence: 'matched', reviewSen: 123 },
+  })),
 }))
 vi.mock('../../services/receiptOcrService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../services/receiptOcrService')>(), readReceiptImage,
@@ -302,9 +305,12 @@ describe('hybrid receipt routing', () => {
     await waitFor(() => expect(readReceiptImage).toHaveBeenCalledOnce())
     click('Use device now')
     await screen.findByText(/Amount needs confirmation/)
-    click('Review Expense')
+    click('Check details')
+    fireEvent.change(screen.getByLabelText('Amount to check'), { target: { value: '19.87' } })
     await act(async () => finish({ title: 'LATE', amountSen: 1 }))
-    expect(onContinue).toHaveBeenCalledExactlyOnceWith(partial.candidate, 'device', expect.objectContaining({ engine: 'tess', takeover: 'user' }))
+    expect(screen.getByLabelText('Amount to check').getAttribute('value')).toBe('19.87')
+    expect(screen.getByLabelText('Merchant').getAttribute('value')).toBe('SHOP')
+    expect(onContinue).not.toHaveBeenCalled()
   })
 
   it('allows takeover before eligibility completes without sending or accepting a later approval', async () => {
@@ -334,7 +340,7 @@ describe('hybrid receipt routing', () => {
     await screen.findByText(/Amount needs confirmation/)
     await chooseImage()
     click('Try Gemini')
-    await screen.findByText(/Waiting for Gemini/)
+    await screen.findByText(/Preparing cloud request/)
     click('Use device now')
     await act(async () => finish({ title: 'LATE', amountSen: 1 }))
     expect(screen.getByText(/Amount needs confirmation/)).toBeTruthy()
@@ -349,7 +355,7 @@ describe('hybrid receipt routing', () => {
     const { rerender, onContinue, onManual, onDirtyChange } = renderForm('cloud-first')
     await chooseImage()
     click('Recognize Receipt')
-    await screen.findByText(/Waiting for Gemini/)
+    await screen.findByText(/Preparing cloud request/)
     if (action === 'switch account') {
       rerender(<FirebaseAuthContext.Provider value={{ ...account, uid: 'next' }}>
         <ReceiptCaptureForm onContinue={onContinue} onCancel={vi.fn()} onManual={onManual} onDirtyChange={onDirtyChange} />
@@ -369,7 +375,7 @@ describe('hybrid receipt routing', () => {
     renderForm('cloud-first')
     await chooseImage()
     click('Recognize Receipt')
-    await screen.findByText(/Waiting for Gemini/)
+    await screen.findByText(/Preparing cloud request/)
     for (const route of ['local-only', 'cloud-first']) {
       localStorage.setItem(routeKey, route)
       act(() => { window.dispatchEvent(new Event('storage')) })

@@ -48,15 +48,15 @@ export { receiptSelectionKey } from './receiptSelectionKey'
 export function requiresSeparateReview(read: LocalReceipt) {
   const electronicConflict = read.diagnostics?.electronicDocument &&
     (read.diagnostics.withheldReason === 'arithmetic-or-amount-conflict' || read.diagnostics.withheldReason === 'engine-conflict')
-  return Boolean(read.engineDisagreement || read.context.directionAmbiguous ||
+  return Boolean(read.paymentConflict || read.engineDisagreement || read.context.directionAmbiguous ||
     read.settlementStatus === 'pending' || read.settlementStatus === 'failed' || read.settlementNeedsReview || electronicConflict ||
     read.diagnostics?.withheldReason === 'date-missing' || read.diagnostics?.withheldReason === 'risk-blocked' ||
-    !['expense', 'unknown'].includes(read.context.direction))
+    read.context.direction !== 'expense')
 }
 
 export function readyForReceiptReview(read: LocalReceipt) {
   return !requiresSeparateReview(read) && read.context.direction === 'expense' &&
-    !read.needsEnhancement && !read.paymentConflict && !read.diagnostics?.withheldReason &&
+    read.confirmedAmount && !read.candidate.amountIssue && !read.needsEnhancement && !read.paymentConflict && !read.diagnostics?.withheldReason &&
     Boolean(read.candidate.title && read.candidate.occurredAt && read.candidate.category &&
       (read.candidate.amountSen || read.candidate.originalAmount)) && enhancementReasons(read).length === 0
 }

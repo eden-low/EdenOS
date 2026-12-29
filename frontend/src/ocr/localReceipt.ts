@@ -1,3 +1,4 @@
+import { paymentRisks } from '../../shared/receiptDecision'
 import { PaddleStageError, type PaddleFailureDiagnostic } from './paddleWorkerClient.mjs'
 import { enhancementReasons, localErrorStage, preparedPaddle, type LocalErrorStage, type LocalFallback } from './localReceiptMode'
 import { ocrAssetBase } from './ocrAssetBase'
@@ -66,10 +67,17 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   const retail = layout ? retailSettlement(lines, layout, threshold) : undefined
   if (retail?.method) context.paymentMethod = retail.method
   const state = paymentStatus(lines, context)
+  // Supplement layout-specific rules for explicit transaction headings only.
+  // Footer policies, change/tender lines and loyalty balances are not transaction headings.
+  const captions = lines.filter(line => !/refund policy|return policy|no refunds?|non.refundable|cash received|退货政策|退貨政策/iu.test(line.text))
+    .map(line => line.text).filter(text => !/^(?:failed|失败|失敗)$/iu.test(text) && /^(?:(?:payment|order|transaction|status|duitnow|grab)\s*[:：]?\s*)?(?:reversal|reversed|refund(?:ed)?|transfer|top[ -]?up|repayment|income|salary|cancelled|canceled|pending|failed|not paid|unpaid)\b|^(?:支付|交易|订单|訂單)?(?:待支付|待付款|失败|失敗|已取消|取消|冲正|沖正|退款|转账|轉帳|充值|还款|還款|收入)/iu.test(text))
+  const risk = paymentRisks(captions.join('\n'))
+  const riskBlocked = risk.direction !== undefined && ['expense', 'unknown'].includes(context.direction)
   const posBlocked = layout?.kind === 'pos' && (['void','reversal','declined'].includes(layout.operation) ||
     lines.some(line => line.score >= .83 && /^response code\s*[:：]?\s*(?!00\b)\d{2}\b/iu.test(line.text)))
-  const settlementStatus = posBlocked ? 'failed' : state.status
-  const settlementUncertain = state.uncertain
+  const settlementStatus = posBlocked || risk.status === 'cancelled' || risk.status === 'failed' ? 'failed' :
+    risk.status === 'pending' ? 'pending' : state.status
+  const settlementUncertain = state.uncertain || riskBlocked
   const blocked = settlementStatus === 'failed' || settlementStatus === 'pending' || settlementUncertain
   const candidates = retail?.candidates ?? paymentCandidates(lines, context, settlementStatus)
   const winner = candidates.filter(item => item.result).sort((a, b) => b.confidence - a.confidence)[0]
@@ -77,7 +85,8 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   const values = candidates.flatMap(item => item.result ? [item.result] : [])
   const dispute = Boolean(retail?.conflict) || values.some((first, i) => values.slice(i + 1).some(second => moneyDisagrees(first, second)))
   const conflict = dispute || candidates.some(item => !item.result)
-  const signConflict = value?.sign === 'plus' && (context.direction === 'expense' || context.transferSide === 'outgoing') ||
+  const signConflict = value?.sign === 'minus' && context.direction === 'expense' && settlementStatus !== 'completed' ||
+    value?.sign === 'plus' && (context.direction === 'expense' || context.transferSide === 'outgoing') ||
     value?.sign === 'minus' && (['refund', 'income'].includes(context.direction) || context.transferSide === 'incoming')
   const [date, receiptTime] = dateFrom(lines, layout?.kind === 'pos') ?? []
   const adjustment = (pattern: RegExp, deduction = false) => {
@@ -133,7 +142,7 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
     occurredAt: date ? combineLocalDateTime(date, receiptTime ?? toLocalTimeInput(new Date())) ?? undefined : undefined,
   }
   return {
-    engine, context, candidate, receiptDate: date, receiptTime, diagnostics, reviewAmount, confidence: winner?.confidence ?? 0, crossChecked: false,
+    engine, context, candidate, risk, receiptDate: date, receiptTime, diagnostics, reviewAmount, confidence: winner?.confidence ?? 0, crossChecked: false,
     settlementStatus, settlementNeedsReview, settlementUncertain, explicitPaymentEvidence,
     paymentConflict: dispute || arithmeticConflict || signConflict,
     amountEvidence: value && winner.confidence >= threshold ? value : undefined,

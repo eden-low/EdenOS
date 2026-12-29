@@ -91,7 +91,7 @@ window.fetch=async (url,options)=>{
   window.imageAiTest.code='success'
  }
  if(window.imageAiTest.code==='success'){
-  const receipt={merchant:'Synthetic Cafe',amountSen:${trial ? 1470 : 1270},currency:'MYR',receiptDate:'${trial ? '2026-12-18' : '2026-12-10'}',category:'food',amountIssue:null,fallbackUsed:false}
+  const receipt={merchant:'Synthetic Cafe',amountSen:${trial ? 1470 : 1270},currency:'MYR',receiptDate:'${trial ? '2026-12-18' : '2026-12-10'}',category:'food',decision: { direction: 'expense', status: 'paid', platform: 'Unknown', service: 'Retail', evidence: 'matched', reviewSen: ${trial ? 1470 : 1270} }, amountIssue: null,fallbackUsed:false}
   const fitness={activity:'Running',durationSeconds:1800,distanceMetres:5000,workoutDate:'2026-12-10',workoutTime:'10:00',reportedActiveCaloriesKcal:300,reportedTotalCaloriesKcal:null,reportedAverageHeartRateBpm:null,reportedSteps:null,stepsScope:'none',metricsSource:'Apple Fitness',multipleWorkouts:false,uncertain:false}
   const batch={rows:[{date:'2026-12-10',time:'10:00',description:'Synthetic Lunch',amountSen:1400,amountSign:'negative',currency:'MYR',sourceText:'-RM14.00',transactionKind:'payment',dateInferred:false,uncertain:false,issues:[]}],totalVisibleRows:1,partial:false,issues:[]}
   return new Response(JSON.stringify(String(url).endsWith('receipt-ocr')?receipt:String(url).endsWith('fitness-screenshot')?fitness:batch),{status:200,headers})

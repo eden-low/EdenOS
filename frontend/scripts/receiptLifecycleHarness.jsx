@@ -107,10 +107,15 @@ window.fetch = async (url, init = {}) => {
     'X-EdenOS-Admission': lab.reply === 'rejected' ? 'rejected' : 'accepted',
     'X-EdenOS-Correlation': lab.reply === 'invalid-id' ? 'never-show-test-canary' : correlation,
   } }
+  if (lab.reply === 'refund') return Response.json({
+    merchant: 'Synthetic Cafe', amountSen: null, currency: 'MYR', receiptDate: '2026-12-18',
+    category: null, amountIssue: 'ambiguous', fallbackUsed: false,
+    decision: { direction: 'refund', status: 'unknown', platform: 'Grab', service: 'GrabFood', evidence: 'unsafe', reviewSen: 1470 },
+  }, response)
   if (lab.reply === 'rejected') return Response.json({ code: 'ai-forbidden' }, { ...response, status: 403 })
   return Response.json({
     merchant: 'Synthetic Cafe', amountSen: 1470, currency: 'MYR', receiptDate: '2026-12-18',
-    category: 'food', amountIssue: null, fallbackUsed: false,
+    category: 'food', decision: { direction: 'expense', status: 'paid', platform: 'Unknown', service: 'Retail', evidence: 'matched', reviewSen: 1470 }, amountIssue: null, fallbackUsed: false,
   }, response)
 }
 lab.localRead = async strength => {
