@@ -35,12 +35,21 @@ const blank: ValidatedReceiptExtraction = {
   amountIssue: 'missing', usableAmount: false, schemaValid: false,
 }
 
-const genericMerchant = /^(?:receipt|tax invoice|invoice|thank you|total|grand total)$/i
+const genericMerchant = /^(?:receipt|tax invoice|invoice|thank you|total|grand total|unknown|unavailable|unknown merchant|n\/?a|merchant|商户|商戶|未知)$/i
 
 function validDate(value: string): boolean {
   return combineLocalDateTime(value, '12:00') !== null
 }
 
+
+// Only compare complete printed dates. Never invent one from an order number or a partial day.
+function contradictsDate(date: string, evidence: string) {
+  const value = evidence.normalize('NFKC')
+  const iso = /(?:^|[^\d])(20\d\d)[-/.年](\d{1,2})[-/.月](\d{1,2})(?!\d)/u.exec(value)
+  const local = /(?:^|[^\d])(\d{1,2})[-/.](\d{1,2})[-/.](20\d\d)(?!\d)/u.exec(value)
+  const parts = iso ? iso.slice(1) : local && [local[3], local[2], local[1]]
+  return parts && parts.map(v => v.padStart(2, '0')).join('-') !== date
+}
 
 export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtraction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...blank }
@@ -56,12 +65,15 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
     else if (trimmed && !genericMerchant.test(trimmed)) merchant = trimmed
   } else schemaValid = false
 
+  let dateIssue = false
   let receiptDate: string | null = null
   if (fields.receiptDate === null) {
     // The form supplies its normal local date default.
   } else if (typeof fields.receiptDate === 'string' && validDate(fields.receiptDate)) {
-    receiptDate = fields.receiptDate
-  } else schemaValid = false
+    if (typeof fields.dateEvidence === 'string' && fields.dateEvidence.length <= 120 &&
+      contradictsDate(fields.receiptDate, fields.dateEvidence)) dateIssue = true
+    else receiptDate = fields.receiptDate
+  } else dateIssue = true
 
   const purchaseContext = fields.purchaseContext === null || fields.purchaseContext === undefined
     ? null : typeof fields.purchaseContext === 'string' && fields.purchaseContext.length <= 120
@@ -70,7 +82,7 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
   const category = receiptCategory(merchant, purchaseContext, fields.category)
 
   if (fields.dateEvidence !== null &&
-      (typeof fields.dateEvidence !== 'string' || fields.dateEvidence.length > 120)) schemaValid = false
+      (typeof fields.dateEvidence !== 'string' || fields.dateEvidence.length > 120)) dateIssue = true
   if (fields.amountEvidence !== null &&
       (typeof fields.amountEvidence !== 'string' || fields.amountEvidence.length > 120)) schemaValid = false
 
@@ -88,6 +100,11 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
   const context = [purchaseContext, typeof fields.dateEvidence === 'string' && fields.dateEvidence.length <= 120
     ? fields.dateEvidence : null].filter(Boolean).join('\n')
   const assessment = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid)
+  if (dateIssue) {
+    schemaValid = false
+    if (assessment.decision.reviewSen) assessment.decision.evidence = 'review'
+    assessment.manualConfirmationRequired = false
+  }
   const { decision, currency, digits, modelCurrencyPresent, finalAmountEvidencePresent, directionConflict,
     currencyConflict, manualConfirmationRequired } = assessment
   const modelAmountPresent = fields.amountSen != null

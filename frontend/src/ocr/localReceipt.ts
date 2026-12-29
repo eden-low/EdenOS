@@ -71,6 +71,9 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   // Footer policies, change/tender lines and loyalty balances are not transaction headings.
   const captions = lines.filter(line => !/refund policy|return policy|no refunds?|non.refundable|cash received|退货政策|退貨政策/iu.test(line.text))
     .map(line => line.text).filter(text => !/^(?:failed|失败|失敗)$/iu.test(text) && /^(?:(?:payment|order|transaction|status|duitnow|grab)\s*[:：]?\s*)?(?:reversal|reversed|refund(?:ed)?|transfer|top[ -]?up|repayment|income|salary|cancelled|canceled|pending|failed|not paid|unpaid)\b|^(?:支付|交易|订单|訂單)?(?:待支付|待付款|失败|失敗|已取消|取消|冲正|沖正|退款|转账|轉帳|充值|还款|還款|收入)/iu.test(text))
+  for (const { text } of lines) {
+    if (/^(?:(?:payment|transaction|order)(?: status)?\s*[:：]?\s*(?:not |in progress|processing|declined|unsuccessful|awaiting|unpaid|incomplete|rejected|cancel|pending|failed)|(?:支付|付款|交易|订单|訂單)(?:状态|狀態)?\s*[:：]?\s*(?:尚未|仍未|未|待|处理中|處理中|已取消|失败|失敗)|(?:尚未|仍未|未|等待)(?:付款|支付|扣款)|(?:[转轉][账帳帐]|汇款|匯款|退回款项|退回款項)|belum (?:di)?bayar|tidak berjaya)/iu.test(text)) captions.push(text)
+  }
   const risk = paymentRisks(captions.join('\n'))
   const riskBlocked = risk.direction !== undefined && ['expense', 'unknown'].includes(context.direction)
   const posBlocked = layout?.kind === 'pos' && (['void','reversal','declined'].includes(layout.operation) ||
@@ -120,6 +123,12 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   const reliableAmount = Boolean(value && value.amount > 0 && winner.confidence >= threshold &&
     !conflict && !arithmeticConflict && !context.directionAmbiguous && !blocked && !settlementNeedsReview && !signConflict &&
     (!context.electronicPayment || context.direction !== 'unknown'))
+  // A high-confidence order total is useful on the worksheet only. It does not prove payment.
+  const amountToVerify = value && winner.confidence >= threshold && !blocked && !conflict && !arithmeticConflict &&
+    !layout && !signConflict && value.sign === 'unknown' && value.amount > 0 && !context.directionAmbiguous &&
+    context.direction === 'expense' && settlementNeedsReview && settlementStatus === 'unknown' &&
+    /^(?:总价|總價|final amount|grand total|total|合计|合計)$/iu.test(winner.evidence) && !hasBalanceSummary(lines)
+    ? { amount: value.amount, currency: value.currency } : undefined
   const trusted = Boolean(reliableAmount && hasMerchant && date)
   const reviewAmount = !date && reliableAmount && value && context.direction === 'expense' ?
     { amount: value.amount, currency: value.currency } : undefined
@@ -136,13 +145,13 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
     engineAgreement: 'not-checked', withheldReason }
   const candidate: ReceiptCandidate = {
     title: context.merchant ?? '', category: context.category,
-    ...(trusted && value?.currency === 'MYR' ? { amountSen: value.amount, currency: 'MYR' } :
+    ...(trusted && value?.currency === 'MYR' ? { amountSen: context.direction === 'expense' ? value.amount : undefined, currency: 'MYR' } :
       trusted && value ? { currency: value.currency, originalAmount: (value.amount / 100).toFixed(2) } :
         { amountIssue: conflict || arithmeticConflict || context.directionAmbiguous || blocked || settlementNeedsReview || signConflict ? 'ambiguous' : 'missing' }),
     occurredAt: date ? combineLocalDateTime(date, receiptTime ?? toLocalTimeInput(new Date())) ?? undefined : undefined,
   }
   return {
-    engine, context, candidate, risk, receiptDate: date, receiptTime, diagnostics, reviewAmount, confidence: winner?.confidence ?? 0, crossChecked: false,
+    engine, context, candidate, risk, amountToVerify, receiptDate: date, receiptTime, diagnostics, reviewAmount, confidence: winner?.confidence ?? 0, crossChecked: false,
     settlementStatus, settlementNeedsReview, settlementUncertain, explicitPaymentEvidence,
     paymentConflict: dispute || arithmeticConflict || signConflict,
     amountEvidence: value && winner.confidence >= threshold ? value : undefined,
@@ -163,7 +172,7 @@ function withoutAmount(read: LocalReceipt, reason?: WithheldReason): LocalReceip
   const diagnostics = reason ? {...read.diagnostics, withheldReason: reason,
     arithmetic: reason === 'arithmetic-or-amount-conflict' ? 'conflict' as const : read.diagnostics.arithmetic,
     engineAgreement: reason === 'engine-conflict' ? 'conflict' as const : read.diagnostics.engineAgreement} : read.diagnostics
-  return { ...read, diagnostics, reviewAmount: undefined, confirmedAmount: undefined, amountNeedsReview: true, candidate: {
+  return { ...read, diagnostics, amountToVerify: undefined, reviewAmount: undefined, confirmedAmount: undefined, amountNeedsReview: true, candidate: {
     ...read.candidate, amountSen: undefined, currency: undefined, originalAmount: undefined, amountIssue: 'ambiguous',
   } }
 }
@@ -226,7 +235,11 @@ export function combineLocalReads(first: LocalReceipt, second: LocalReceipt, pol
   if (unresolvedSale && !provedSale) {
     const reason = crossAmountConflict ? 'engine-conflict' : evidenceConflicts ? 'arithmetic-or-amount-conflict' :
       chosen.diagnostics.withheldReason ?? 'payment-proof-missing'
-    return withoutAmount({ ...chosen, settlementNeedsReview: true }, reason)
+    const review = withoutAmount({ ...chosen, settlementNeedsReview: true }, reason)
+    if (!evidenceConflicts && !directionConflict && !dateDisagrees && (!comparableMerchants || matchingMerchant) &&
+      first.amountToVerify && second.amountToVerify && first.amountToVerify.amount === second.amountToVerify.amount &&
+      first.amountToVerify.currency === second.amountToVerify.currency) review.amountToVerify = first.amountToVerify
+    return review
   }
 
   // 分开选择服务与金额。保护退款/转账的判断不能跳过金额和货币冲突。
@@ -239,7 +252,8 @@ export function combineLocalReads(first: LocalReceipt, second: LocalReceipt, pol
         evidenceConflicts ? 'arithmetic-or-amount-conflict' : undefined)
   if (!chosen.confirmedAmount && amountSource && sameReceipt) return {
     ...chosen, confirmedAmount: amountSource.confirmedAmount, amountNeedsReview: false,
-    candidate: { ...chosen.candidate, amountSen: amountSource.candidate.amountSen, currency: amountSource.candidate.currency,
+    candidate: { ...chosen.candidate, amountSen: chosen.context.direction === 'expense' ? amountSource.candidate.amountSen : undefined,
+      currency: amountSource.candidate.currency,
       originalAmount: amountSource.candidate.originalAmount, amountIssue: undefined },
     settlementNeedsReview: amountSource.settlementNeedsReview, explicitPaymentEvidence: amountSource.explicitPaymentEvidence,
     amountEvidence: amountSource.amountEvidence, confidence: amountSource.confidence,

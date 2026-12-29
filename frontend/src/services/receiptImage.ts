@@ -36,9 +36,10 @@ export async function prepareReceiptImage(image: Blob): Promise<Blob> {
     throw new ReceiptImageInputError('invalid')
   }
 
+  let canvas: HTMLCanvasElement | undefined
   try {
     const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height))
-    const canvas = document.createElement('canvas')
+    canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(bitmap.width * scale))
     canvas.height = Math.max(1, Math.round(bitmap.height * scale))
     const context = canvas.getContext('2d')
@@ -53,6 +54,7 @@ export async function prepareReceiptImage(image: Blob): Promise<Blob> {
     }
     throw new ReceiptImageInputError('too-large')
   } finally {
+    if (canvas) canvas.width = canvas.height = 0
     bitmap.close()
   }
 }

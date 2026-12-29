@@ -1,3 +1,4 @@
+import { photoSize } from './photo'
 import { createWorker, PSM } from 'tesseract.js'
 import { ocrAssetBase } from './ocrAssetBase'
 import { regroup, type LocalEngine } from './geometry'
@@ -41,21 +42,19 @@ export async function openTesseract(signal: AbortSignal): Promise<LocalEngine> {
     return {
       async read(blob) {
         signal.throwIfAborted()
-        const image = await createImageBitmap(blob)
-        try {
-          signal.throwIfAborted()
-          const readSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)])
-          let data
-          try { ({ data } = await untilAbort(worker.recognize(blob, {}, { blocks: true }), readSignal)) }
-          catch (error) { if (readSignal.aborted) stop(); throw error }
-          signal.throwIfAborted()
-          return regroup((data.blocks ?? []).flatMap(block => block.paragraphs.flatMap(paragraph => paragraph.lines.map(line => ({
-            text: line.text, score: Math.min(line.confidence, ...line.words.map(word => word.confidence)) / 100,
-            words: line.words.map(word => ({ text: word.text, score: word.confidence / 100 })),
-            x: line.bbox.x0 / image.width, y: line.bbox.y0 / image.height,
-            w: (line.bbox.x1 - line.bbox.x0) / image.width, h: (line.bbox.y1 - line.bbox.y0) / image.height,
-          })))))
-        } finally { image.close() }
+        const image = await photoSize(blob)
+        signal.throwIfAborted()
+        const readSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)])
+        let data
+        try { ({ data } = await untilAbort(worker.recognize(blob, {}, { blocks: true }), readSignal)) }
+        catch (error) { if (readSignal.aborted) stop(); throw error }
+        signal.throwIfAborted()
+        return regroup((data.blocks ?? []).flatMap(block => block.paragraphs.flatMap(paragraph => paragraph.lines.map(line => ({
+          text: line.text, score: Math.min(line.confidence, ...line.words.map(word => word.confidence)) / 100,
+          words: line.words.map(word => ({ text: word.text, score: word.confidence / 100 })),
+          x: line.bbox.x0 / image.width, y: line.bbox.y0 / image.height,
+          w: (line.bbox.x1 - line.bbox.x0) / image.width, h: (line.bbox.y1 - line.bbox.y0) / image.height,
+        })))))
       },
       close,
     }

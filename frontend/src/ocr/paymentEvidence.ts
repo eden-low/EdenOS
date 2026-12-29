@@ -6,7 +6,7 @@ export type PaymentStatus = 'unknown' | 'completed' | 'pending' | 'failed'
 type Sign = 'plus' | 'minus' | 'unknown'
 export type PaymentMoney = { amount: number; currency: string; sign: Sign }
 
-const payableLabel = /^(?:FINAL\s+AMOUNT\s+CHARGED|AMOUNT\s+CHARGED|TOTAL\s+PRICE|GRAND\s+TOTAL|TOTAL\s+PAID|TOTAL\s+DUE|TOTAL|AMOUNT\s+PAID|PAID\s+AMOUNT|NET\s+PAYABLE|AMOUNT\s+DUE|TRANSFER\s+AMOUNT|REFUND\s+AMOUNT|REPAYMENT\s+AMOUNT|TOP[\s-]?UP\s+AMOUNT|JUMLAH\s+(?:DIBAYAR|BAYAR|BAYARAN|KESELURUHAN)|应付金额|應付金額|实际付款|實際付款|实付金额|實付金額|合计|合計|总额|總額|总价|總價)(?=$|[\s:：]|\d)/iu
+const payableLabel = /^(?:FINAL\s+AMOUNT(?:\s+(?:CHARGED|PAID))?|AMOUNT\s+CHARGED|TOTAL\s+PRICE|GRAND\s+TOTAL|TOTAL\s+PAID|TOTAL\s+DUE|TOTAL|AMOUNT\s+PAID|PAID\s+AMOUNT|NET\s+PAYABLE|AMOUNT\s+DUE|TRANSFER\s+AMOUNT|REFUND\s+AMOUNT|REPAYMENT\s+AMOUNT|TOP[\s-]?UP\s+AMOUNT|JUMLAH\s+(?:DIBAYAR|BAYAR|BAYARAN|KESELURUHAN)|应付金额|應付金額|实际付款|實際付款|已支付(?:金额|金額)?|已付(?:款)?|实付(?:金额)?|實付(?:金額)?|实际支付|實際支付|退款(?:金额|金額)|[转轉][账帳帐](?:金额|金額)|合计|合計|总额|總額|总价|總價)(?=$|[\s:：]|\d)/iu
 const currencyCode = /^(?:MYR|RM|SGD|USD|EUR|GBP|THB|CNY|RMB|HKD|AUD|IDR)$/i
 const currencyToken = /(?:^|[^\p{L}])(?:MYR|RM|SGD|USD|EUR|GBP|THB|CNY|RMB|HKD|AUD|IDR)(?=$|[^\p{L}])/iu
 const currencyFragment = /^(?:[+\-−]\s*)?(?:MYR|RM|SGD|USD|EUR|GBP|THB|CNY|RMB|HKD|AUD|IDR)(?:\s*[+\-−])?$/iu
@@ -45,10 +45,10 @@ const statusValue: Record<Exclude<PaymentStatus, 'unknown'>, RegExp> = {
 const standaloneHold = /^(?:CANCELLED|CANCELED|DIBATALKAN|UNPAID|NOT PAID|AWAITING PAYMENT|BELUM DIBAYAR|(?:付款|支付|交易)(?:失败|失敗)|未付款|尚未支付|已取消|待处理|待處理|处理中|處理中|退款中|等待付款)$/iu
 const standalonePaid = /^(?:已付款|已支付|(?:付款|支付|交易)成功)$/u
 const walletCaption = /^(?:(?:(?:ORDER\s+)?PAYMENT|TRANSFER)\s+DETAILS|DUITNOW\s+TRANSFER|MERCHANT\s+PAYMENT|支付详情|支付詳情|转账至|轉帳至)(?=$|[\s:：])/iu
-const electronicOrder = /^(?:ONLINE ORDER|ORDER (?:SUMMARY|DETAILS|DRAFT|PLACED|CREATED|SUCCESSFUL|SUCCESS|CONFIRMATION|CONFIRMED|COMPLETE(?:D)?)|(?:TAX\s+)?QUOTATION|PRO[ -]?FORMA(?: INVOICE)?|ESTIMATE|付款详情|订单(?:详情|成功|确认|完成|(?:已)?创建(?:成功)?|已下单)|訂單(?:詳情|成功|確認|完成|(?:已)?建立(?:成功)?|已下單))(?=$|[\s:：])/iu
-const quoteAmount = /^(?:TOTAL DUE|AMOUNT DUE|NET PAYABLE|TOTAL PRICE|应付金额|應付金額|总价|總價)$/iu
-const chargedAmount = /^(?:FINAL AMOUNT CHARGED|AMOUNT CHARGED|TOTAL PAID|AMOUNT PAID|PAID AMOUNT|JUMLAH DIBAYAR|实际付款|實際付款|实付金额|實付金額|signed wallet amount)$/iu
-const additionalCharge = /^(?:TOTAL CHARGED|CHARGED TO (?:CARD|VISA|MASTERCARD)|CHARGED AMOUNT|CARD CHARGED|JUMLAH TELAH DIBAYAR|TELAH DIBAYAR|实付|實付|实际支付|實際支付)(?=$|[\s:：]|[+\-−\d])/iu
+const electronicOrder = /^(?:DELIVERED|已配送|已送达|已送達|ONLINE ORDER|ORDER (?:SUMMARY|DETAILS|DRAFT|PLACED|CREATED|SUCCESSFUL|SUCCESS|CONFIRMATION|CONFIRMED|COMPLETE(?:D)?)|(?:TAX\s+)?QUOTATION|PRO[ -]?FORMA(?: INVOICE)?|ESTIMATE|付款详情|订单(?:详情|成功|确认|完成|(?:已)?创建(?:成功)?|已下单)|訂單(?:詳情|成功|確認|完成|(?:已)?建立(?:成功)?|已下單))(?=$|[\s:：])/iu
+const quoteAmount = /^(?:FINAL AMOUNT|TOTAL DUE|AMOUNT DUE|NET PAYABLE|TOTAL PRICE|应付金额|應付金額|总价|總價)$/iu
+const chargedAmount = /^(?:FINAL AMOUNT CHARGED|FINAL AMOUNT PAID|AMOUNT CHARGED|TOTAL PAID|AMOUNT PAID|PAID AMOUNT|JUMLAH DIBAYAR|实际付款|實際付款|已支付(?:金额|金額)?|已付(?:款)?|实付(?:金额)?|實付(?:金額)?|实际支付|實際支付|signed wallet amount)$/iu
+const additionalCharge = /^(?:TOTAL CHARGED|CHARGED TO (?:CARD|VISA|MASTERCARD)|CHARGED AMOUNT|CARD CHARGED|JUMLAH TELAH DIBAYAR|TELAH DIBAYAR|实付(?!金额)|實付(?!金額)|实际支付|實際支付)(?=$|[\s:：]|[+\-−\d])/iu
 const additionalAmount = /^(?:PAYMENT TOTAL|TRANSFERRED AMOUNT|AMOUNT TRANSFERRED|JUMLAH PINDAHAN|转账金额|轉帳金額|付款金额|付款金額|支付金额|支付金額)(?=$|[\s:：]|[+\-−\d])/iu
 const structuredHeading = /^(?:(?:ORDER\s+)?PAYMENT\s+(?:DETAILS?|RECEIPT)|(?:TRANSFER|TRANSACTION|PURCHASE|SUBSCRIPTION)\s+DETAILS?|(?:MERCHANT|QR)\s+PAYMENT|DUIT\s*NOW\s+TRANSFER|BUTIRAN\s+(?:PEMBAYARAN|PINDAHAN|TRANSAKSI)|(?:支付|付款|交易|转账|轉帳)(?:详情|詳情)|APPLE SERVICES)(?=$|[\s:：])/iu
 const quoteHeading = /^(?:(?:TAX\s+)?QUOTATION|PRO[ -]?FORMA(?: INVOICE)?|ESTIMATE|FARE ESTIMATE|PRICE QUOTE)(?=$|[\s:：])/iu
@@ -200,18 +200,29 @@ function signedWalletAmounts(lines: OcrLine[], context: TransactionContext, stat
 export function paymentCandidates(lines: OcrLine[], context: TransactionContext, status: PaymentStatus) {
   // Normalize a single printed row only. Never join unrelated columns by proximity alone.
   lines = lines.map(line => {
-    const text = line.text.replace(/^(?:合计|合計|实付金额|實付金額)\s+TOTAL(?=\s|:)/iu, 'TOTAL')
+    const text = line.text
+      .replace(/[实實]付金[额額]/gu, '实付金额')
+      .replace(/^(?:TOTAL PAID|AMOUNT PAID|FINAL AMOUNT|TOTAL)\s*(?:[|:：]\s*)?(实付(?:金额)?|實付(?:金額)?|已支付)(?=\s|[:：|])/iu, '$1')
+      .replace(/^(?:实付(?:金额)?|實付(?:金額)?|已支付)\s*[|:：]?\s*(TOTAL PAID|AMOUNT PAID|TOTAL)(?=\s|[:：|])/iu, 'AMOUNT PAID')
+      .replace(/^(?:合计|合計|实付金额|實付金額)\s+TOTAL(?=\s|:)/iu, 'TOTAL')
       .replace(/^TOTAL\s+(?:合计|合計|实付金额|實付金額)(?=\s|:)/iu, 'TOTAL')
-      .replace(/^(TOTAL|GRAND TOTAL|AMOUNT PAID|合计|合計|实付金额|實付金額)\s*\|\s*/iu, '$1 ')
-    const split = /^(.+?)\s*\|\s*(TOTAL|GRAND TOTAL|AMOUNT PAID|合计|合計|实付金额|實付金額)$/iu.exec(text)
+      .replace(/^(TOTAL|GRAND TOTAL|FINAL AMOUNT|AMOUNT PAID|TOTAL PAID|合计|合計|总价|總價|实付(?:金额)?|實付(?:金額)?|已支付)\s*\|\s*/iu, '$1 ')
+    const split = /^(.+?)\s*\|\s*(TOTAL|GRAND TOTAL|FINAL AMOUNT|AMOUNT PAID|TOTAL PAID|合计|合計|总价|總價|实付(?:金额)?|實付(?:金額)?|已支付)$/iu.exec(text)
     if (split && paymentMoney(split[1])) return { ...line, text: split[2] + ' ' + split[1] }
     return text === line.text ? line : { ...line, text }
   })
+  // Standalone status captions are not competing totals. Keep them as
+  // amount labels only if an adjacent line actually contains a value.
+  const statusOnly = (line: OcrLine, index: number) => {
+    if (!standalonePaid.test(line.text)) return false
+    const next = lines[index + 1]
+    return !next || !adjacentValue(line, next) || !(paymentMoney(next.text) || currencyFragment.test(next.text) || numericFragment.test(next.text))
+  }
   const wallet = signedWalletAmounts(lines, context, status)
   if (context.electronicPayment) {
     const labeled = lines.flatMap((line, index) => {
       const label = explicitMoneyLabel(line.text)
-      if (!label) return []
+      if (!label || statusOnly(line, index)) return []
       const rest = line.text.slice(label[0].length).trim().replace(/^[:：]\s*/u, '')
       return [{ ...readElectronicValue(lines, index, rest), evidence: label[0].toLowerCase() }]
     })
@@ -222,7 +233,7 @@ export function paymentCandidates(lines: OcrLine[], context: TransactionContext,
   }
   const labeled = lines.flatMap((line, index) => {
     const label = payableLabel.exec(line.text)
-    if (!label) return []
+    if (!label || statusOnly(line, index)) return []
     const rest = line.text.slice(label[0].length).trim().replace(/^[:：]\s*/u, '')
     const next = rest ? undefined : lines[index + 1]
     return [{ result: paymentMoney(next?.text ?? rest), confidence: Math.min(line.score, next?.score ?? 1),

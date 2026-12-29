@@ -1,3 +1,5 @@
+import { canVerifyOriginal } from '../../ocr/receiptValidationScore'
+import { checkCloudFields } from '../../ocr/receiptReview'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { ValidationAction, ValidationStatus } from '../../../shared/validationWindow'
 import { receiptValidation } from '../../services/receiptAccess'
@@ -201,7 +203,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
         })
       if (!active(task)) return
       setRecognition({ ...info, diagnostics: fields.diagnostics, engine: 'gemini', elapsedMs: Math.round(performance.now() - start) })
-      setReview(fields)
+      setReview(checkCloudFields(fields))
       if (!fields.validationProof || info.http !== 200 || info.admission !== 'Accepted' || !info.correlation) setPaused(true)
     } catch (error) {
       if (!active(task)) return
@@ -233,9 +235,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     finally { if (active(task)) { forgetPhoto(); job.current = null; setStage('') } }
   }
   const index = status?.used ?? 0
-  const direction = review?.decision?.direction
-  const mismatch = review && (index === 1 ? direction !== 'transfer' || !!review.amountSen : index === 2 ? direction !== 'refund' || !!review.amountSen :
-    direction !== 'expense' || !review.amountSen)
+  const mismatch = review && !canVerifyOriginal(index, review)
   const stopped = paused || changed || mismatch || status?.state === 'expired'
   const safe = review && !stopped && !local && !stage
   const hidden = privacy.concealed

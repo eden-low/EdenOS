@@ -17,20 +17,20 @@ export interface ReceiptDecision {
 
 const events: [ReceiptDecision['direction'], RegExp][] = [
   ['reversal', /\b(?:revers(?:al|ed)|chargeback)\b|冲正|沖正|撤销|撤銷/iu],
-  ['refund', /\b(?:refund(?:ed|s)?|money back|bayaran balik)\b|退款|退费|退費|退货|退貨/iu],
+  ['refund', /\b(?:refund(?:ed|s)?|money back|bayaran balik)\b|退款|退费|退費|退货|退貨|退回款项|退回款項|款項退回|款项退回/iu],
   ['repayment', /\b(?:repay(?:ment|ments|ing)?|loan payment|bill settlement|instal+ment payment)\b|还款|還款/iu],
   ['top-up', /\b(?:top[\s-]?up|reload|recharge|tambah nilai)\b|充值|储值|儲值/iu],
-  ['transfer', /\b(?:transfer(?:red|s)?|sent to|received from|pindahan|remittance)\b|转账|轉帳|转入|轉入|转出|轉出/iu],
+  ['transfer', /\b(?:transfer(?:red|s)?|sent to|received from|pindahan|remittance)\b|[转轉][账帳帐]|汇款|匯款|转入|轉入|转出|轉出/iu],
   ['income', /\b(?:income|salary|received|credited|cashback|payout|deposit)\b|收入|已收款|入账|入賬/iu],
 ]
 
 export function paymentRisks(text: string) {
-  const normalized = text.normalize('NFKC')
+  const normalized = text.normalize('NFKC').replace(/[\t ]+/gu, ' ').replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, '')
   const status: ReceiptDecision['status'] =
-    /\b(?:cancel(?:led|ed)?|void(?:ed)?)\b|取消|作废|作廢/iu.test(normalized) ? 'cancelled' :
-    /\b(?:fail(?:ed|ure)?|declined|unsuccessful|rejected|gagal)\b|失败|失敗|拒绝|拒絕/iu.test(normalized) ? 'failed' :
-    /\b(?:pending|processing|unpaid|not (?:yet )?(?:paid|charged)|awaiting|outstanding|due|draft|pre[\s-]?auth(?:orization)?|belum bayar)\b|未(?:完成|成功|实际|實際)?(?:支付|付款|扣款|实付|實付)|(?:支付|付款)未(?:完成|成功|确认|確認)|待扣款|支付中|付款中|待付|未付|处理中|處理中|待支|待确认|待確認/iu.test(normalized) ? 'pending' :
-    /\b(?:paid|charged|payment (?:successful|completed)|dibayar)\b|实付|實付|实际支付|實際支付|实际付款|實際付款|已支付|已付|支付成功|付款成功/iu.test(normalized) ? 'paid' : 'unknown'
+    /\b(?:cancel(?:led|ed)?|void(?:ed)?|dibatalkan)\b|取消|作废|作廢/iu.test(normalized) ? 'cancelled' :
+    /\b(?:fail(?:ed|ure)?|declined|unsuccessful|rejected|gagal|not (?:yet )?successful|tidak berjaya)\b|失败|失敗|拒绝|拒絕/iu.test(normalized) ? 'failed' :
+    /\b(?:pending|processing|in progress|incomplete|unsettled|unpaid|not (?:yet )?(?:paid|charged|completed?|confirmed|settled|processed|debited|deducted)|payment required|awaiting|outstanding|due|draft|pre[\s-]?auth(?:orization)?|belum (?:di)?bayar|belum selesai)\b|未(?:完成|成功|实际|實際)?(?:支付|付款|扣款|实付|實付)|(?:支付|付款|交易)(?:尚|仍)?未(?:完成|成功|确认|確認|结算|結算)|等待(?:付款|支付)|待处理|待處理|暂未扣|暫未扣|待结算|待結算|待扣款|支付中|付款中|待付|未付|处理中|處理中|待支|待确认|待確認/iu.test(normalized) ? 'pending' :
+    /\b(?:paid|charged|payment (?:successful|completed|confirmed)|dibayar)\b|实付|實付|实际支付|實際支付|实际付款|實際付款|已支付|已付|支付成功|付款成功/iu.test(normalized) ? 'paid' : 'unknown'
   const hits = events.filter(([, pattern]) => pattern.test(normalized))
   // "Transfer received" still describes a transfer.
   const primary = hits.filter(([direction]) => direction !== 'income')
@@ -38,10 +38,10 @@ export function paymentRisks(text: string) {
 }
 
 export function purchaseService(text: string): Pick<ReceiptDecision, 'platform' | 'service'> {
-  const platform = /\bgrab(?:food|mart|car|pay)?\b/i.test(text) ? 'Grab' :
+  const platform = /\bgrab(?:\s*(?:food|mart|car|pay))?\b/i.test(text) ? 'Grab' :
     /\b(?:tng|touch\s*['’]?\s*n\s*go)\b/i.test(text) ? 'TNG' :
     /\bshopee\s*pay\b/i.test(text) ? 'ShopeePay' : /\bduit\s*now\b/i.test(text) ? 'DuitNow' :
-    /\bapple\s+services\b/i.test(text) ? 'Apple' : 'Unknown'
+    /\bapple(?:\s+services|\.com\/bill)\b/i.test(text) ? 'Apple' : 'Unknown'
   const kinds = (['Food', 'Car', 'Mart'] as const).filter(name => new RegExp('grab\\s*' + name + '\\b', 'i').test(text))
   const service = kinds.length === 1 ? 'Grab' + kinds[0] as ReceiptDecision['service'] :
     platform === 'Apple' ? 'Apple Services' : /\bmerchant payment\b/i.test(text) ? 'Merchant payment' :
@@ -50,13 +50,29 @@ export function purchaseService(text: string): Pick<ReceiptDecision, 'platform' 
 }
 
 const excluded = /\b(?:balance|baki|outstanding|remaining|prepaid|unit price|before discount|deposit|discount|diskaun|voucher|original|subtotal|sub total|change|grab\s*coins?|points?|rewards?|cash|tax|sst|gst|vat|savings?|promo|tendered|invoice due)\b|余额|餘額|结余|結餘|折扣|优惠|優惠|原价|原價|小计|小計|找零|积分|積分|应付|應付/iu
-const finalLabel = /^(?:(?:grand |net |final )?total(?: (?:paid|amount(?: paid)?|charged|payment|sale))?|paid amount|(?:amount |payment |net )?(?:paid|charged)|jumlah(?: dibayar| bayar)?|(?:实际|實際)?(?:实付|實付|已支付|支付|已付|付款|合计|合計|总计|總計|总额|總額|总价|總價)(?:金额|金額)?)$/iu
+const finalLabel = /^(?:final amount(?: paid| charged)?|payment total|付款成功|支付成功|(?:grand |net |final )?total(?: (?:paid|amount(?: paid)?|charged|payment|sale))?|paid amount|(?:amount |payment |net )?(?:paid|charged)|jumlah(?: dibayar| bayar)?|(?:实际|實際)?(?:实付|實付|已支付|支付|已付|付款|合计|合計|总计|總計|总额|總額|总价|總價)(?:金额|金額)?)$/iu
 const currencyPattern = new RegExp('(?<![A-Z])(?:' + currencyCodes.join('|') + '|RM|US\\$|S\\$|€|£)(?![A-Z])', 'gi')
 
-export const platformHeading = /^(?:grab(?:food|car|pay|mart)?|shopee\s*pay|tng|touch\s*['’]?\s*n\s*go|duit\s*now)$/iu
+export const platformHeading = /^(?:grab(?:\s*(?:food|car|pay|mart))?|shopee\s*pay|(?:tng|touch\s*['’]?\s*n\s*go)(?:\s*e[\s-]?wallet)?|duit\s*now)$/iu
+
+// 资金流类型只说明方向。只有明确的对应金额标签才允许把数字带入独立审阅。
+const eventAmount = /^(?:(?:duit\s*now |bank )?(?:transfer(?:red)?|refund(?:ed)?|repayment|top[ -]?up|income|reversal)(?: amount)?|amount (?:transferred|refunded|credited|received|sent)|(?:[转轉][账帳帐]|退款|还款|還款|充值|收入|入账|入賬)(?:金额|金額)?)$/iu
+const orderContext = /\b(?:order|delivery|delivered|booking|quote|quotation|invoice|checkout|cart|purchase summary|payment details?)\b|订单|訂單|送达|送達|已配送|预订|預訂|支付详情|支付詳情/iu
+const mixedLabel = /^(?:(?:grand total|total(?: paid)?|paid|amount paid|final amount) (?:实付|實付|已支付|已付|合计|合計|总计|總計|总价|總價)(?:金额|金額)?|(?:实付|實付|已支付|已付|合计|合計|总计|總計|总价|總價)(?:金额|金額)? (?:grand total|total(?: paid)?|paid|amount paid|final amount))$/iu
+
+function competingFinal(context: string, amount: number | null) {
+  // 只做冲突否决，不以小计、优惠或上下文中的其他数字补足模型缺失的金额。
+  const finals = /(?:\b(?:grand total|final amount|total(?: paid)?|amount paid|paid)\b|实付(?:金额)?|實付(?:金額)?|已支付|总价|總價|合计|合計)[ \t:：|]*(?:(?:RM|MYR|USD|SGD|EUR|GBP|THB|CNY|RMB|HKD|AUD|IDR)[ \t]*)?(\d[\d.,]*)(?![\d/:.年-])/giu
+  for (const m of context.matchAll(finals)) {
+    if (/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(m[1]) &&
+      parseRinggitToSen(m[1].replaceAll(',', '')) !== amount) return true
+  }
+  return false
+}
 
 export function assessReceipt(merchant: string | null, context: string, line: string, amount: number | null, uncertain: boolean) {
-  const text = line.normalize('NFKC').trim()
+  const text = line.normalize('NFKC').replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, '').trim()
+  context = context.normalize('NFKC')
   const summary = [merchant, context, text].join('\n')
   const risk = paymentRisks(summary)
   if (risk.status === 'paid' && paymentRisks(context + '\n' + text).status !== 'paid') risk.status = 'unknown'
@@ -72,27 +88,30 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const exact = numbers.length === 1 && /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(number) &&
     amount !== null && parseRinggitToSen(digits) === amount
   const label = text.replace(currencyPattern, ' ').replace(/[\d.,]+/g, ' ').replace(/[:|：\s]+/g, ' ').trim()
-  const final = finalLabel.test(label) || /^(?:total|paid) (?:实付|實付|合计|合計|总计|總計|总价|總價)(?:金额|金額)?$/iu.test(label) ||
-    /^(?:实付|實付|合计|合計|总计|總計|总价|總價)(?:金额|金額)? (?:total|paid)$/iu.test(label)
+  const final = finalLabel.test(label) || mixedLabel.test(label)
+  const flowLabel = label.replace(/^[+−-]\s*|\s*[+−-]$/u, '').trim()
+  const flowAmount = risk.direction && risk.direction !== 'unknown' && eventAmount.test(flowLabel) &&
+    (text.match(/[+−-]/gu)?.length ?? 0) <= 1 && !/[+−-]\s*$/u.test(text)
+  const conflictingNumber = !!amount && competingFinal(context, amount)
   // Discounts and loyalty counters in separate context can explain a
   // difference, but cannot qualify a total for payment or supply its value.
   const contextExcluded = excluded.test(context)
   const reviewableContext = !contextExcluded || !excluded.test(context.replace(
     /\b(?:discount|subtotal|sub total|grab\s*coins?|points?|rewards?)\b|折扣|优惠|優惠|小计|小計|积分|積分/giu, ' '))
-  const unsafe = excluded.test(merchant ?? '') || excluded.test(text) || /[-−–—+()]/u.test(text) ||
+  const unsafe = excluded.test(merchant ?? '') || excluded.test(text) || (!flowAmount && /[-−–—+()]/u.test(text)) ||
     /(?:[$€£¥]|\b(?:RM|MYR|USD|SGD)\s*\d)/iu.test(label)
   const direction = risk.direction ?? (final && numbers.length > 0 && merchant && !platformHeading.test(merchant) && !unsafe && !contextExcluded && !['pending', 'failed', 'cancelled'].includes(risk.status)
     ? 'expense' : 'unknown')
   // Delivery and a displayed order total are not proof of payment. Keep
   // a single corroborated number on the worksheet, never in a draft.
   const needsReview = contextExcluded || risk.status === 'unknown' &&
-    (labels.platform !== 'Unknown' || /总价|總價|已配送|已送达|已送達|\bdelivered\b/iu.test(summary))
-  const evidence = uncertain || inconsistentCurrency || numbers.length > 1 || symbols.length > 1 ? 'conflict' :
+    (labels.platform !== 'Unknown' || orderContext.test(summary) || /总价|總價|\bfinal amount\b/iu.test(text))
+  const evidence = uncertain || conflictingNumber || risk.direction === 'unknown' || inconsistentCurrency || numbers.length > 1 || symbols.length > 1 ? 'conflict' :
     !numbers.length || !amount || !currency ? 'missing' : !exact ? 'conflict' :
-    unsafe || !final ? 'unsafe' : needsReview ? 'review' : 'matched'
+    unsafe || !(final || flowAmount) ? 'unsafe' : needsReview || flowAmount ? 'review' : 'matched'
   const status = risk.status
   const decision: ReceiptDecision = { ...labels, direction, status, evidence }
-  if (amount && exact && currency && !unsafe && reviewableContext && !uncertain && (final || (risk.direction && risk.direction !== 'unknown'))) decision.reviewSen = amount
+  if (amount && reviewableContext && (evidence === 'matched' || evidence === 'review')) decision.reviewSen = amount
   return { decision, currency, digits, modelCurrencyPresent: symbols.length > 0,
     currencyConflict: inconsistentCurrency || symbols.length > 1,
     directionConflict: risk.direction === 'unknown',

@@ -9,6 +9,9 @@ interface LocalCheck {
   money?: { amount: number; currency: string }
   receiptDate?: string
   conflict?: boolean
+  risk?: { direction?: string; status?: string }
+  settlementStatus?: string
+  settlementUncertain?: boolean
 }
 
 export function checkCloudFields(fields: ReceiptCandidate, local?: LocalCheck | null): ReceiptCandidate {
@@ -16,22 +19,33 @@ export function checkCloudFields(fields: ReceiptCandidate, local?: LocalCheck | 
   const { amountSen, originalAmount, currency } = fields
   const money = local?.money
   const differentDay = local?.receiptDate && fields.occurredAt && toLocalDateInput(new Date(fields.occurredAt)) !== local.receiptDate
-  const mismatch = local && (differentDay || local.conflict || local.context.directionAmbiguous ||
-    local.context.direction !== 'expense' || (money && (money.amount !== (amountSen ?? decision.reviewSen) || money.currency !== currency)))
+  const info = fields.diagnostics
+  const localRisk = local?.risk
+  const directionConflict = Boolean(local && (local.context.directionAmbiguous ||
+    local.context.direction !== decision.direction || (localRisk?.direction && localRisk.direction !== decision.direction)))
+  const unsafeState = (state?: string) => !!state && ['pending', 'failed', 'cancelled'].includes(state)
+  const stateConflict = !!local && (local.settlementUncertain || (decision.status !== 'failed' && decision.status !== 'cancelled' &&
+    decision.status !== 'pending' && (unsafeState(local.settlementStatus) || unsafeState(localRisk?.status))))
+  const mismatch = differentDay || local?.conflict || directionConflict || stateConflict ||
+    (money && (money.amount !== (amountSen ?? decision.reviewSen) || money.currency !== currency)) ||
+    info && (info.directionConflict || info.currencyConflict || info.clientAmountCleared ||
+      info.paymentStatusDetected !== decision.status || !info.modelAmountPresent ||
+      !info.modelCurrencyPresent || !info.serverReviewAmountPresent) && decision.reviewSen != null
   const risk = paymentRisks(fields.title)
   const diagnostics = fields.diagnostics && {
     ...fields.diagnostics, clientAmountCleared: fields.diagnostics.clientAmountCleared ?? false,
     currencyConflict: fields.diagnostics.currencyConflict || !!(money && money.currency !== currency),
-    directionConflict: fields.diagnostics.directionConflict || !!(local && (local.context.directionAmbiguous ||
-      local.context.direction !== decision.direction)),
+    directionConflict: fields.diagnostics.directionConflict || directionConflict,
   }
-  const verified = !mismatch && !risk.direction && !['pending', 'failed', 'cancelled'].includes(risk.status) &&
+  const verified = !mismatch && (!info || (info.finalAmountEvidencePresent && !info.manualConfirmationRequired &&
+    info.amountRejectedReason === 'none')) && !risk.direction && !['pending', 'failed', 'cancelled'].includes(risk.status) &&
     fields.title.trim() && !fields.amountIssue && ordinaryExpense(decision, amountSen) &&
     currencyCodes.some(code => currency === code) && (currency === 'MYR' ? originalAmount === undefined :
       Boolean(originalAmount && parseRinggitToSen(originalAmount) === amountSen))
   if (verified) return { ...fields, diagnostics, decision }
-  const invalidReview = decision.evidence === 'review' && (amountSen != null || originalAmount != null ||
-    fields.amountIssue !== 'ambiguous' || !currencyCodes.some(code => code === currency) || !decision.reviewSen)
+  const invalidReview = decision.reviewSen != null && (!['matched', 'review'].includes(decision.evidence) ||
+    amountSen != null || originalAmount != null || fields.amountIssue !== 'ambiguous' ||
+    !currencyCodes.some(code => code === currency) || (risk.direction && risk.direction !== decision.direction))
   if (invalidReview || mismatch || decision.evidence === 'matched' && decision.direction === 'expense') {
     decision.evidence = 'conflict'
     delete decision.reviewSen
