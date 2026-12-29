@@ -366,11 +366,37 @@ async function recovery(device) {
   results.push({ id: device + '-failure-review', failed: [] })
 }
 
+// Measure the rendered amount, including text-only enlargement and container padding.
+// A scrollable or disabled input must not obscure the final digits during review.
+async function verifyReviewAmount(device, kind) {
+  const layout = await evaluate(`(() => {
+    const input = document.querySelector('section[aria-label="Separate transaction review"] input[inputmode="decimal"]')
+    const root = document.documentElement
+    const old = root.style.fontSize
+    try {
+      root.style.fontSize = '200%'
+      const style = getComputedStyle(input)
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily
+      const visible = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      const measured = ctx.measureText(input.value).width
+      const section = input.closest('section')
+      return input.value.length > 0 && visible >= measured && section.scrollWidth <= section.clientWidth + 1 &&
+        [...section.querySelectorAll('input,select,button')].every(control => {
+          const r = control.getBoundingClientRect()
+          return r.left >= -1 && r.right <= window.innerWidth + 1
+        })
+    } finally { root.style.fontSize = old }
+  })()`)
+  assert(layout, device + ' ' + kind + ' review should show every amount digit at 200%')
+}
+
 async function paymentReview(device) {
   await openReceipt(device, 'waiting')
   await evaluate('lab.reply="unconfirmed"; lab.release()')
   await wait(hasButton('Yes, paid'), 'confirm payment, not expense')
   assert(await evaluate('!document.querySelector("#expense-amount") && !lab.counts.records'))
+  await verifyReviewAmount(device, 'payment')
   await shot(device + '-payment')
   await button('Yes, paid')
   await wait('document.querySelector("#expense-amount")?.value==="14.70"', 'confirmed amount in editor')
@@ -461,6 +487,7 @@ async function separateReview(device) {
   const panel = 'document.querySelector("section[aria-label=\\"Separate transaction review\\"]")'
   await wait(panel + '?.innerText.includes("Refund")', 'isolated review')
   await evaluate(panel + '.scrollIntoView({block:"center",behavior:"instant"})')
+  await verifyReviewAmount(device, 'refund')
   await shot(id)
   const input = panel + '?.querySelector("input")'
   assert.equal(await evaluate(input + '?.value'), '14.70')
@@ -773,6 +800,7 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
       if (!baseline) {
         if (!staging) await paymentReview(device)
         await separateReview(device)
+        if (process.argv.includes('--review-only')) continue
         const routes = ['manual', 'local-only', 'smart-enhance']
         if (!staging) routes.push('smart-cloud', 'smart-switch')
         for (const route of routes) await routing(device, route)

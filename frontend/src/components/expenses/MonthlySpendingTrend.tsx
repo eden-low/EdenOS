@@ -1,6 +1,6 @@
 import { LockKeyhole } from 'lucide-react'
 import { formatMoney } from '../../lib/format'
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import type { MonthlySpendingPoint, MonthlySpendingTrend as MonthlySpendingTrendData } from '../../selectors/monthlySpendingTrend'
 import { Button } from '../ui/button'
 
@@ -54,8 +54,8 @@ function TrendSvg({ trend, chartWidth, className, maximum, yTicks, xTicks, final
 }
 
 export function MonthlySpendingTrend({ trend }: { trend: MonthlySpendingTrendData }) {
-  const privacy = usePrivacyLock()
-  if (privacy.locked) {
+  const privacy = useCapturePrivacy()
+  if (privacy.concealed) {
     return <section className="dashboard-card mt-4 p-5 sm:p-6" aria-labelledby="monthly-spending-trend-title">
       <h2 id="monthly-spending-trend-title" className="section-label">Monthly Spending Trend</h2>
       <div role="status" className="mt-5 flex flex-col items-start gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-5 sm:flex-row sm:items-center sm:justify-between">

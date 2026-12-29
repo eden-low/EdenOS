@@ -59,6 +59,8 @@ it('keeps allocations private on relock and never queues an archive on unlock', 
     <FinancePlanningContext.Provider value={context}><FinanceGoalsPanel /></FinancePlanningContext.Provider>
   </PrivacyLockContext.Provider>
   const app = render(view(true))
+  expect(screen.queryByText('Plan')).toBeNull()
+  expect(screen.queryByText(/% funded/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
   expect(requestUnlock).toHaveBeenCalledOnce()
   app.rerender(view(false))

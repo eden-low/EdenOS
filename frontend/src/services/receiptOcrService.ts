@@ -1,3 +1,4 @@
+import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
 import { readReceiptDiagnostics } from '../../shared/receiptDiagnostics'
 import { checkCloudFields } from '../ocr/receiptReview'
 import type { ObserveCloud } from '../ocr/receiptRecognition'
@@ -78,7 +79,7 @@ export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?:
     ? combineLocalDateTime(extracted.receiptDate, toLocalTimeInput(new Date()))
     : null
   return checkCloudFields({
-    ...(typeof mode === 'object' && typeof extracted.validationProof === 'string' &&
+    ...(stagingBuildInfo && typeof mode === 'object' && typeof extracted.validationProof === 'string' &&
       /^[0-9a-f-]{36}$/.test(extracted.validationProof) ? { validationProof: extracted.validationProof } : {}),
     decision: extracted.decision,
     diagnostics: readReceiptDiagnostics(extracted.diagnostics),

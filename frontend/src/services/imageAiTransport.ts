@@ -102,7 +102,7 @@ export async function requestImageAi(operation: string, image: Blob,
       const response = await fetch(`/.netlify/functions/${operation}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
           ...(stagingBuildInfo ? trialHeaders() : {}),
-          ...(validation ? { [receiptTrialHeader]: 'phase446-' + mode.validationIndex, 'X-EdenOS-Consent': 'redacted-single-upload' } : {}) },
+          ...(stagingBuildInfo && validation ? { [receiptTrialHeader]: 'phase446-' + mode.validationIndex, 'X-EdenOS-Consent': 'redacted-single-upload' } : {}) },
         body, cache: 'no-store', redirect: 'error', signal: controller.signal,
       })
       if (stagingBuildInfo && operation === 'receipt-ocr' && !controller.signal.aborted) observe?.(receiptResponseEvidence(response))

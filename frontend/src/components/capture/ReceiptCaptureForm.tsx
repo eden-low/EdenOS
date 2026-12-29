@@ -6,7 +6,7 @@ import { useImagePaste } from '../../hooks/useImagePaste'
 import { lazy, Suspense, useContext, useLayoutEffect, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ReceiptFileInput } from './ReceiptFileInput'
 import { FirebaseAuthContext } from '../../state/firebaseAuthContextDefinition'
-import { readCloudOnce, readyForReceiptReview, receiptSelectionKey, requiresSeparateReview } from '../../ocr/hybridReceipt'
+import { checkOnCloudPress, readCloudOnce, readyForReceiptReview, receiptSelectionKey, requiresSeparateReview } from '../../ocr/hybridReceipt'
 import { localEngine, type ReceiptRecognition, type ReceiptEngine, type TakeoverReason, type TrialState } from '../../ocr/receiptRecognition'
 import { ReceiptRecognitionInfo } from './ReceiptRecognitionInfo'
 import { loadTrialReceipt } from '../../services/receiptAccess'
@@ -52,14 +52,14 @@ interface SelectedImage {
 // No file, object URL, raw OCR lines or engine diagnostics in a completed check.
 function receiptFields(read: LocalReceipt, image: SelectedImage) {
   const { engine, crossChecked, candidate, receiptDate, confirmedAmount, reviewAmount,
-    settlementStatus, settlementNeedsReview, localFallback } = read
+    settlementStatus, settlementUncertain, settlementNeedsReview, localFallback } = read
   const { merchant, counterparty, direction, directionAmbiguous, platform, service } = read.context
   const context = { merchant, counterparty, direction, directionAmbiguous, platform, service }
   const value = read.amountEvidence
   const money = confirmedAmount ?? reviewAmount ?? (value && { amount: value.amount, currency: value.currency })
   const conflict = Boolean(read.paymentConflict || read.engineDisagreement || read.diagnostics?.withheldReason === 'arithmetic-or-amount-conflict')
-  return { risk: read.risk, money, conflict, engine, crossChecked, context, candidate, receiptDate, confirmedAmount, reviewAmount,
-    settlementStatus, settlementNeedsReview, localFallback, trial: image.trial, key: image.key }
+  return { risk: read.risk, amountToVerify: read.amountToVerify, money, conflict, engine, crossChecked, context, candidate, receiptDate, confirmedAmount, reviewAmount,
+    settlementStatus, settlementUncertain, settlementNeedsReview, localFallback, trial: image.trial, key: image.key }
 }
 
 export type ReceiptRecognitionSource = 'gemini' | 'device' | 'device-trial'
@@ -152,6 +152,7 @@ function ReceiptCaptureForAccount({
   const retry = useImageAiRetry()
   const previewRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const press = useRef<AbortController | null>(null)
   const inputAbortRef = useRef<AbortController | null>(null)
   const exportRef = useRef<{ url: string; timer: number } | null>(null)
   const generationRef = useRef(0)
@@ -163,6 +164,7 @@ function ReceiptCaptureForAccount({
 
   useLayoutEffect(() => () => {
     generationRef.current += 1
+    press.current?.abort()
     sampleJob.current?.abort()
     abortRef.current?.abort()
     inputAbortRef.current?.abort()
@@ -177,10 +179,11 @@ function ReceiptCaptureForAccount({
 
   // 其他标签页也可撤回云端选择。中止已失效的读取，保留本页图片。
   const cancelStaleRead = useEffectEvent(() => {
+    cancelPress()
     if (sampleJob.current) cancelSample()
     if (abortRef.current) cancelRead()
   })
-  useLayoutEffect(() => { cancelStaleRead() }, [route, localOnly, session?.isAnonymous])
+  useLayoutEffect(() => { cancelStaleRead() }, [route, localOnly, session?.isAnonymous, session?.uid])
 
   const { pasteImage, cancelPaste, pasting } = useImagePaste(
     blob => void receiveReceiptImage(blob), setError, clearImage, !privacy.concealed && !worksheet,
@@ -189,6 +192,7 @@ function ReceiptCaptureForAccount({
   // Closing the camera on suspension also stops its media tracks. Never reopen
   // it automatically. A PIN lock additionally retires unfinished reads and URLs.
   const protect = useEffectEvent(() => {
+    cancelPress()
     setCamera(false)
     if (!privacy.locked) return
     if (result || worksheet) releasePhoto()
@@ -266,6 +270,7 @@ function ReceiptCaptureForAccount({
   }
 
   function releasePhoto() {
+    cancelPress()
     cancelSample()
     cancelPaste()
     if (exportRef.current) {
@@ -351,6 +356,18 @@ function ReceiptCaptureForAccount({
   }
 
 
+  function cancelPress() {
+    press.current?.abort()
+    press.current = null
+  }
+
+  function beginPress() {
+    if (!cloudFirst || !session || stagingBuildInfo || press.current || !image || privacy.concealed ||
+      cloudChosen || transactionNeedsReview || abortRef.current || retry.isWaiting() || !navigator.onLine) return
+    press.current = new AbortController()
+    checkOnCloudPress(session.uid, press.current.signal)
+  }
+
   async function handleCloudRead() {
     if (privacy.concealed || localOnly || !image || !session || session.isAnonymous || cloudChosen || abortRef.current || transactionNeedsReview ||
       !(cloudFirst || (!stagingBuildInfo && route === 'smart' && localAttempted))) return
@@ -374,8 +391,12 @@ function ReceiptCaptureForAccount({
     }
     if (!window.confirm(stagingBuildInfo
       ? 'Send the original synthetic Receipt A to Gemini once? A test attempt may be charged. Never send a private receipt.'
-      : 'Send this purchase receipt to Gemini? Do not send refunds, transfers or income. An AI attempt may be charged.')) return
-    const controller = new AbortController()
+      : 'Send this purchase receipt to Gemini? Do not send refunds, transfers or income. An AI attempt may be charged.')) {
+      cancelPress()
+      return
+    }
+    const controller = press.current ?? new AbortController()
+    press.current = null
     abortRef.current = controller
     const active = startRead(true)
     setCloudChosen(true)
@@ -567,7 +588,9 @@ function ReceiptCaptureForAccount({
   const recognitionActions = <>
     {cloudFirst && !cloudChosen && !trialClosed && !result && <>
       <p className="text-center text-sm font-semibold text-[var(--accent-soft)]">Gemini Cloud · Confirmation required</p>
-      <Button type="button" onClick={() => void handleCloudRead()}
+      <Button type="button" onPointerDown={event => { if (event.button === 0) beginPress() }}
+        onKeyDown={event => { if (!event.repeat && [' ', 'Enter'].includes(event.key)) beginPress() }}
+        onPointerCancel={cancelPress} onBlur={cancelPress} onClick={() => void handleCloudRead()}
         disabled={!canRead || retry.seconds > 0 || transactionNeedsReview}>Recognize Receipt</Button>
     </>}
     {!canReviewExpense && (!result || image) && <Button type="button"
@@ -671,6 +694,7 @@ function ReceiptCaptureForAccount({
           ? `${result.confirmedAmount.currency} ${(result.confirmedAmount.amount / 100).toFixed(2)}`
           : 'Amount needs confirmation'}{result.context.direction !== 'unknown' && ' · ' + result.context.direction}</p>
         {(result.settlementStatus === 'pending' || result.settlementStatus === 'failed') && <p>Payment status: {result.settlementStatus}.</p>}
+        {result.amountToVerify && <p>Amount to check {result.amountToVerify.currency} {(result.amountToVerify.amount / 100).toFixed(2)}. Payment is unconfirmed.</p>}
         {result.reviewAmount && <p>Amount to check {result.reviewAmount.currency} {(result.reviewAmount.amount / 100).toFixed(2)}. Confirm the receipt date manually.</p>}
         {result.settlementNeedsReview && result.settlementStatus === 'unknown' && <p>Payment completion needs confirmation.</p>}
         {transactionNeedsReview && <p>This transaction needs separate review. It will not prefill the expense form.</p>}
@@ -697,13 +721,13 @@ function ReceiptCaptureForAccount({
           {result && !canReviewExpense &&
             <Button type="button" variant="secondary" disabled={camera} onClick={() => {
               const { candidate, context, risk, settlementStatus, confirmedAmount, reviewAmount } = result
-              const amount = confirmedAmount ?? reviewAmount
+              const amount = confirmedAmount ?? reviewAmount ?? result.amountToVerify
               releasePhoto()
               setWorksheet({ ...candidate, title: context.counterparty ?? candidate.title, currency: amount?.currency ?? candidate.currency,
                 decision: {
                   direction: risk?.direction ?? context.direction,
                   status: risk?.status === 'cancelled' ? 'cancelled' : settlementStatus === 'completed' ? 'paid' : settlementStatus ?? 'unknown',
-                  evidence: result.conflict || candidate.amountIssue === 'ambiguous' ? 'conflict' : amount ? 'matched' : 'missing',
+                  evidence: result.amountToVerify ? 'review' : result.conflict || candidate.amountIssue === 'ambiguous' ? 'conflict' : amount ? 'matched' : 'missing',
                   reviewSen: result.conflict ? undefined : amount?.amount,
                   service: 'Unknown', platform: 'Unknown',
                 } })

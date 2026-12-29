@@ -29,8 +29,8 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
       const token = await user.getIdToken()
       if (!valid()) return denied
       const response = await fetch('/.netlify/functions/receipt-eligibility', {
-        ...(action !== 'status' ? { method: 'POST', body: action === 'review-failed' ? 'quality-miss-confirmed:' + proof : action === 'approve' ? proof : undefined } : {}),
-        headers: { ...(action !== 'status' ? { 'X-EdenOS-Validation': action } : {}), Authorization: 'Bearer ' + token, ...(stagingBuildInfo && sample ? { 'X-EdenOS-Sample': receiptTrialName } : {}) },
+        ...(stagingBuildInfo && action !== 'status' ? { method: 'POST', body: action === 'review-failed' ? 'quality-miss-confirmed:' + proof : action === 'approve' ? proof : undefined } : {}),
+        headers: { ...(stagingBuildInfo && action !== 'status' ? { 'X-EdenOS-Validation': action } : {}), Authorization: 'Bearer ' + token, ...(stagingBuildInfo && sample ? { 'X-EdenOS-Sample': receiptTrialName } : {}) },
         signal: scope, redirect: 'error', cache: 'no-store',
       })
       const data = await response.json()
@@ -63,6 +63,7 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
 export async function checkReceiptAccess(uid: string, signal: AbortSignal, observe?: ObserveCloud, index?: number) {
   const access = await inspectAccess(uid, signal, false, observe)
   if (index === undefined) return access.eligible
+  if (!stagingBuildInfo) return false
   const v = access.validation
   return !!(v && v.state === 'ready' && v.reviewed === index && v.used === index && Date.now() < v.expiresAt)
 }

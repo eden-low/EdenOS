@@ -269,6 +269,22 @@ describe('hybrid receipt routing', () => {
     expect(screen.queryByAltText('Receipt preview')).toBeNull()
   })
 
+  it('cancels the in-flight identity-only check if consent is declined', async () => {
+    renderForm('cloud-first')
+    await chooseImage()
+    const button = screen.getByRole('button', { name: 'Recognize Receipt' })
+    vi.mocked(checkReceiptAccess).mockImplementationOnce(() => new Promise(() => {}))
+    fireEvent.keyDown(button, { key: 'Enter' })
+    expect(checkReceiptAccess).toHaveBeenCalledOnce()
+    const signal = vi.mocked(checkReceiptAccess).mock.calls[0][1]
+    expect(signal.aborted).toBe(false)
+    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    fireEvent.click(button)
+    expect(signal.aborted).toBe(true)
+    expect(readReceiptImage).not.toHaveBeenCalled()
+    expect(screen.getByAltText('Receipt preview')).toBeTruthy()
+  })
+
   it('falls back without uploading after access is revoked', async () => {
     renderForm('cloud-first')
     vi.mocked(checkReceiptAccess).mockResolvedValueOnce(false)

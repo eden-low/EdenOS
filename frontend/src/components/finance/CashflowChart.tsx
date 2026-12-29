@@ -1,6 +1,6 @@
 import { LockKeyhole, TrendingUp } from 'lucide-react'
 import { formatMoney } from '../../lib/format'
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import type { CashflowPoint } from '../../selectors/financeSelectors'
 import { Button } from '../ui/button'
 
@@ -19,8 +19,8 @@ function points(values: number[], maximum: number): string {
 }
 
 export function CashflowChart({ data, monthLabel }: { data: CashflowPoint[]; monthLabel: string }) {
-  const privacy = usePrivacyLock()
-  if (privacy.locked) return <section className="dashboard-card p-5 sm:p-6" aria-labelledby="cashflow-title">
+  const privacy = useCapturePrivacy()
+  if (privacy.concealed) return <section className="dashboard-card p-5 sm:p-6" aria-labelledby="cashflow-title">
     <p className="section-label">Monthly overview</p><h2 id="cashflow-title" className="mt-1 text-lg font-semibold">Income and expenses</h2>
     <div role="status" className="mt-4 flex min-h-36 flex-col items-center justify-center gap-3 rounded-2xl bg-[var(--surface-secondary)] p-5 text-center">
       <LockKeyhole size={20} /><p className="text-sm text-[var(--text-secondary)]">Unlock to view finance trend</p><Button variant="secondary" onClick={privacy.requestUnlock}>Unlock</Button>

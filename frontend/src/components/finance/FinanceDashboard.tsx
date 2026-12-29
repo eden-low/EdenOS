@@ -1,4 +1,4 @@
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Landmark, ReceiptText, Target, WalletCards } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { goalProgress } from '../../domain/financePlanning'
@@ -20,10 +20,11 @@ export function FinanceKpiGrid({ summary }: { summary: FinanceSummary }) {
 }
 
 function KpiCard({ icon, label, value, context, tone }: { icon: ReactNode; label: string; value: number; context: ReactNode; tone: 'violet' | 'green' | 'blue' | 'amber' }) {
+  const { concealed } = useCapturePrivacy()
   return <article className={`finance-summary-card finance-summary-card-${tone}`} data-finance-kpi={label}>
     <div className="finance-summary-heading"><p className="section-label">{label}</p><span className="finance-summary-icon" aria-hidden="true">{icon}</span></div>
     <FinancialAmount amountSen={value} wrapGroups className="finance-summary-number metric-value text-[1.7rem] font-semibold leading-none sm:text-3xl" />
-    <div className="min-h-5 text-sm leading-relaxed text-[var(--text-muted)]">{context}</div>
+    <div className="min-h-5 text-sm leading-relaxed text-[var(--text-muted)]">{concealed ? null : context}</div>
   </article>
 }
 
@@ -50,7 +51,7 @@ export function RecentTransactionsCard({ transactions, monthLabel, onSelect, onV
 }
 
 function TransactionRow({ transaction, onSelect }: { transaction: FinanceTransaction; onSelect: (transaction: FinanceTransaction) => void }) {
-  const { locked } = usePrivacyLock()
+  const { concealed: locked } = useCapturePrivacy()
   const income = transaction.direction === 'income'
   return <button type="button" onClick={() => onSelect(transaction)} className="finance-transaction-row grid min-h-[4.35rem] w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-5 py-2.5 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-[var(--focus)]">
     <span className={`grid size-9 place-items-center rounded-xl ${income ? 'bg-[var(--positive-wash)] text-[var(--positive)]' : 'bg-[var(--accent-blue-wash)] text-[var(--accent-blue)]'}`}>{income ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span>
@@ -61,11 +62,12 @@ function TransactionRow({ transaction, onSelect }: { transaction: FinanceTransac
 
 export function GoalBudgetSummary({ summary }: { summary: FinanceSummary['budgetPlan'] }) {
   const planning = useFinancePlanning()
+  const { concealed } = useCapturePrivacy()
   const activeGoals = planning.goals.filter((goal) => goal.status === 'active').slice(0, 2)
   const activeBudgets = summary.active.slice(0, 2)
   return <section className="dashboard-card p-5" aria-labelledby="goal-budget-summary-heading">
     <div className="finance-card-heading flex items-start justify-between gap-3"><div><p className="section-label">Plan health</p><h2 id="goal-budget-summary-heading" className="mt-1 text-lg font-semibold">Goals &amp; Budgets</h2></div><a href="#finance-planning-management" className="inline-flex min-h-10 items-center gap-1 rounded-xl px-2 text-xs font-semibold text-[var(--accent-soft)] outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-[var(--focus)]">Manage <ArrowRight size={14} /></a></div>
-    {planning.status === 'loading' ? <p className="mt-5 text-sm text-[var(--text-muted)]">Loading your plans…</p> : planning.status === 'error' ? <p role="alert" className="mt-5 rounded-xl bg-[var(--danger-wash)] p-3 text-sm">Planning is temporarily unavailable.</p> : <>
+    {concealed ? <p className="mt-4">Financial details hidden.</p> : planning.status === 'loading' ? <p className="mt-5 text-sm text-[var(--text-muted)]">Loading your plans…</p> : planning.status === 'error' ? <p role="alert" className="mt-5 rounded-xl bg-[var(--danger-wash)] p-3 text-sm">Planning is temporarily unavailable.</p> : <>
       <div className="mt-5"><div className="flex items-center gap-2"><Target size={15} className="text-[var(--accent-soft)]" /><h3 className="text-sm font-semibold">Active goals</h3></div>{activeGoals.length ? <div className="mt-3 space-y-3">{activeGoals.map((goal) => { const progress = goalProgress(goal); return <div key={goal.id}><div className="finance-money-pair flex flex-wrap items-baseline justify-between gap-3 text-sm"><span className="truncate font-semibold">{goal.name}</span><span className="finance-pair-value min-w-0 max-w-full text-[var(--text-muted)]"><FinancialAmount amountSen={goal.allocatedAmountSen} interactive={false} /> / <FinancialAmount amountSen={goal.targetAmountSen} interactive={false} /></span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--surface-secondary)]"><div className="h-full rounded-full bg-[var(--accent-primary)]" style={{ width: `${progress}%` }} /></div><p className="mt-1 text-right text-sm text-[var(--text-muted)]">{Math.round(progress)}%</p></div> })}</div> : <p className="mt-3 text-xs text-[var(--text-muted)]">No active goals. Add one when you have something specific to fund.</p>}</div>
       <div className="mt-5 border-t border-[var(--border-subtle)] pt-4"><div className="flex items-center gap-2"><WalletCards size={15} className="text-[var(--accent-blue)]" /><h3 className="text-sm font-semibold">Monthly budgets</h3></div><OverallBudget summary={summary} />{activeBudgets.length ? <div className="mt-3 space-y-3">{activeBudgets.map((item) => <BudgetLine key={item.budget.id} budget={item.budget} spentSen={item.spentSen} remainingSen={item.remainingSen} overspentSen={item.overspentSen} />)}</div> : <p className="mt-3 text-xs text-[var(--text-muted)]">No budget pots. An overall limit can still stand alone.</p>}</div>
     </>}

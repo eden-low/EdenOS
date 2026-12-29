@@ -7,6 +7,8 @@ type Mode = 'enable' | 'change' | 'disable' | 'unlock'
 
 export function PrivacyLockSettings() {
   const privacy = usePrivacyLock()
+  const cancelCheck = privacy.cancelPinCheck
+  useLayoutEffect(() => () => cancelCheck?.(), [cancelCheck])
   const [mode, setMode] = useState<Mode>('enable')
   const [open, setOpen] = useState(false)
   const [currentPin, setCurrentPin] = useState('')
@@ -26,7 +28,7 @@ export function PrivacyLockSettings() {
   }, [open])
 
   function begin(nextMode: Mode, trigger: HTMLButtonElement) { returnFocus.current = trigger; setMode(nextMode); setCurrentPin(''); setNextPin(''); setConfirmPin(''); setError(''); setOpen(true) }
-  function closeEditor() { setOpen(false); setCurrentPin(''); setNextPin(''); setConfirmPin(''); setError('') }
+  function closeEditor() { cancelCheck?.(); setOpen(false); setCurrentPin(''); setNextPin(''); setConfirmPin(''); setError('') }
   function pinValue(value: string) { return value.replace(/\D/g, '').slice(0, 6) }
 
   async function submit(event: FormEvent) {
@@ -39,7 +41,10 @@ export function PrivacyLockSettings() {
     }
     if (mode !== 'disable' && nextPin.length !== 6) { setError('Enter exactly 6 digits.'); return }
     if (mode !== 'disable' && nextPin !== confirmPin) { setError('PIN confirmation does not match.'); return }
-    if (mode === 'enable') await privacy.setup(nextPin)
+    if (mode === 'enable') {
+      try { await privacy.setup(nextPin) }
+      catch { setError('PIN settings changed or unavailable. Reopen settings and try again.'); return }
+    }
     else if (mode === 'change' && !(await privacy.changePin(currentPin, nextPin))) { setError('Current PIN is incorrect.'); return }
     else if (mode === 'disable' && !(await privacy.disable(currentPin))) { setError('Current PIN is incorrect.'); return }
     closeEditor()

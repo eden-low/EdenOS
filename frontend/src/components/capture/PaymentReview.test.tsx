@@ -25,6 +25,13 @@ it.each(['en','zh-Hans'])('requires explicit payment consent in %s and keeps the
   const view = (concealed: boolean) => <ReceiptCheck fields={fields} concealed={concealed} onPaid={onPaid} />
   const app = render(view(false))
   expect(screen.getByText(/RM 32.00/)).toBeTruthy()
+  const zh = lang === 'zh-Hans'
+  expect(screen.getByRole('region', { name: zh ? '单独核对交易' : 'Separate transaction review' })).toBeTruthy()
+  expect(screen.getByText(zh ? '付款状态 · 未知' : 'Payment status · unknown')).toBeTruthy()
+  expect((screen.getByLabelText(zh ? '待核对金额' : 'Amount to check') as HTMLInputElement).value).toBe('32.00')
+  for (const name of zh ? ['商户', '币种', '日期', '分类'] : ['Merchant', 'Currency', 'Date', 'Category']) {
+    expect(screen.getByLabelText(name).matches(':disabled')).toBe(true)
+  }
   app.rerender(view(true))
   expect(screen.queryByText(/RM 32.00/)).toBeNull()
   app.rerender(view(false))

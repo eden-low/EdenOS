@@ -16,11 +16,19 @@ export function ReceiptCamera({ onCapture, onCancel }: { onCapture: (blob: Blob)
 
   useEffect(() => {
     const current = ++generation.current
+    const events = new AbortController()
     const release = () => {
       ++generation.current
+      events.abort()
       stopCamera(active.current)
       active.current = null
       if (video.current) video.current.srcObject = null
+    }
+    const unavailable = () => {
+      if (generation.current !== current) return
+      release()
+      setReady(false)
+      setError('Camera unavailable or permission denied. Choose an image instead.')
     }
     const suspend = () => {
       release()
@@ -35,11 +43,14 @@ export function ReceiptCamera({ onCapture, onCancel }: { onCapture: (blob: Blob)
       if (!stream) return
       if (generation.current !== current || !video.current) { stopCamera(stream); return }
       active.current = stream
+      const tracks = stream.getVideoTracks()
+      if (!tracks.length || tracks.every(track => track.readyState === 'ended')) { unavailable(); return }
+      const failed = () => { if (active.current === stream) unavailable() }
+      for (const track of tracks) track.addEventListener('ended', failed, { signal: events.signal })
+      video.current.addEventListener('error', failed, { signal: events.signal })
       video.current.srcObject = stream
-      void video.current.play().catch(() => undefined)
-    }).catch(() => {
-      if (generation.current === current) setError('Camera unavailable or permission denied. Choose an image instead.')
-    })
+      void video.current.play().catch(failed)
+    }).catch(unavailable)
     return () => {
       release()
       document.removeEventListener('visibilitychange', hidden)
@@ -49,7 +60,7 @@ export function ReceiptCamera({ onCapture, onCancel }: { onCapture: (blob: Blob)
 
   async function takePhoto() {
     const frame = video.current
-    if (!frame?.videoWidth || shooting) return
+    if (!active.current || !ready || !frame?.videoWidth || !frame.videoHeight || shooting) return
     const current = generation.current
     const canvas = document.createElement('canvas')
     const scale = Math.min(1, 2400 / Math.max(frame.videoHeight, frame.videoWidth))
@@ -79,7 +90,9 @@ export function ReceiptCamera({ onCapture, onCancel }: { onCapture: (blob: Blob)
   return (
     <div className="mt-4 space-y-3">
       <video ref={video} autoPlay playsInline muted aria-label="Receipt camera view"
-        onLoadedMetadata={() => setReady(true)} className="max-h-80 w-full rounded-xl bg-black object-contain" />
+        onLoadedData={() => { if (active.current) setReady(true) }}
+        onCanPlay={() => { if (active.current) setReady(true) }}
+        className="max-h-80 w-full rounded-xl bg-black object-contain" />
       {error && <InlineError message={error} />}
       <div className="flex flex-wrap gap-2">
         <Button type="button" onClick={() => void takePhoto()} disabled={!ready || shooting || Boolean(error)}>Capture Photo</Button>

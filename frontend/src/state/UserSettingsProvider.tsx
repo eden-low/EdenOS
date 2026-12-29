@@ -1,3 +1,4 @@
+import { useFinancialAccess } from '../privacy/useFinancialAccess'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { emptyUserSettings, type BodyMeasurement, type UserSettings } from '../domain/userSettings'
 import { createFirestoreUserSettingsRepository } from '../repositories/firestoreUserSettingsRepository'
@@ -6,6 +7,7 @@ import { useFirebaseAuth } from './useFirebaseAuth'
 
 export function UserSettingsProvider({ children }: { children: ReactNode }) {
   const { firestore, uid } = useFirebaseAuth()
+  const access = useFinancialAccess(uid)
   const repository = useMemo(() => createFirestoreUserSettingsRepository(firestore, uid), [firestore, uid])
   const [state, setState] = useState<{ uid: string; settings: UserSettings; status: 'loading' | 'loaded' | 'error' }>(
     { uid, settings: emptyUserSettings, status: 'loading' },
@@ -26,6 +28,7 @@ export function UserSettingsProvider({ children }: { children: ReactNode }) {
 
   const current = state.uid === uid ? state : { uid, settings: emptyUserSettings, status: 'loading' as const }
   async function saveConfirmed<K extends keyof UserSettings>(field: K, value: UserSettings[K], write: () => Promise<void>) {
+    if (field === 'monthlyBudgetSen' || field === 'savingsGoalSen') access.check()
     await write()
     setState((previous) => previous.uid === uid
       ? { ...previous, status: 'loaded', settings: { ...previous.settings, [field]: value } }

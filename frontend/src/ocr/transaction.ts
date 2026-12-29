@@ -27,7 +27,7 @@ export function safeMerchant(text: string): string | undefined {
   return /^\p{L}[\p{L}\p{M}\p{N} &.'’()/-]{1,79}$/u.test(clean) && !invalidMerchant.test(clean) ? clean : undefined
 }
 const platformOnly = /^(?:grab(?:food|car|express|mart|pay)?|touch\s*['’]?\s*n\s+go|tng|shopee(?:pay)?|duitnow|bank\s+transfer|spaylater)$/iu
-const appleServices = /^apple\s+services$/iu
+const appleServices = /^apple(?:\s+services|\.com\/bill)$/iu
 const incomingTransfer = /^(?:transfer (?:received|in)|received from|credited to you|pindahan masuk|diterima dari|转入|轉入|收到转账|收到轉帳)(?=$|[\s:：])/iu
 const outgoingTransfer = /^(?:transfer (?:sent|out)|sent to|transferred to|pindahan keluar|dihantar kepada|转出|轉出)(?=$|[\s:：])/iu
 const transferHeading = /^(?:DUIT\s*NOW\s+TRANSFER|TRANSFER (?:DETAILS|AMOUNT|SUCCESSFUL|COMPLETED)|(?:BUTIRAN|JUMLAH) PINDAHAN|转账(?:详情|金额)|轉帳(?:詳情|金額))(?=$|[\s:：])/iu
@@ -42,7 +42,7 @@ const namedServices: readonly [Service, RegExp, ExpenseCategory?][] = [
 const categoryFor: readonly [ExpenseCategory, RegExp][] = [
   ['health', /\b(?:pharmacy|farmasi|clinic)\b|药房|藥房/iu],
   ['transport', /\b(?:parking|toll|fuel|petrol|minyak|stesen|ron95|pump)\b|加油|油站/iu],
-  ['food', /\b(?:cafe|coffee|kopi|bistro|restaurant|dapur|grocery|groceries|supermarket|market|pasar)\b|咖啡|茶餐|餐厅|超市|百货/iu],
+  ['food', /\b(?:cafe|coffee|kopi|bistro|restaurant|dapur|grocery|groceries|supermarket|market|pasar)\b|咖啡|茶餐|餐厅|餐廳|饭店|飯店|超市|百货|百貨/iu],
   ['shopping', /\b(?:shop|retail|store)\b/iu],
 ]
 
@@ -111,14 +111,14 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
   const regex = {
     topUp: /\b(?:top[\s-]?up|reload|recharge|tambah nilai)\b|充值/iu,
     repayment: /\b(?:repayment|repay(?:ment)?\s+(?:successful|completed)|bill settlement|bayaran balik ansuran)\b|还款|還款/iu,
-    transfer: /\b(?:duitnow transfer|transfer (?:sent|received|completed|successful)|pindahan)\b|转账|轉帳/iu,
+    transfer: /\b(?:duitnow transfer|transfer (?:sent|received|completed|successful)|pindahan)\b|[转轉][账帳帐]|汇款|匯款/iu,
     incoming: /\b(?:funds received|payment received|credited to you)\b|收款/iu,
   }
   // 服务和方向以当笔文字为准。平台或已学习的分类不能把资金转移变成消费。
   const events: Exclude<Direction, 'expense' | 'unknown'>[] = []
   if (regex.repayment.test(text)) events.push('repayment')
   if (layout?.kind === 'pos' && layout.operation === 'refund' ||
-    usable.some(line => /^(?:(?:payment|grab)\s+)?(?:refund(?:ed)?|reversal|退款|bayaran balik)(?=$|[\s:：])/iu.test(line.text))) events.push('refund')
+    usable.some(line => /^(?:(?:payment|grab)\s+)?(?:refund(?:ed)?|reversal|退款(?:金额|金額)?|退回款项|退回款項|bayaran balik)(?=$|[\s:：])/iu.test(line.text))) events.push('refund')
   if (regex.topUp.test(text)) events.push('top-up')
   const incoming = electronicPayment && usable.some(line => line.score >= .72 && incomingTransfer.test(line.text))
   const outgoing = electronicPayment && usable.some(line => line.score >= .72 && outgoingTransfer.test(line.text))
@@ -145,7 +145,7 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
     else if (platform === 'shopee' && /\b(?:order|shopping|seller|purchase)\b/i.test(text)) { service = 'shopee-shopping'; if (!/\bshopee\s*pay\b/i.test(text)) category = 'shopping' }
     else if (platform === 'duitnow' && /\bpayment\s+(?:successful|completed|confirmed)\b/iu.test(text)) service = 'duitnow-payment'
     else if (layout) service = 'retail'
-    else if (platform === 'receipt' && /\b(?:total(?:\s+paid)?|amount\s+paid|jumlah\s+bayar)\b|应付金额|实付金额|實付金額|合计|合計|总额|總額/iu.test(text) &&
+    else if (platform === 'receipt' && /\b(?:total(?:\s+paid)?|amount\s+paid|final\s+amount|jumlah\s+bayar)\b|已支付|实付|實付|总价|總價|应付金额|实付金额|實付金額|合计|合計|总额|總額/iu.test(text) &&
       !/\border draft\b/iu.test(text)) service = 'retail'
   }
   // 收付款对手与商户分开。双方标签冲突时留空。
@@ -162,8 +162,8 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
       categoryFor.find(([, pattern]) => pattern.test(merchant.value!))?.[0]
   }
   if (direction === 'expense' && (service === 'grabmart' || /\bshopee\s*pay\b/i.test(text))) {
-    if (/\b(?:headphones|electronics|clothing|shoes|apparel)\b/i.test(text)) category = 'shopping'
-    else if (/\b(?:groceries|grocery|fresh produce|bakery)\b/i.test(text)) category = 'food'
+    if (/\b(?:headphones|electronics|clothing|shoes|apparel)\b|耳机|耳機|服装|服裝|电子产品|電子產品/iu.test(text)) category = 'shopping'
+    else if (/\b(?:groceries|grocery|fresh produce|bakery)\b|蔬菜|水果|牛奶|面包|麵包/iu.test(text)) category = 'food'
     else if (service === 'grabmart') category ??= 'food'
   }
   if (merchant?.value && appleServices.test(merchant.value)) category = undefined

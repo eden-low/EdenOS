@@ -122,6 +122,7 @@ export function createImageAiFunction(fetchHandler: (request: Request, time?: Im
       const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => {
         controller.abort(); reject(new Error('diagnostic-unavailable'))
       }, probeMs) })
+      if (!runtime.inspectAdmin) return response(503, { code: 'diagnostic-unavailable' })
       const admin = await Promise.race([runtime.inspectAdmin(env.VITE_FIREBASE_PROJECT_ID ?? '', controller.signal), expired])
       const end = sample(context)
       const consistent = entry !== null && end !== null && end.atMs >= entry.atMs && end.remainingMs <= entry.remainingMs &&

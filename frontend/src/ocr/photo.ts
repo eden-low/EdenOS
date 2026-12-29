@@ -8,9 +8,25 @@ export interface Crop {
 }
 export const uncropped: Crop = { left: 0, right: 0, top: 0, bottom: 0 }
 
+// Produced canvases already know their orientation-correct dimensions. Keep
+// only two numbers under the exact immutable Blob, never the bitmap itself.
+const encodedSizes = new WeakMap<Blob, { width: number; height: number }>()
+
+export async function photoSize(blob: Blob) {
+  const known = encodedSizes.get(blob)
+  if (known) return known
+  const decoded = await createImageBitmap(blob)
+  try { return { width: decoded.width, height: decoded.height } }
+  finally { decoded.close() }
+}
+
 export function canvasBlob(canvas: HTMLCanvasElement, quality = .89): Promise<Blob> {
-  return new Promise((resolve, reject) => canvas.toBlob(blob =>
-    blob ? resolve(blob) : reject(new ReceiptImageInputError('invalid')), 'image/jpeg', quality))
+  const { width, height } = canvas
+  return new Promise((resolve, reject) => canvas.toBlob(blob => {
+    if (!blob) return reject(new ReceiptImageInputError('invalid'))
+    encodedSizes.set(blob, { width, height })
+    resolve(blob)
+  }, 'image/jpeg', quality))
 }
 
 const stillHeifBrands = new Set(['heic', 'heix', 'mif1'])

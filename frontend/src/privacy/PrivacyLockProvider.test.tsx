@@ -24,7 +24,7 @@ function Harness() {
 }
 
 describe('PrivacyLockProvider', () => {
-  beforeEach(() => { localStorage.clear(); vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(null); vi.mocked(lockService.createPrivacyLockRecord).mockResolvedValue(record); vi.mocked(lockService.verifyPrivacyPin).mockResolvedValue(true) })
+  beforeEach(() => { localStorage.clear(); vi.mocked(lockService.readPrivacyLockRecord).mockReturnValue(record); vi.mocked(lockService.createPrivacyLockRecord).mockResolvedValue(record); vi.mocked(lockService.verifyPrivacyPin).mockResolvedValue(true) })
   afterEach(() => vi.useRealTimers())
 
   it('sets up without storing plaintext and supports session lock/unlock', async () => {
@@ -162,6 +162,46 @@ describe('PrivacyLockProvider', () => {
     fireEvent.click(screen.getByLabelText('Close dialog'))
     await act(async () => finish(true))
     expect(screen.getByText('locked')).toBeTruthy()
+  })
+
+  it('masks the amount on a short switch and invalidates a pending unlock across a tab lock', async () => {
+    storeDevicePin()
+    render(<PrivacyLockProvider><Harness /><FinancialAmount amountSen={1250} /></PrivacyLockProvider>)
+    fireEvent.click(screen.getByText('Unlock'))
+    await screen.findByText('RM 12.50')
+    fireEvent(window, new Event('blur'))
+    expect(screen.queryByText('RM 12.50')).toBeNull()
+    fireEvent(window, new Event('focus'))
+    expect(screen.getByText('RM 12.50')).toBeTruthy()
+    fireEvent(window, new StorageEvent('storage', { key: 'edenos.privacyLock.signal' }))
+    expect(screen.getByText('locked')).toBeTruthy()
+    let finish!: (ok: boolean) => void
+    vi.mocked(lockService.verifyPrivacyPin).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByText('Unlock'))
+    // 模拟另一个标签页先锁定、当前页还没收到 storage 事件。
+    localStorage.setItem('edenos.privacyLock.signal', 'peer-lock')
+    await act(async () => finish(true))
+    expect(screen.getByText('locked')).toBeTruthy()
+  })
+
+  it('does not let a late PIN change overwrite a peer update or a new account', async () => {
+    storeDevicePin()
+    const start = vi.fn()
+    function Change() {
+      const privacy = usePrivacyLock()
+      return <button onClick={() => start(privacy.changePin('123456', '654321'))}>Change now</button>
+    }
+    const view = render(<PrivacyLockProvider><Harness /><Change /></PrivacyLockProvider>)
+    fireEvent.click(screen.getByText('Unlock'))
+    await screen.findByText('unlocked')
+    let finish!: (ok: boolean) => void
+    vi.mocked(lockService.verifyPrivacyPin).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByText('Change now'))
+    view.unmount()
+    localStorage.setItem(lockService.privacyLockStorageKey, 'peer-record')
+    await act(async () => finish(true))
+    await expect(start.mock.calls[0][0]).resolves.toBe(false)
+    expect(localStorage.getItem(lockService.privacyLockStorageKey)).toBe('peer-record')
   })
 
   it('locks after the app returns from an extended background period', async () => {

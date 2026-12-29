@@ -1,11 +1,10 @@
-import type { ValidationAction } from '../shared/validationWindow'
 import { cert, getApps, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
 import { imageAiBuildScope } from './imageAiBuildContext'
-import { validationAccess, checkImageAccess, createImageAiBudget, ImageAiError } from './imageAiBudget'
+import { checkImageAccess, createImageAiBudget, ImageAiError } from './imageAiBudget'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
-import { inspectImageAiAdmin } from './imageAiAdminDiagnostics'
+import { staging } from './imageAiBuildFeatures'
 
 export interface ImageIdentity { uid: string; google: boolean }
 export function isGoogleImageIdentity(decoded: { uid?: unknown; firebase?: { sign_in_provider?: unknown; identities?: Record<string, unknown> } }): boolean {
@@ -41,17 +40,10 @@ export function createImageAiRuntime(env: NodeJS.ProcessEnv = process.env) {
       if (!configured() || !scope) throw new ImageAiError('ai-disabled')
       await checkImageAccess(createFirestoreImageAiStore(getFirestore(app())), scope, uid)
     },
-    async validation(uid: string, grant: number, action: ValidationAction, proof?: string) {
-      if (!configured() || scope !== 'staging') throw new ImageAiError('ai-disabled')
-      return validationAccess(createFirestoreImageAiStore(getFirestore(app())), scope, uid, grant, action, proof)
-    },
+    ...staging?.siteOperations(scope, configured, app, account),
     getBudget() {
       if (!configured() || !scope) throw new ImageAiError('ai-disabled')
       return { scope, budget: createImageAiBudget(createFirestoreImageAiStore(getFirestore(app()))) }
-    },
-    async inspectAdmin(expectedProject: string, signal: AbortSignal) {
-      if (!account) throw new Error('diagnostic-unavailable')
-      return inspectImageAiAdmin(app(), account, expectedProject, signal)
     },
   }
 }
