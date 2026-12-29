@@ -24,6 +24,8 @@ export function localEngine(read: Pick<LocalReceipt, 'engine' | 'crossChecked'>)
   return read.crossChecked ? 'both' : read.engine
 }
 export interface ReceiptRecognition extends CloudObservation {
+  diagnostics?: import('../types/receipt').ReceiptCandidate['diagnostics']
+  paymentConfirmedByUser?: boolean
   engine?: ReceiptEngine
   route: ReceiptRoute
   elapsedMs?: number

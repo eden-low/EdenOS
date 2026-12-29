@@ -2,7 +2,7 @@
 import { expect, it, vi } from 'vitest'
 import { extractSingleReceipt, validateReceiptExtraction } from './receiptExtraction'
 import { samples, scoreSamples } from './testSupport/receiptCases'
-import { checkCloudFields } from '../src/ocr/receiptReview'
+import { checkCloudFields, paymentQuestion } from '../src/ocr/receiptReview'
 import type { ReceiptCandidate } from '../src/types/receipt'
 
 const historical = ['refund', 'transfer', 'balance', 'payment-pending', 'payment-failed', 'no-evidence', 'no-digits']
@@ -107,4 +107,17 @@ it('does not subtract discounts, treat coins as money, or choose among competing
   const { client } = delivery('实付 MYR32', 'GrabFood 小计 MYR40 优惠 MYR8 GrabCoins')
   expect(client.amountSen).toBeUndefined()
   expect(client.decision?.reviewSen).toBe(3200)
+})
+
+it('exposes only bounded diagnostic flags for matched, withheld and missing amounts', () => {
+  const { server, fields } = delivery('总价 MYR32')
+  const { diagnostics } = server
+  expect(diagnostics).toMatchObject({ modelAmountPresent: true, modelCurrencyPresent: true,
+    finalAmountEvidencePresent: true, paymentStatusDetected: 'unknown', serverReviewAmountPresent: true,
+    amountRejectedReason: 'confirm-payment', manualConfirmationRequired: true })
+  expect(paymentQuestion(checkCloudFields({ ...fields, diagnostics }))).toBe(3200)
+  expect(delivery('总价 RM32', 'GrabFood', null).server.diagnostics?.amountRejectedReason).toBe('model-missing')
+  expect(delivery('总价 RM32 USD').server.diagnostics?.amountRejectedReason).toBe('currency-conflict')
+  expect(delivery('总价 RM32', 'GrabFood 已支付').server.diagnostics?.amountRejectedReason).toBe('none')
+  expect(JSON.stringify(diagnostics)).not.toMatch(/Synthetic|3200|MYR|GrabFood|总价|2026/)
 })

@@ -171,6 +171,28 @@ try {
   assert.deepEqual((await db.doc(guardPath('leases')).get()).data()?.slots, [])
   events.push({ test: 'controlled-validation-race', contenders: race.length, attempted, approved: ok.approved, legacyUnchanged: true })
 
+  // A late, duplicated review is a metadata-only transaction, even across adapters.
+  const omission = createImageExecution(createImageAiBudget(store), {
+    uid: 'alice', scope: 'staging', operation: 'receipt-ocr', receiptTrial: true,
+    key: Date.now() + '.' + randomUUID(), bodyHash: digest('missing-synthetic'),
+    validation: { grant, index: 1, proofHash: digest(randomUUID()) },
+  }, createImageRequestTime(() => 30000, undefined, true)!)
+  await omission.attempt('gemini-3.5-flash-lite', async () => undefined)
+  await omission.finish('done', true)
+  const held = await validationAccess(store, 'staging', 'alice', grant, 'status')
+  assert(held.failureRef)
+  const entries = async () => (await db.collection('_imageAiGuard').get()).docs
+    .filter(doc => doc.id !== 'receipt_validation_446').map(doc => doc.data())
+  const beforeReview = await entries()
+  const reviews = await Promise.all(Array.from({ length: 5 }, () =>
+    validationAccess(createFirestoreImageAiStore(db), 'staging', 'alice', grant, 'review-failed', held.failureRef)))
+  for (const review of reviews) {
+    assert.equal(review.approved, 1); assert.equal(review.reviewed, 2); assert.equal(review.failed, 1)
+    assert.equal(review.used, 2); assert.equal(review.expiresAt, held.expiresAt)
+  }
+  assert.deepEqual(await entries(), beforeReview)
+  events.push({ test: 'concurrent-quality-review', devices: reviews.length, chargedAgain: false })
+
   const p = testImagePolicy(); p.limits.globalDaily = 8
   p.scopes.production.allowedUids = Array.from({ length: 24 }, (_, i) => `synthetic-${i}`)
   await reset(p)

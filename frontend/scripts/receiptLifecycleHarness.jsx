@@ -78,6 +78,18 @@ window.fetch = async (url, init = {}) => {
     if (url === '/.netlify/functions/receipt-eligibility') {
       counts.checks++
       const action = headers.get('X-EdenOS-Validation')
+      if (options.has('held')) {
+        const ref = 'b'.repeat(64)
+        if (action) {
+          if (action !== 'review-failed' || init.body !== 'quality-miss-confirmed:' + ref || lab.failed) return invalidRequest()
+          lab.failed = true
+        }
+        lab.closes ??= Date.now() + 200000
+        return Response.json({ eligible: true, validation: {
+          state: lab.failed ? 'ready' : 'held', used: 1, approved: 0, reviewed: Number(!!lab.failed),
+          failed: Number(!!lab.failed), expiresAt: lab.closes, failureRef: lab.failed ? undefined : ref,
+        } })
+      }
       if (action === 'open') lab.opened = true
       if (action === 'approve') {
         if (init.body !== correlation) return invalidRequest()
@@ -134,6 +146,14 @@ window.fetch = async (url, init = {}) => {
     'X-EdenOS-Admission': lab.reply === 'rejected' ? 'rejected' : 'accepted',
     'X-EdenOS-Correlation': lab.reply === 'invalid-id' ? 'never-show-test-canary' : correlation,
   } }
+  if (lab.reply === 'unconfirmed') return Response.json({
+    merchant: 'Synthetic Cafe', amountSen: null, currency: 'MYR', receiptDate: '2026-12-18',
+    category: 'food', amountIssue: 'ambiguous', fallbackUsed: false,
+    decision: { direction: 'expense', status: 'unknown', platform: 'Grab', service: 'GrabFood', evidence: 'review', reviewSen: 1470 },
+    diagnostics: { modelAmountPresent: true, modelCurrencyPresent: true, finalAmountEvidencePresent: true,
+      paymentStatusDetected: 'unknown', amountRejectedReason: 'confirm-payment', serverReviewAmountPresent: true,
+      directionConflict: false, currencyConflict: false, manualConfirmationRequired: true },
+  }, response)
   if (lab.reply === 'refund') return Response.json({
     merchant: 'Synthetic Cafe', amountSen: null, currency: 'MYR', receiptDate: '2026-12-18',
     category: null, amountIssue: 'ambiguous', fallbackUsed: false,

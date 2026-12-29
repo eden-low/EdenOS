@@ -43,6 +43,7 @@ export interface ImageAiTimingTrace {
   trialMerchantMatch?: boolean
   trialAmountMatch?: boolean
   trialMyrEvidence?: boolean
+  receipt?: import('../shared/receiptDiagnostics').ReceiptDiagnostics
   admission?: 'accepted' | 'rejected'
   settlementState?: 'not-required' | 'not-sent' | 'ended' | 'unknown' | 'unconfirmed'
   elapsedMs(): number

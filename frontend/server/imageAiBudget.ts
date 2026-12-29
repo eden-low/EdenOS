@@ -224,16 +224,27 @@ function validationRequest(index: number) {
 interface Campaign {
   openedAt: number; used: number; approved: number; halted: boolean; uidHash: string
   images: string[]; keys: string[]; proofHash: string
+  failures?: { index: number; ref: string; proofHash: string; at: number; reason: 'quality-miss' }[]
 }
+function reviewed(c: Campaign) { return c.approved + (c.failures?.length ?? 0) }
+const bindingPattern = /^[a-f0-9]{64}$/
 function campaign(data: GuardData | undefined, uidHash: string, now: number, grant: number): Campaign | undefined {
   if (!Number.isSafeInteger(grant) || grant <= 0 || now < grant) fail()
   if (!data) return
   const c = data as unknown as Campaign
+  integer(c.used, validationCount)
+  integer(c.approved, c.used)
   const hashes = (a: unknown) => Array.isArray(a) && a.length === c.used && new Set(a).size === c.used &&
     a.every(h => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h))
+  if (c.failures !== undefined && (!Array.isArray(c.failures) || c.failures.length > validationCount ||
+    c.failures.some((f, i) => !f || !Number.isInteger(f.index) || f.index < 0 || f.index >= c.used ||
+      (i > 0 && c.failures![i - 1].index >= f.index) || typeof f.ref !== 'string' || !bindingPattern.test(f.ref) ||
+      typeof f.proofHash !== 'string' || !bindingPattern.test(f.proofHash) || f.reason !== 'quality-miss' || !Number.isSafeInteger(f.at) ||
+      f.at < c.openedAt || f.at > now))) fail()
   if (c.uidHash !== uidHash || !Number.isSafeInteger(c.openedAt) || c.openedAt > now ||
-    typeof c.halted !== 'boolean' || integer(c.used, validationCount) - integer(c.approved, c.used) > 1 ||
-    !hashes(c.images) || !hashes(c.keys) || (c.used === c.approved ? c.proofHash !== '' :
+    typeof c.halted !== 'boolean' ||
+    reviewed(c) > c.used || c.used - reviewed(c) > 1 ||
+    !hashes(c.images) || !hashes(c.keys) || (c.used === reviewed(c) ? c.proofHash !== '' :
       !/^[a-f0-9]{64}$/.test(c.proofHash))) fail()
   return c
 }
@@ -250,7 +261,8 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
     if (policy.scopes.staging.allowedUids.length !== 1) closed()
     let c = campaign(record.data, uidHash, now, grant)
     const expiresAt = (c?.openedAt ?? grant) + validationMs
-    const result = (state: ValidationStatus['state']) => ({ state, used: c?.used ?? 0, approved: c?.approved ?? 0,
+    const result = (state: ValidationStatus['state'], failureRef?: string) => ({ state, used: c?.used ?? 0, approved: c?.approved ?? 0,
+      reviewed: c ? reviewed(c) : 0, failed: c?.failures?.length ?? 0, ...(failureRef ? { failureRef } : {}),
       expiresAt: (c?.openedAt ?? grant) + validationMs })
     if (now >= expiresAt) return result('expired')
     async function availability(): Promise<'ready' | 'waiting'> {
@@ -271,22 +283,48 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       tx.set(campaignPath, { ...c, halted: true })
       return result('halted')
     }
-    if (action === 'approve') {
-      if (!proof || digest(proof) !== c.proofHash || c.used !== c.approved + 1) closed()
-      const id = validationRequest(c.approved)
+    const failing = action === 'review-failed'
+    const cursor = reviewed(c)
+    // A replay must never advance a different pending sample.
+    if (failing && proof && c.failures?.some(f => f.ref === proof)) {
+      return result(cursor < c.used ? 'held' : c.used === validationCount ? 'complete' : await availability())
+    }
+    if (cursor < c.used) {
+      const id = validationRequest(cursor)
       const [req, leases] = await tx.getAll([guardPath('req_' + id), guardPath('leases')])
       const r = ledger(req.data)
-      if (r.requestId !== id || r.uidHash !== uidHash || r.scope !== scope || r.operation !== 'receipt-ocr' ||
-        r.state !== 'done' || r.started !== 1 || r.reserved !== 0 || r.inFlight || r.terminalOutcome !== 'ended' ||
-        req.data?.lastModel !== receiptTrialModel || r.bodyHash !== c.images[c.approved] ||
-        slots(leases.data).some(slot => slot.requestId === id)) closed()
+      const started = req.data?.lastAttemptAt, finished = req.data?.finishedAt
+      const settled = r.requestId === id && r.uidHash === uidHash && r.scope === scope && r.operation === 'receipt-ocr' &&
+        r.state === 'done' && r.started === 1 && r.reserved === 0 && !r.inFlight && r.terminalOutcome === 'ended' &&
+        r.leaseRetiredAt === undefined && req.data?.lastModel === receiptTrialModel && r.bodyHash === c.images[cursor] &&
+        typeof started === 'number' && Number.isSafeInteger(started) && started >= c.openedAt &&
+        typeof finished === 'number' && Number.isSafeInteger(finished) && finished >= started && finished <= now &&
+        finished < r.deadline && finished < r.leaseUntil && typeof r.correlation === 'string' &&
+        /^[a-f0-9-]{36}$/.test(r.correlation) && /^[a-f0-9-]{36}$/.test(r.owner) &&
+        !slots(leases.data).some(slot => slot.requestId === id || slot.uidHash === uidHash)
+      // Bind the disposition to the current campaign, full server correlation,
+      // admission owner, key and lost proof digest. No image or identity in the response.
+      const ref = digest(JSON.stringify(['quality-review-v1', grant, c.openedAt, cursor, id, r.owner,
+        r.correlation, c.keys[cursor], c.proofHash, started, finished]))
+      // The only pre-diagnostic exception is the independently audited, settled
+      // omission. A prefix, client statement or slot number alone cannot qualify.
+      const auditedOmission = cursor === 0 && ref === 'ebfa368f6e4631987c3c5ee09d61a609062304639317ac9db631af5f319d45c3'
+      const eligible = settled && (auditedOmission || req.data?.qualityMiss === true)
+      if (action !== 'approve' && !failing) return result('held', eligible ? ref : undefined)
+      if (!settled || !proof) closed()
+      if (failing) {
+        if (!eligible || proof !== ref) closed()
+        c.failures = [...(c.failures ?? []), { index: cursor, ref, proofHash: c.proofHash, at: now, reason: 'quality-miss' }]
+      } else {
+        if (eligible || digest(proof) !== c.proofHash) closed()
+        c.approved += 1
+      }
       const next = c.used === validationCount ? 'complete' : await availability()
-      c.approved = c.used
       c.proofHash = ''
       tx.set(campaignPath, { ...c })
       return result(next)
     }
-    if (c.used !== c.approved) return result('held')
+    if (failing || action === 'approve') closed()
     if (c.used === validationCount) return result('complete')
     return result(await availability())
   }, action === 'status' ? { readOnly: true } : undefined)
@@ -318,7 +356,7 @@ export function createImageAiBudget(store: GuardStore) {
         const keyHash = digest(input.key)
         if (!c || c.halted || now >= c.openedAt + validationMs || !input.receiptTrial || input.scope !== 'staging' ||
           input.operation !== 'receipt-ocr' || requestId !== validationRequest(index) || c.used !== index ||
-          c.approved !== index || c.images.includes(input.bodyHash) || c.keys.includes(keyHash) ||
+          reviewed(c) !== index || c.images.includes(input.bodyHash) || c.keys.includes(keyHash) ||
           !/^[a-f0-9]{64}$/.test(proofHash) || !/^[a-f0-9]{64}$/.test(input.bodyHash)) closed()
         next = { ...c, used: index + 1, images: [...c.images, input.bodyHash], keys: [...c.keys, keyHash], proofHash }
       }
@@ -487,7 +525,7 @@ export function createImageAiBudget(store: GuardStore) {
     },
     async finish(handle: ImageRequestOwner, state: 'done' | 'failed',
       proof?: { latestAttempt: number; confirmedAttempt: number; outcome: 'unsent' | 'ended' | 'unknown';
-        admission: ImageAdmission }) {
+        admission: ImageAdmission; qualityMiss?: boolean }) {
       await store.transact(async (tx) => {
         const requestPath = guardPath(`req_${handle.requestId}`)
         // Only a confirmed receipt permit can take the batched settlement path.
@@ -535,7 +573,9 @@ export function createImageAiBudget(store: GuardStore) {
         if (proof?.outcome === 'unsent') r.terminalOutcome = 'not-sent'
         if (proof?.outcome === 'ended') r.terminalOutcome = 'ended'
         slot.quarantined = r.inFlight
-        tx.set(guardPath(`req_${r.requestId}`), { ...r, finishedAt: snap.time })
+        tx.set(guardPath(`req_${r.requestId}`), { ...r, finishedAt: snap.time,
+          ...(proof?.admission.validation && proof.qualityMiss === true && r.state === 'done' &&
+            r.terminalOutcome === 'ended' ? { qualityMiss: true } : {}) })
         tx.set(guardPath('leases'), { slots: r.inFlight ? active : active.filter((s) => s !== slot) })
       })
     },

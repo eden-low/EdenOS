@@ -93,7 +93,12 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const status = risk.status
   const decision: ReceiptDecision = { ...labels, direction, status, evidence }
   if (amount && exact && currency && !unsafe && reviewableContext && !uncertain && (final || (risk.direction && risk.direction !== 'unknown'))) decision.reviewSen = amount
-  return { decision, currency, digits }
+  return { decision, currency, digits, modelCurrencyPresent: symbols.length > 0,
+    currencyConflict: inconsistentCurrency || symbols.length > 1,
+    directionConflict: risk.direction === 'unknown',
+    finalAmountEvidencePresent: final && exact && !unsafe,
+    manualConfirmationRequired: needsReview && direction === 'expense' && status === 'unknown' &&
+      evidence === 'review' && !risk.direction && !contextExcluded && !!decision.reviewSen }
 }
 
 // Only bounded enums and a numeric cross-check cross the server boundary.

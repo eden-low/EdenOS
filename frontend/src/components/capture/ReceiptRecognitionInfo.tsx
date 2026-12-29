@@ -7,6 +7,7 @@ function observed(value?: boolean | null) {
 }
 
 function TechnicalDetails({ data }: { data: ReceiptRecognition }) {
+  const flags = data.diagnostics
   const rows = [
     ['Engine', data.engine && engines[data.engine]],
     ['Selected mode', routes[data.route]],
@@ -18,6 +19,18 @@ function TechnicalDetails({ data }: { data: ReceiptRecognition }) {
     ['Local takeover', data.takeover ? 'Yes' : 'No'],
     ['Takeover reason', data.takeover ? takeoverLabel(data.takeover) : 'None'],
     ['Correlation ID', data.correlation],
+    ...(flags ? [
+      ['Model amount present', observed(flags.modelAmountPresent)],
+      ['Currency in evidence', observed(flags.modelCurrencyPresent)],
+      ['Final amount evidence', observed(flags.finalAmountEvidencePresent)],
+      ['Payment status detected', flags.paymentStatusDetected],
+      ['Amount gate', flags.amountRejectedReason],
+      ['Server review amount', observed(flags.serverReviewAmountPresent)],
+      ['Client amount cleared', observed(flags.clientAmountCleared)],
+      ['Direction conflict', observed(flags.directionConflict)],
+      ['Currency conflict', observed(flags.currencyConflict)],
+      ['Payment confirmation needed', observed(flags.manualConfirmationRequired)],
+    ] : []),
   ] as const
   return <details className="mt-2 min-w-0 text-sm text-[var(--text-secondary)]">
     <summary className="cursor-pointer py-2 font-semibold">Technical Details</summary>
@@ -34,6 +47,7 @@ export function ReceiptRecognitionInfo({ recognition }: { recognition: ReceiptRe
   return <div className="my-2 min-w-0 text-sm">
     {engine && <strong className="block text-[var(--accent-soft)]">{engines[engine]}</strong>}
     {takeover && <p>{takeover === 'user' ? 'Switched to device' : 'Cloud unavailable · Read on device'}</p>}
+    {recognition.paymentConfirmedByUser && <p>Payment confirmed by you · 付款由你确认</p>}
     {stagingBuildInfo && <>
       {(engine === 'gemini' || takeover) && <p role="status" className="font-medium">
         {engine === 'gemini' ? 'Gemini completed' : 'Local fallback'}

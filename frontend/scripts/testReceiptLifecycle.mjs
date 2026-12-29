@@ -349,6 +349,36 @@ async function validationPicker(device, kind) {
   console.log(id, 'ok')
 }
 
+async function recovery(device) {
+  await openPicker(device, '&held')
+  await wait(hasButton('Reviewed — Failed'), 'held receipt')
+  assert(await evaluate('lab.button("Reviewed — Failed").disabled && !document.querySelector("#receipt-file")'))
+  assert(await evaluate(visibleText('1 used · 7 remaining')))
+  await shot(device + '-pending-review')
+  await evaluate('document.querySelector("input[type=checkbox]").click()')
+  await wait('!lab.button("Reviewed — Failed").disabled', 'manual review only')
+  await evaluate('const button=lab.button("Reviewed — Failed");button.click();button.click()')
+  await wait(visibleText('2. DuitNow Transfer'), 'correct next slot')
+  assert(await evaluate(visibleText('1 used · 7 remaining')))
+  assert(await evaluate(visibleText('Passed 0 · Reviewed Failed 1')))
+  assert(await evaluate('!lab.counts.sends && !lab.counts.invalid && !lab.counts.records && !lab.counts.storage'))
+  await shot(device + '-next-sample')
+  results.push({ id: device + '-failure-review', failed: [] })
+}
+
+async function paymentReview(device) {
+  await openReceipt(device, 'waiting')
+  await evaluate('lab.reply="unconfirmed"; lab.release()')
+  await wait(hasButton('Yes, paid'), 'confirm payment, not expense')
+  assert(await evaluate('!document.querySelector("#expense-amount") && !lab.counts.records'))
+  await shot(device + '-payment')
+  await button('Yes, paid')
+  await wait('document.querySelector("#expense-amount")?.value==="14.70"', 'confirmed amount in editor')
+  assert(await evaluate(visibleText('Payment confirmed by you')))
+  assert(await evaluate('lab.counts.sends===1 && !lab.counts.records && !lab.counts.invalid && !lab.counts.storage'))
+  results.push({ id: device + '-user-payment', failed: [] })
+}
+
 async function controlled(device, kind) {
   const id = device + '-' + kind
   await openPicker(device, '&' + kind)
@@ -731,6 +761,7 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
       await session.viewport({ width, height, deviceScaleFactor: 1, mobile: mobile(device) })
       if (privacyOnly) { await lockedEntries(device); continue }
       if (validation) {
+        await recovery(device)
         for (const kind of ['return-first','change-first','lock','exit','account','cancel']) await validationPicker(device, kind)
         for (const kind of ['success','lock','switch','account','timeout','expired','cancel']) await controlled(device, kind)
         continue
@@ -740,6 +771,7 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
         break
       }
       if (!baseline) {
+        if (!staging) await paymentReview(device)
         await separateReview(device)
         const routes = ['manual', 'local-only', 'smart-enhance']
         if (!staging) routes.push('smart-cloud', 'smart-switch')

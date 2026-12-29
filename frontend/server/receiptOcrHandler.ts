@@ -1,3 +1,4 @@
+import { readReceiptDiagnostics } from '../shared/receiptDiagnostics'
 import { validationGrant } from './validationBuild'
 import { randomUUID } from 'node:crypto'
 import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName, receiptTrialEnd } from '../shared/receiptTrial'
@@ -42,6 +43,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
     const entered = performance.now()
     let execution: ReturnType<typeof createImageExecution> | undefined
     let requestState: ImageRequestState | undefined
+    let qualityMiss = false
     let stage = 'auth', outcome: 'done' | 'failed' = 'failed'
     async function work() {
       const result = await (async () => {
@@ -104,6 +106,19 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
             index: Number(index), grant: validationGrant, proofHash: digest(proof),
           } } : trialUntil ? { receiptTrial: true, receiptTrialUntilMs: trialUntil } : {}) }, requestTime, trace)
         const result = await dependencies.extract({ image: bytes, mimeType }, execution)
+        if (validating && result && typeof result === 'object') {
+          const fields = result as Partial<ReceiptExtractionResult>
+          const flags = readReceiptDiagnostics(fields.diagnostics)
+          if (flags && trace) trace.receipt = flags
+          // No suggested money, no contradictory direction and no risky payment state.
+          // Any incorrect prefill or uncertain outcome still needs independent review.
+          qualityMiss = !!flags && !flags.directionConflict && !flags.currencyConflict &&
+            !flags.modelAmountPresent && flags.amountRejectedReason === 'model-missing' &&
+            !flags.serverReviewAmountPresent && fields.amountSen === null && fields.amountIssue === 'missing' &&
+            fields.decision?.evidence === 'missing' && !fields.decision.reviewSen &&
+            ['unknown', 'expense'].includes(fields.decision.direction) &&
+            ['unknown', 'paid'].includes(fields.decision.status)
+        }
         if (trial && !validating && trace && result && typeof result === 'object') {
           const fields = result as Partial<ReceiptExtractionResult>
           trace.trialMerchantMatch = fields.merchant?.trim().toUpperCase() === 'SYNTHETIC CAFE'
@@ -121,7 +136,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         stage = 'settlement'
         try {
           if (trace) trace.requestMs.settlementStart = trace.elapsedMs()
-          requestState = await execution.finish(outcome)
+          requestState = await execution.finish(outcome, qualityMiss)
           if (trace) trace.requestMs.settlementEnd = trace.elapsedMs()
         }
         catch { throw new ImageAiError('budget-unavailable') }
