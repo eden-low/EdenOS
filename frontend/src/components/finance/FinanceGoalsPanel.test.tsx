@@ -1,3 +1,4 @@
+import { PrivacyLockContext, unlockedPrivacyLock } from '../../privacy/privacyLockContext'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { FinancePlanningContext, type FinancePlanningContextValue } from '../../state/financePlanningContextDefinition'
@@ -48,4 +49,26 @@ describe('Finance goals management', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save goal' }))
     await waitFor(() => expect(createGoal).toHaveBeenCalledWith({ name: 'Car', targetAmountSen: 3_000_000, targetDate: null, status: 'active' }, 1_200_000))
   })
+})
+
+it('keeps allocations private on relock and never queues an archive on unlock', () => {
+  const context = value({ goals: [{ id: 'plan', name: 'Plan', targetAmountSen: 50000, allocatedAmountSen: 0,
+    targetDate: null, status: 'active', createdAt: 1, updatedAt: 1, source: 'stored' }] })
+  const requestUnlock = vi.fn()
+  const view = (locked: boolean) => <PrivacyLockContext.Provider value={{ ...unlockedPrivacyLock, enabled: true, locked, requestUnlock }}>
+    <FinancePlanningContext.Provider value={context}><FinanceGoalsPanel /></FinancePlanningContext.Provider>
+  </PrivacyLockContext.Provider>
+  const app = render(view(true))
+  fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+  expect(requestUnlock).toHaveBeenCalledOnce()
+  app.rerender(view(false))
+  expect(context.setGoalArchived).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Allocate' }))
+  fireEvent.change(screen.getByLabelText('Amount (RM)'), { target: { value: '35.00' } })
+  app.rerender(view(true))
+  expect(screen.queryByDisplayValue('35.00')).toBeNull()
+  expect(screen.queryByText('Confirm allocation')).toBeNull()
+  app.rerender(view(false))
+  expect(screen.getByDisplayValue('35.00')).toBeTruthy()
+  expect(context.contributeToGoal).not.toHaveBeenCalled()
 })
