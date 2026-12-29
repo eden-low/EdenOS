@@ -2,13 +2,15 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 're
 import type { ValidationStatus } from '../../../shared/validationWindow'
 import { receiptValidation } from '../../services/receiptAccess'
 import { readCloudOnce } from '../../ocr/hybridReceipt'
-import { editPhoto, prepareCaptureImage, uncropped } from '../../ocr/photo'
+import { editPhoto, prepareCaptureImage, receiptImageError, uncropped } from '../../ocr/photo'
 import { startReceiptStage } from '../../ocr/receiptTiming'
 import { ReceiptOcrError } from '../../services/receiptOcrService'
 import { useCaptureExit, type useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import type { ReceiptCandidate } from '../../types/receipt'
 import { localEngine, type ReceiptRecognition } from '../../ocr/receiptRecognition'
 import { ReceiptRecognitionInfo } from './ReceiptRecognitionInfo'
+import { ReceiptImageInputError, RECEIPT_UPLOAD_MAX_BYTES } from '../../services/receiptImage'
+import { ReceiptFileInput } from './ReceiptFileInput'
 import { ReceiptCheck } from './ReceiptCheck'
 import { Button } from '../ui/button'
 
@@ -34,6 +36,8 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
   const [status, setStatus] = useState<ValidationStatus>()
   const [stage, setStage] = useState('Checking account and window…')
   const [photo, setPhoto] = useState<{ blob: Blob; url: string }>()
+  const [imageError, setImageError] = useState('')
+  const [previewReady, setPreviewReady] = useState(false)
   const [checked, setChecked] = useState(false)
   const [review, setReview] = useState<ReceiptCandidate>()
   const [recognition, setRecognition] = useState<ReceiptRecognition>()
@@ -57,6 +61,8 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     if (url.current) URL.revokeObjectURL(url.current)
     url.current = ''
     setPhoto(undefined)
+    setPreviewReady(false)
+    setImageError('')
     setChecked(false)
   }
   function clear() {
@@ -120,27 +126,46 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     const timer = window.setTimeout(load, 0)
     return () => window.clearTimeout(timer)
   }, [])
+  function selectionFailed(message: string) {
+    forgetPhoto()
+    onDirty(false)
+    setStage('')
+    setImageError(message)
+  }
   async function choose(file: File) {
-    if (job.current || sentOnce.current || privacy.locked || status?.state !== 'ready') return
+    if (job.current || sentOnce.current || privacy.locked || status?.state !== 'ready' || Date.now() >= status.expiresAt) return
     const task = begin()
     forgetPhoto()
     setStage('Preparing receipt…')
+    const timer = window.setTimeout(() => {
+      if (!active(task)) return
+      task.abort()
+      job.current = null
+      selectionFailed('Preparing the preview timed out. Choose a smaller JPEG or PNG copy.')
+    }, 20000)
+    task.signal.addEventListener('abort', () => window.clearTimeout(timer), { once: true })
     try {
       const end = startReceiptStage('preprocessing')
       // Rasterize the chosen redacted copy, removing filename, embedded thumbnail and EXIF.
-      const blob = await prepareCaptureImage(file, task.signal).then(image => editPhoto(image, 0, uncropped)).finally(end)
+      const blob = await prepareCaptureImage(file, task.signal).then(image => {
+        task.signal.throwIfAborted()
+        return editPhoto(image, 0, uncropped)
+      }).finally(end)
       if (!active(task)) return
-      if (blob.size > 4194304) throw Error()
+      if (blob.size > RECEIPT_UPLOAD_MAX_BYTES) throw new ReceiptImageInputError('too-large')
       url.current = URL.createObjectURL(blob)
       setPhoto({ blob, url: url.current })
       onDirty(true)
       setStage('')
-    } catch {
-      if (active(task)) setStage('Image unavailable. Cancel and choose a smaller redacted copy.')
-    } finally { if (active(task)) job.current = null }
+    } catch (cause) {
+      if (active(task)) selectionFailed(receiptImageError(cause))
+    } finally {
+      window.clearTimeout(timer)
+      if (active(task)) job.current = null
+    }
   }
   async function send() {
-    if (!status || status.state !== 'ready' || !photo || !checked || privacy.concealed || job.current ||
+    if (!status || status.state !== 'ready' || !photo || !previewReady || !checked || privacy.concealed || job.current ||
         sentOnce.current || status.used >= 8 || Date.now() >= status.expiresAt) return
     if (!window.confirm('Upload this redacted ' + names[status.used] + ' image to Gemini (' + model + ')' +
       ' once? This may incur a charge. No transaction will be saved.')) return
@@ -200,6 +225,8 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
   const safe = review && !stopped && !local && !stage
   const hidden = privacy.concealed
   return <div className="grid min-w-0 gap-3 text-sm">
+    {!privacy.locked && status?.state === 'ready' && !paused && !sent &&
+      <ReceiptFileInput disabled={!!stage} onOpen={() => setChecked(false)} onFile={file => void choose(file)} />}
     {hidden ? <div role="status">Receipt details hidden.
       {privacy.locked && <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button>}
     </div> : <>
@@ -220,14 +247,16 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
         <p>Use a redacted copy. Hide names, phones, addresses, bank and account numbers, order IDs, references, QR codes and maps. Keep amount, currency, merchant, date, payment status and transaction labels.</p>
         <p>Google processes the image and response. Paid API data may be retained for safety or legal purposes. No transaction is saved.</p>
         {!stage && <Button asChild variant="secondary"><label htmlFor="receipt-file">{photo ? 'Replace redacted image' : 'Choose redacted image'}</label></Button>}
-        <input className="sr-only" id="receipt-file" type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif"
-          onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void choose(file) }} />
+        {imageError && <p role="alert">{imageError} Nothing was uploaded.</p>}
       </>}
       {photo && !sent && <>
-        <img src={photo.url} alt="Redacted image preview" className="mx-auto max-h-64 max-w-full rounded-lg object-contain" />
-        <label className="flex items-start gap-2"><input type="checkbox" checked={checked} onChange={event => setChecked(event.target.checked)} />
+        <img key={photo.url} src={photo.url} alt="Redacted image preview"
+          onLoad={() => { if (url.current === photo.url) setPreviewReady(true) }}
+          onError={() => { if (url.current === photo.url) selectionFailed('Preview unavailable. Choose another image.') }}
+          className="mx-auto max-h-64 max-w-full rounded-lg object-contain" />
+        <label className="flex items-start gap-2"><input type="checkbox" disabled={!previewReady} checked={checked} onChange={event => setChecked(event.target.checked)} />
           I checked this preview and removed private details. Only this image will be sent.</label>
-        <Button type="button" disabled={!checked} onClick={() => void send()}>Confirm one upload</Button>
+        <Button type="button" disabled={!previewReady || !checked} onClick={() => void send()}>Confirm one upload</Button>
       </>}
       {sent && stage && photo && !local && <Button type="button" onClick={() => void takeover()}>Use device now</Button>}
       {sent && photo && <p>A sent attempt may be charged. Switching or cancelling pauses the test.</p>}
