@@ -158,7 +158,8 @@ function ReceiptCaptureForAccount({
   const exportRef = useRef<{ url: string; timer: number } | null>(null)
   const generationRef = useRef(0)
 
-  useEffect(() => {
+  // Register the draft before the preview is painted. Closing on its first frame must ask to discard.
+  useLayoutEffect(() => {
     onDirtyChange(Boolean(image || result || worksheet))
   }, [image, result, worksheet, onDirtyChange])
 
