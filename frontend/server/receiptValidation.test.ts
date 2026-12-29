@@ -1,14 +1,16 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { validationMs } from '../shared/validationWindow'
+import { validationMs, type ValidationAction } from '../shared/validationWindow'
 import { imageAiBuildFiles } from '../scripts/prepareCosmosDiagnostics'
-import { createImageAiBudget, digest, guardPath, imageRequestOwner, receiptTrialModel, validationAccess } from './imageAiBudget'
+import { createImageAiBudget, digest, guardPath, imageRequestOwner, receiptTrialModel, validationAccess, type ValidationAssessment } from './imageAiBudget'
+import { extractSingleReceipt } from './receiptExtraction'
+import { openSample } from './stagingImageTools'
 import { createReceiptOcrHandler } from './receiptOcrHandler'
 import { createReceiptEligibility } from './receiptEligibility'
 import { createImageRequestTime } from './imageAiTiming'
 import { createImageAiTimingTrace } from './imageAiTimingTrace'
-import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
+import { MemoryGuardStore, testImagePolicy, unitImageExecution } from './testSupport/imageAi'
 
 const grant = vi.hoisted(() => Date.now() - 10000)
 vi.mock('./validationBuild', () => ({ validationGrant: grant }))
@@ -20,7 +22,7 @@ function setup() {
   policy.scopes.staging.allowedUids = ['alice']
   store.docs.set(guardPath('policy'), { ...policy })
   const budget = createImageAiBudget(store)
-  const access = (action: 'status' | 'open' | 'approve' | 'review-failed' | 'stop', proof?: string) =>
+  const access = (action: ValidationAction, proof?: string) =>
     validationAccess(store, 'staging', 'alice', grant, action, proof)
   const send = async (index: number, image = String(index), key = store.now + '.' + randomUUID()) => {
     const proof = randomUUID()
@@ -28,8 +30,8 @@ function setup() {
       bodyHash: digest(image), receiptTrial: true as const, validation: { grant, index, proofHash: digest(proof) } }
     const owner = imageRequestOwner(input)
     const permit = await budget.admit(input, owner, receiptTrialModel, () => store.now + 20000)
-    const settle = (outcome: 'ended' | 'unknown', qualityMiss = false) => budget.finish(owner, outcome === 'ended' ? 'done' : 'failed',
-      { latestAttempt: 1, confirmedAttempt: 1, outcome, admission: input, qualityMiss })
+    const settle = (outcome: 'ended' | 'unknown', assessment: ValidationAssessment = 'candidate') => budget.finish(owner, outcome === 'ended' ? 'done' : 'failed',
+      { latestAttempt: 1, confirmedAttempt: 1, outcome, admission: input, assessment })
     return { proof, owner, permit, settle, key }
   }
   return { store, policy, access, send, budget }
@@ -174,7 +176,12 @@ it('never forwards the management label, category or receipt A diagnostics to th
       ...(action ? { 'X-EdenOS-Validation': action } : {}) }, body: proof }))
   for (const token of ['guest', 'other']) expect((await control(token, 'open')).status).toBe(403)
   expect((await control('owner', 'open')).status).toBe(200)
-  const model = vi.fn(async () => ({ merchant: 'Synthetic', amountSen: 123 }))
+  const model = vi.fn(async () => ({ merchant: 'Synthetic', amountSen: 123, currency: 'MYR',
+    decision: { direction: 'expense', status: 'paid', evidence: 'matched', reviewSen: 123 },
+    amountIssue: null, fallbackUsed: false,
+    diagnostics: { modelAmountPresent: true, modelCurrencyPresent: true, finalAmountEvidencePresent: true,
+      paymentStatusDetected: 'paid', amountRejectedReason: 'none', serverReviewAmountPresent: true,
+      directionConflict: false, currencyConflict: false, manualConfirmationRequired: false } }))
   const handler = createReceiptOcrHandler({ verifyToken, isConfigured: () => true, getBudget: () => ({ budget, scope: 'staging' }),
     extract: (input, execution) => {
       expect(Object.keys(input).sort()).toEqual(['image', 'mimeType'])
@@ -200,7 +207,8 @@ it('never forwards the management label, category or receipt A diagnostics to th
   expect(response.headers.get('Cache-Control')).toContain('no-store')
   expect(JSON.stringify(trace)).not.toMatch(/Synthetic|GrabFood|trialAmountMatch|trialMerchantMatch|trialMyrEvidence/)
   expect(JSON.stringify([...store.docs])).not.toMatch(/Synthetic|amountSen|GrabFood/)
-  expect((await (await control('owner', 'approve', result.validationProof)).json()).validation.approved).toBe(1)
+  expect((await control('owner', 'approve', result.validationProof)).status).toBe(400)
+  expect((await (await control('owner', 'approve', 'confirm-passed:' + result.validationProof)).json()).validation.approved).toBe(1)
 })
 
 it('atomically reviews a settled omission across devices, never approves it or restores a send', async () => {
@@ -208,7 +216,7 @@ it('atomically reviews a settled omission across devices, never approves it or r
   const opened = await access('open')
   const first = await send(0)
   expect((await access('status')).failureRef).toBeUndefined()
-  await first.settle('ended', true)
+  await first.settle('ended', 'model-missing')
   const held = await access('status')
   expect(held).toMatchObject({ state: 'held', used: 1, approved: 0, reviewed: 0, failed: 0 })
   const ref = held.failureRef!
@@ -241,7 +249,7 @@ it.each([{ started: 2 }, { reserved: 1 }, { state: 'unknown' }, { inFlight: true
     const { store, access, send } = setup()
     await access('open')
     const first = await send(0)
-    await first.settle('ended', true)
+    await first.settle('ended', 'model-missing')
     const ref = (await access('status')).failureRef!
     const key = guardPath('req_' + first.owner.requestId)
     store.docs.set(key, { ...store.docs.get(key), ...change })
@@ -253,7 +261,7 @@ it.each(['expired','halted','unknown','active','unverified'])('keeps %s closed t
   const { store, access, send } = setup()
   const { expiresAt } = await access('open')
   const first = await send(0)
-  if (state !== 'active') await first.settle(state === 'unknown' ? 'unknown' : 'ended', state !== 'unverified')
+  if (state !== 'active') await first.settle(state === 'unknown' ? 'unknown' : 'ended', state === 'unverified' ? 'unverified' : 'model-missing')
   const ref = (await access('status')).failureRef ?? digest('unavailable')
   if (state === 'expired') store.now = expiresAt
   if (state === 'halted') await access('stop')
@@ -267,7 +275,7 @@ it('requires a Google owner, the bound omission and explicit quality confirmatio
   const { store, send, access } = setup()
   await access('open')
   const attempt = await send(0)
-  await attempt.settle('ended', true)
+  await attempt.settle('ended', 'model-missing')
   const control = createReceiptEligibility({
     configured: () => true, verifyToken: async token => ({ uid: token === 'other' ? 'bob' : 'alice', google: token !== 'guest' }),
     checkAccess: async () => {}, validation: (uid, start, action, proof) =>
@@ -286,4 +294,218 @@ it('requires a Google owner, the bound omission and explicit quality confirmatio
   const result = await response.json()
   expect(result.validation).toMatchObject({ state: 'ready', used: 1, reviewed: 1, failed: 1, approved: 0 })
   expect(JSON.stringify(result)).not.toContain(held.failureRef)
+})
+
+async function assessedTransfer(amountEvidence: string, purchaseContext = 'DuitNow Transfer', amountSen: number | null = 4380) {
+  const sample = openSample(new Request('https://example.test/', { headers: {
+    'X-EdenOS-Receipt-Trial': 'phase446-1', 'X-EdenOS-Consent': 'redacted-single-upload',
+  } }), 'receipt-ocr')!
+  const result = await extractSingleReceipt({ extract: async () => ({
+    merchant: 'Synthetic counterpart', receiptDate: null, dateEvidence: null, purchaseContext, amountEvidence,
+    amountSen, ambiguousAmount: false, category: null,
+  }) }, { image: new Uint8Array(), mimeType: 'image/png' }, receiptTrialModel, unitImageExecution)
+  return { result, assess: sample.assess }
+}
+
+it('never treats a copied unsafe-line flag, fee, mismatch, wrong direction or pending state as a reviewable miss', async () => {
+  for (const [line, context] of [['Wallet balance RM43.80', 'DuitNow Transfer'], ['Fee RM43.80', 'DuitNow Transfer'],
+    ['Transfer RM77.00', 'DuitNow Transfer'], ['Refund RM43.80', 'Refund'], ['Transfer RM43.80', 'Pending transfer']]) {
+    const { result, assess } = await assessedTransfer(line, context)
+    expect(['amount-risk', 'direction-risk', 'payment-risk']).toContain(assess(result))
+  }
+  const { result, assess } = await assessedTransfer('Transfer RM43.80')
+  expect(assess(result)).toBe('candidate')
+  expect(assess({ ...result, amountSen: null, originalAmount: undefined, amountIssue: 'ambiguous',
+    diagnostics: { ...result.diagnostics, amountRejectedReason: 'unsafe-line',
+      serverReviewAmountPresent: false, finalAmountEvidencePresent: false },
+    decision: { ...result.decision, evidence: 'unsafe', reviewSen: undefined } })).toBe('amount-risk')
+  const omission = await assessedTransfer('', 'DuitNow Transfer', null)
+  expect(omission.assess(omission.result)).toBe('model-missing')
+})
+
+async function firstOmission() {
+  const ctx = setup()
+  const opened = await ctx.access('open')
+  const first = await ctx.send(0)
+  await first.settle('ended', 'model-missing')
+  await ctx.access('review-failed', (await ctx.access('status')).failureRef!)
+  return { ...ctx, opened }
+}
+
+it('requires distinct Owner confirmation after a checked withholding and records failure once with six remaining', async () => {
+  const { store, access, send, opened } = await firstOmission()
+  const second = await send(1)
+  await second.settle('ended', 'amount-withheld')
+  const before = structuredClone(store.docs)
+  const held = await access('status')
+  expect(held).toMatchObject({ state: 'held', used: 2, approved: 0, failed: 1, reviewed: 1 })
+  expect(held.failureRef).toBeUndefined()
+  expect(held.withheldRef).toMatch(/^[a-f0-9]{64}$/)
+  const ref = held.withheldRef!
+  await expect(access('approve', second.proof)).rejects.toThrow()
+  await expect(access('review-failed', ref)).rejects.toThrow()
+  await expect(access('review-withheld', second.proof)).rejects.toThrow()
+  await expect(send(2)).rejects.toThrow()
+  const control = createReceiptEligibility({
+    configured: () => true, verifyToken: async token => ({ uid: token === 'other' ? 'bob' : 'alice', google: token !== 'guest' }),
+    checkAccess: async () => {}, validation: (uid, start, action, proof) =>
+      validationAccess(store, 'staging', uid, start, action, proof),
+  })
+  const post = (token: string, body: string) => control(new Request('https://example.test/', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'X-EdenOS-Validation': 'review-withheld' }, body }))
+  for (const token of ['guest', 'other']) expect((await post(token, 'withheld-checked:' + ref)).status).toBe(403)
+  expect((await post('owner', 'quality-miss-confirmed:' + ref)).status).toBe(400)
+  expect((await post('owner', 'withheld-checked:' + digest('different'))).status).toBe(403)
+  expect(store.docs).toEqual(before)
+  const outcomes = await Promise.all(Array.from({ length: 5 }, () => post('owner', 'withheld-checked:' + ref)))
+  for (const response of outcomes) expect((await response.json()).validation).toMatchObject({
+    state: 'ready', used: 2, reviewed: 2, failed: 2, approved: 0, expiresAt: opened.expiresAt })
+  const key = guardPath('receipt_validation_446')
+  expect(store.docs.get(key)?.failures).toEqual([...(before.get(key)!.failures as unknown[]),
+    expect.objectContaining({ index: 1, withheld: true, reason: 'quality-miss' })])
+  before.delete(key)
+  for (const [id, data] of before) expect(store.docs.get(id)).toEqual(data)
+  await expect(send(1)).rejects.toThrow()
+  const next = await send(2)
+  await next.settle('ended', 'unverified')
+  expect(await access('review-withheld', ref)).toMatchObject({ state: 'held', used: 3, reviewed: 2 })
+})
+
+it.each(['legacy', 'boolean-only', 'unknown', 'tampered', 'unverified', 'wrong', 'replaced', 'lease', 'stopped', 'expired'])(
+  'fails closed for a %s withholding even with the old proof or review reference', async reason => {
+    const { store, access, send, opened } = await firstOmission()
+    const second = await send(1)
+    await second.settle(reason === 'unknown' ? 'unknown' : 'ended',
+      reason === 'unverified' ? 'unverified' : reason === 'wrong' ? 'amount-risk' : 'amount-withheld')
+    const key = guardPath('req_' + second.owner.requestId)
+    const row = store.docs.get(key)!
+    const ref = (await access('status')).withheldRef ?? digest('no-ref')
+    if (reason === 'legacy' || reason === 'boolean-only') {
+      delete row.assessment
+      delete row.assessmentBinding
+      if (reason === 'legacy') delete row.qualityMiss
+    }
+    if (reason === 'tampered') row.assessment = 'candidate'
+    if (reason === 'replaced') row.correlation = String(row.correlation).slice(0, 8) + randomUUID().slice(8)
+    if (reason === 'lease') store.docs.set(guardPath('leases'), { slots: [
+      { ...second.owner, inFlight: false, quarantined: false, until: store.now + 4000 }] })
+    if (reason === 'stopped') await access('stop')
+    if (reason === 'expired') store.now = opened.expiresAt
+    const snapshot = structuredClone(store.docs)
+    const held = await access('status')
+    expect(held.withheldRef).toBeUndefined()
+    expect(held.failureRef).toBeUndefined()
+    if (reason === 'expired' || reason === 'stopped') {
+      expect((await access('review-withheld', ref)).state).toBe(held.state)
+    } else {
+      await expect(access('review-withheld', ref)).rejects.toThrow()
+      await expect(access('approve', second.proof)).rejects.toThrow()
+    }
+    await expect(send(2)).rejects.toThrow()
+    expect(store.docs).toEqual(snapshot)
+  })
+
+it('recognizes only extractor-verified withheld principals without allowing a serialized substitute', async () => {
+  const line = 'Amount: -RM 43.80'
+  const context = 'Transaction type: DuitNow Transfer'
+  const { result, assess } = await assessedTransfer(line, context)
+  expect(result.amountSen).toBeNull()
+  expect(result.decision?.reviewSen).toBeUndefined()
+  expect(result.diagnostics).toMatchObject({ amountRejectedReason: 'unsafe-line', modelAmountPresent: true })
+  expect(assess(result)).toBe('amount-withheld')
+  expect(assess(structuredClone(result))).toBe('amount-risk')
+  for (const [evidence, contextText] of [[line, 'Refund'], [line, context + '\nBalance RM43.80'],
+    [line, context + '\nFee RM43.80'], ['Amount: -RM66.10', context], ['Amount: -43.80', context],
+    ['Wallet balance: -RM43.80', context], [line, context + '\nFailed']]) {
+    const check = await assessedTransfer(evidence, contextText)
+    expect(check.assess(check.result), contextText + ' ' + evidence).not.toBe('amount-withheld')
+  }
+})
+
+it.each(['review-date', 'review-category', 'review-merchant'] as const)(
+  'records only a non-critical %s dispute on the original server candidate', async action => {
+    const { store, send, access } = setup()
+    const opened = await access('open')
+    const first = await send(0)
+    await first.settle('ended')
+    const snapshot = structuredClone(store.docs)
+    expect(await access('status')).toMatchObject({ state: 'held', holdReason: 'original-required' })
+    const control = createReceiptEligibility({
+      configured: () => true, verifyToken: async () => ({ uid: 'alice', google: true }),
+      checkAccess: async () => {}, validation: (uid, start, mode, proof) =>
+        validationAccess(store, 'staging', uid, start, mode, proof),
+    })
+    const post = (body: string) => control(new Request('https://example.test/', { method: 'POST',
+      headers: { Authorization: 'Bearer synthetic', 'X-EdenOS-Validation': action }, body }))
+    expect((await post(first.proof)).status).toBe(400)
+    expect((await post('confirm-passed:' + first.proof)).status).toBe(400)
+    expect((await post(action + ':' + randomUUID())).status).toBe(403)
+    const posts = await Promise.all(Array.from({ length: 4 }, () => post(action + ':' + first.proof)))
+    for (const response of posts) expect((await response.json()).validation).toMatchObject({
+      state: 'ready', used: 1, reviewed: 1, failed: 1, approved: 0, expiresAt: opened.expiresAt })
+    await expect(access('approve', first.proof)).rejects.toThrow()
+    const campaign = guardPath('receipt_validation_446')
+    expect(store.docs.get(campaign)?.failures).toEqual([expect.objectContaining({ index: 0, kind: action })])
+    snapshot.delete(campaign)
+    for (const [id, row] of snapshot) expect(store.docs.get(id)).toEqual(row)
+  })
+
+it.each(['direction-risk', 'payment-risk', 'amount-risk', 'unverified'] as const)(
+  'never accepts a candidate proof for %s', async risk => {
+    const { store, send, access } = setup()
+    await access('open')
+    const first = await send(0)
+    await first.settle('ended', risk)
+    const snapshot = structuredClone(store.docs)
+    expect(await access('status')).toMatchObject({ state: 'held', holdReason: risk })
+    for (const action of ['approve', 'review-date', 'review-merchant', 'review-category', 'review-failed', 'review-withheld'] as const) {
+      await expect(access(action, first.proof)).rejects.toThrow()
+    }
+    expect(store.docs).toEqual(snapshot)
+  })
+
+it.each([['-43.80', 'insufficient-evidence', 'evidence'], ['Amount: -RM 43.80', 'amount-withheld', 'withheld']] as const)(
+  'uses a classified blank only after server verification for %s', async (text, kind, reason) => {
+    const { store, access, send } = await firstOmission()
+    const { result, assess } = await assessedTransfer(text)
+    expect(assess(result)).toBe(kind)
+    const second = await send(1)
+    await second.settle('ended', assess(result))
+    const held = await access('status')
+    expect(held.holdReason).toBe(reason)
+    expect(held.withheldRef).toBeDefined()
+    await expect(access('review-category', second.proof)).rejects.toThrow()
+    await expect(access('review-failed', held.withheldRef)).rejects.toThrow()
+    await expect(access('approve', second.proof)).rejects.toThrow()
+    const outcome = await access('review-withheld', held.withheldRef)
+    expect(outcome).toMatchObject({ approved: 0, reviewed: 2, failed: 2, used: 2, state: 'ready' })
+    expect(store.docs.get(guardPath('receipt_validation_446'))?.failures).toContainEqual(expect.objectContaining({ kind }))
+  })
+
+it('allows an independently verified empty worksheet while retaining conflicts as risks', async () => {
+  const sample = openSample(new Request('https://example.test/', { headers: {
+    'X-EdenOS-Receipt-Trial': 'phase446-0', 'X-EdenOS-Consent': 'redacted-single-upload',
+  } }), 'receipt-ocr')!
+  const extract = (amountSen: number) => extractSingleReceipt({ extract: async () => ({
+    merchant: 'Synthetic Cafe', receiptDate: null, dateEvidence: null, purchaseContext: 'Balance',
+    amountSen, amountEvidence: 'Paid RM 9.94', ambiguousAmount: false, category: null,
+  }) }, { image: new Uint8Array(), mimeType: 'image/png' }, receiptTrialModel, unitImageExecution)
+  const row = await extract(994)
+  expect(row.amountSen).toBeNull()
+  expect(row.decision?.reviewSen).toBeUndefined()
+  expect(sample.assess(row)).toBe('no-review')
+  expect(sample.assess(await extract(995))).not.toBe('no-review')
+})
+
+it.each(['leases', 'charge'])('missing %s documentation blocks a quality disposition', async which => {
+  const { store, send, access } = setup()
+  await access('open')
+  const first = await send(0)
+  await first.settle('ended', 'amount-withheld')
+  const held = await access('status')
+  expect(held.withheldRef).toBeDefined()
+  const day = store.docs.get(guardPath('req_' + first.owner.requestId))!.day
+  store.docs.delete(guardPath(which === 'leases' ? 'leases' : 'day_' + day))
+  expect((await access('status')).withheldRef).toBeUndefined()
+  await expect(access('review-withheld', held.withheldRef)).rejects.toThrow()
 })

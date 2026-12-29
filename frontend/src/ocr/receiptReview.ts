@@ -26,7 +26,12 @@ export function checkCloudFields(fields: ReceiptCandidate, local?: LocalCheck | 
   const unsafeState = (state?: string) => !!state && ['pending', 'failed', 'cancelled'].includes(state)
   const stateConflict = !!local && (local.settlementUncertain || (decision.status !== 'failed' && decision.status !== 'cancelled' &&
     decision.status !== 'pending' && (unsafeState(local.settlementStatus) || unsafeState(localRisk?.status))))
-  const mismatch = differentDay || local?.conflict || directionConflict || stateConflict ||
+  // A non-expense worksheet never upgrades a denied or contradictory server amount.
+  const event = decision.direction === 'transfer' || decision.direction === 'refund'
+  const deniedEvent = event && decision.reviewSen != null && info &&
+    (info.manualConfirmationRequired || info.amountRejectedReason !==
+      (unsafeState(decision.status) ? 'payment-state' : 'direction'))
+  const mismatch = deniedEvent || differentDay || local?.conflict || directionConflict || stateConflict ||
     (money && (money.amount !== (amountSen ?? decision.reviewSen) || money.currency !== currency)) ||
     info && (info.directionConflict || info.currencyConflict || info.clientAmountCleared ||
       info.paymentStatusDetected !== decision.status || !info.modelAmountPresent ||

@@ -1,5 +1,5 @@
 import { staging } from './imageAiBuildFeatures'
-import { validationCount, validationMs, type ValidationAction, type ValidationStatus } from '../shared/validationWindow'
+import { reviewDetails, type HoldReason, validationCount, validationMs, type ValidationAction, type ValidationStatus } from '../shared/validationWindow'
 import { createHash, randomUUID } from 'node:crypto'
 
 export type ImageOperation = 'receipt-ocr' | 'fitness-screenshot' | 'batch-transactions-screenshot'
@@ -224,10 +224,23 @@ export function validationRequest(index: number) {
   if (!Number.isInteger(index) || index < 0 || index >= validationCount) fail()
   return digest('staging:phase446:slot:' + index)
 }
+export type ValidationAssessment = 'candidate' | 'model-missing' | 'amount-withheld' | 'insufficient-evidence' | 'no-review' |
+  'amount-risk' | 'direction-risk' | 'payment-risk' | 'unverified'
+
+// Link a server-only assessment to its settlement without retaining any recognized values.
+// The hash detects mixed-up records. Authority remains the protected server transaction.
+function assessmentBinding(r: Ledger, grant: number, index: number, keyHash: string, proofHash: string,
+  started: unknown, finished: unknown, assessment: unknown) {
+  return digest(JSON.stringify(['assessment-v2', grant, index, r.requestId, r.owner, r.correlation, r.uidHash,
+    r.bodyHash, keyHash, proofHash, started, finished, assessment]))
+}
+const failureKinds = ['model-missing', 'amount-withheld', 'insufficient-evidence', 'no-review', ...reviewDetails] as const
+type FailureKind = typeof failureKinds[number]
+
 interface Campaign {
   openedAt: number; used: number; approved: number; halted: boolean; uidHash: string
   images: string[]; keys: string[]; proofHash: string
-  failures?: { index: number; ref: string; proofHash: string; at: number; reason: 'quality-miss' }[]
+  failures?: { index: number; ref: string; proofHash: string; at: number; reason: 'quality-miss'; withheld?: true; kind?: FailureKind }[]
 }
 function reviewed(c: Campaign) { return c.approved + (c.failures?.length ?? 0) }
 const bindingPattern = /^[a-f0-9]{64}$/
@@ -242,7 +255,10 @@ function campaign(data: GuardData | undefined, uidHash: string, now: number, gra
   if (c.failures !== undefined && (!Array.isArray(c.failures) || c.failures.length > validationCount ||
     c.failures.some((f, i) => !f || !Number.isInteger(f.index) || f.index < 0 || f.index >= c.used ||
       (i > 0 && c.failures![i - 1].index >= f.index) || typeof f.ref !== 'string' || !bindingPattern.test(f.ref) ||
-      typeof f.proofHash !== 'string' || !bindingPattern.test(f.proofHash) || f.reason !== 'quality-miss' || !Number.isSafeInteger(f.at) ||
+      typeof f.proofHash !== 'string' || !bindingPattern.test(f.proofHash) || f.reason !== 'quality-miss' ||
+      (f.kind !== undefined && (!failureKinds.includes(f.kind) ||
+        ['amount-withheld', 'insufficient-evidence', 'no-review'].includes(f.kind) !== !!f.withheld)) ||
+      (f.withheld !== undefined && f.withheld !== true) || !Number.isSafeInteger(f.at) ||
       f.at < c.openedAt || f.at > now))) fail()
   if (c.uidHash !== uidHash || !Number.isSafeInteger(c.openedAt) || c.openedAt > now ||
     typeof c.halted !== 'boolean' ||
@@ -264,8 +280,9 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
     if (policy.scopes.staging.allowedUids.length !== 1) closed()
     let c = campaign(record.data, uidHash, now, grant)
     const expiresAt = (c?.openedAt ?? grant) + validationMs
-    const result = (state: ValidationStatus['state'], failureRef?: string) => ({ state, used: c?.used ?? 0, approved: c?.approved ?? 0,
-      reviewed: c ? reviewed(c) : 0, failed: c?.failures?.length ?? 0, ...(failureRef ? { failureRef } : {}),
+    const result = (state: ValidationStatus['state'], failureRef?: string, withheld = false, holdReason?: HoldReason) => ({ state, used: c?.used ?? 0, approved: c?.approved ?? 0,
+      reviewed: c ? reviewed(c) : 0, failed: c?.failures?.length ?? 0, ...(failureRef ? withheld ? { withheldRef: failureRef } : { failureRef } : {}),
+      ...(holdReason ? { holdReason } : {}),
       expiresAt: (c?.openedAt ?? grant) + validationMs })
     if (now >= expiresAt) return result('expired')
     async function availability(): Promise<'ready' | 'waiting'> {
@@ -286,10 +303,13 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       tx.set(campaignPath(), { ...c, halted: true })
       return result('halted')
     }
-    const failing = action === 'review-failed'
+    const withheld = action === 'review-withheld'
+    const detail = reviewDetails.find(value => value === action)
+    const failing = action === 'review-failed' || withheld || !!detail
     const cursor = reviewed(c)
     // A replay must never advance a different pending sample.
-    if (failing && proof && c.failures?.some(f => f.ref === proof)) {
+    if (failing && proof && c.failures?.some(f => detail ? f.kind === detail && f.proofHash === digest(proof) :
+      f.ref === proof && !!f.withheld === withheld && !reviewDetails.some(value => f.kind === value))) {
       return result(cursor < c.used ? 'held' : c.used === validationCount ? 'complete' : await availability())
     }
     if (cursor < c.used) {
@@ -297,7 +317,12 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       const [req, leases] = await tx.getAll([guardPath('req_' + id), guardPath('leases')])
       const r = ledger(req.data)
       const started = req.data?.lastAttemptAt, finished = req.data?.finishedAt
-      const settled = r.requestId === id && r.uidHash === uidHash && r.scope === scope && r.operation === 'receipt-ocr' &&
+      // Check the charge on the original budget day even after midnight.
+      // A missing counter or lease document is not evidence of settlement.
+      const { values: charged } = await counters(tx, r, now)
+      const settled = leases.data !== undefined && charged.every(value =>
+        value.stagingSpent >= 1 && value.stagingSpent <= value.spent && value.stagingReserved <= value.reserved) &&
+        r.requestId === id && r.uidHash === uidHash && r.scope === scope && r.operation === 'receipt-ocr' &&
         r.state === 'done' && r.started === 1 && r.reserved === 0 && !r.inFlight && r.terminalOutcome === 'ended' &&
         r.leaseRetiredAt === undefined && req.data?.lastModel === singleReceiptModel && r.bodyHash === c.images[cursor] &&
         typeof started === 'number' && Number.isSafeInteger(started) && started >= c.openedAt &&
@@ -312,14 +337,47 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       // The only pre-diagnostic exception is the independently audited, settled
       // omission. A prefix, client statement or slot number alone cannot qualify.
       const auditedOmission = cursor === 0 && ref === 'ebfa368f6e4631987c3c5ee09d61a609062304639317ac9db631af5f319d45c3'
-      const eligible = settled && (auditedOmission || req.data?.qualityMiss === true)
-      if (action !== 'approve' && !failing) return result('held', eligible ? ref : undefined)
+      // Missing evidence on older rows is not a pass. Neither a legacy boolean nor a
+      // response proof can upgrade an unknown outcome to a reviewable quality failure.
+      const assessment = req.data?.assessment
+      const bound = settled && req.data?.assessmentBinding === assessmentBinding(r, grant, cursor, c.keys[cursor],
+        c.proofHash, started, finished, assessment)
+      // The legacy event is admitted only for a failed review. The pinned digest
+      // includes the complete correlation via ref and the preceding disposition.
+      const prior = c.failures?.[0]
+      const archived = settled && slots(leases.data).length === 0 && cursor === 1 && prior && prior.index === 0 && !prior.kind && !prior.withheld &&
+        assessment === undefined && req.data?.assessmentBinding === undefined && req.data?.qualityMiss === undefined &&
+        staging?.auditedBlank(digest(JSON.stringify(['archived-blank-v1', ref, r.uidHash, r.bodyHash, r.day, r.month,
+          r.deadline, r.leaseUntil, req.data?.lastModel, c.used, c.approved, c.images[0], c.keys[0], prior.index,
+          prior.ref, prior.proofHash, prior.at, prior.reason])))
+      const heldKind = archived ? 'amount-withheld' :
+        bound && req.data?.qualityMiss === true && (assessment === 'amount-withheld' ||
+          assessment === 'insufficient-evidence' || assessment === 'no-review') ? assessment : undefined
+      const heldAmount = !!heldKind
+      const omission = settled && ((auditedOmission && assessment === undefined) ||
+        (bound && assessment === 'model-missing' && req.data?.qualityMiss === true))
+      const reviewRef = archived ? digest('audited-withholding:' + ref) :
+        heldAmount ? digest('withheld-v2:' + ref + ':' + req.data?.assessmentBinding) : ref
+      const candidate = bound && assessment === 'candidate' && req.data?.qualityMiss === undefined
+      if (action !== 'approve' && !failing) {
+        const reason: HoldReason = !settled ? 'settlement' : omission ? 'missing' :
+          heldKind === 'no-review' ? 'no-review' : heldKind === 'insufficient-evidence' ? 'evidence' :
+          heldAmount ? 'withheld' : candidate ? 'original-required' :
+          bound && (assessment === 'amount-risk' || assessment === 'direction-risk' || assessment === 'payment-risk')
+            ? assessment : 'unverified'
+        return result('held', omission || heldAmount ? reviewRef : undefined, heldAmount, reason)
+      }
       if (!settled || !proof) closed()
+      // Non-financial quality disputes require the *original* result proof,
+      // never a status token. They cannot turn a rejected amount into a pass.
+      if (detail || action === 'approve') {
+        if (!candidate || digest(proof) !== c.proofHash) closed()
+      } else if (!(withheld ? heldAmount : omission) || proof !== reviewRef) closed()
       if (failing) {
-        if (!eligible || proof !== ref) closed()
-        c.failures = [...(c.failures ?? []), { index: cursor, ref, proofHash: c.proofHash, at: now, reason: 'quality-miss' }]
+        const kind = detail ?? heldKind ?? 'model-missing'
+        c.failures = [...(c.failures ?? []), { index: cursor, ref: detail ? digest(detail + ':' + ref) : reviewRef,
+          proofHash: c.proofHash, at: now, reason: 'quality-miss', kind, ...(heldAmount ? { withheld: true } : {}) }]
       } else {
-        if (eligible || digest(proof) !== c.proofHash) closed()
         c.approved += 1
       }
       const next = c.used === validationCount ? 'complete' : await availability()
@@ -535,7 +593,7 @@ export function createImageAiBudget(store: GuardStore) {
     },
     async finish(handle: ImageRequestOwner, state: 'done' | 'failed',
       proof?: { latestAttempt: number; confirmedAttempt: number; outcome: 'unsent' | 'ended' | 'unknown';
-        admission: ImageAdmission; qualityMiss?: boolean }) {
+        admission: ImageAdmission; assessment?: ValidationAssessment }) {
       await store.transact(async (tx) => {
         const requestPath = guardPath(`req_${handle.requestId}`)
         // Only a confirmed receipt permit can take the batched settlement path.
@@ -583,9 +641,17 @@ export function createImageAiBudget(store: GuardStore) {
         if (proof?.outcome === 'unsent') r.terminalOutcome = 'not-sent'
         if (proof?.outcome === 'ended') r.terminalOutcome = 'ended'
         slot.quarantined = r.inFlight
+        const binding = proof?.admission.validation
+        const assessment = proof?.assessment
+        const assessed = binding && assessment && r.state === 'done' && r.terminalOutcome === 'ended' &&
+          proof.confirmedAttempt === 1 && proof.latestAttempt === 1 && r.started === 1 &&
+          r.scope === 'staging' && r.operation === 'receipt-ocr' && r.requestId === validationRequest(binding.index) &&
+          r.bodyHash === proof.admission.bodyHash && digest(proof.admission.uid) === r.uidHash
         tx.set(guardPath(`req_${r.requestId}`), { ...r, finishedAt: snap.time,
-          ...(proof?.admission.validation && proof.qualityMiss === true && r.state === 'done' &&
-            r.terminalOutcome === 'ended' ? { qualityMiss: true } : {}) })
+          ...(assessed ? { assessment, assessmentBinding: assessmentBinding(r, binding.grant, binding.index,
+            digest(proof.admission.key), binding.proofHash, snap.data?.lastAttemptAt, snap.time, assessment),
+            ...(assessment === 'model-missing' || assessment === 'amount-withheld' ||
+              assessment === 'insufficient-evidence' || assessment === 'no-review' ? { qualityMiss: true } : {}) } : {}) })
         tx.set(guardPath('leases'), { slots: r.inFlight ? active : active.filter((s) => s !== slot) })
       })
     },

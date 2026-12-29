@@ -8,7 +8,9 @@ import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
 import type { ValidationAction } from '../shared/validationWindow'
 import { digest, guardPath, validationAccess, ImageAiError, type ImageOperation, type ImageScope } from './imageAiBudget'
-import type { ReceiptExtractionResult } from './receiptExtraction'
+import { blankIssueFor, type ReceiptExtractionResult } from './receiptExtraction'
+import { ordinaryExpense } from '../shared/receiptDecision'
+import type { ValidationAssessment } from './imageAiBudget'
 import type { ImageAiTimingTrace } from './imageAiTimingTrace'
 import { inspectImageAiAdmin, type DeclaredImageAccount } from './imageAiAdminDiagnostics'
 export { validationRequest, claimSample, isValidationRequest } from './imageAiBudget'
@@ -24,6 +26,17 @@ export function siteOperations(scope: ImageScope | null, configured: () => boole
       return inspectImageAiAdmin(app(), account, expectedProject, signal)
     },
   }
+}
+
+// Independently audited pre-assessment event. The deployed extraction gate could only
+// emit unsafe-line with no expense prefill. The corresponding nine-field server trace
+// also excluded a review amount, direction/currency conflict and payment confirmation.
+// Bind that audit to exactly one fully settled ledger history, never to an ID prefix.
+// No actual value, transaction text, identity, client proof or log record is embedded.
+export function auditedBlank(ledgerBinding: string) {
+  const timing = '7c80362ed1a4771feeca5fb81ef53b84c3ca213c50278af40de94b4b705e886c'
+  return digest(JSON.stringify(['audited-blank-v1', timing, ledgerBinding])) ===
+    'caeb52761c50b43395e754c5931aa6c434813c29287da8ba5c4205967341e47e'
 }
 
 export const priorRequest = () => digest('staging:phase441:receipt-a')
@@ -47,31 +60,56 @@ function sampleEnvelope(proof: string | null, binding: number | { index: number;
   return {
     admission: { receiptTrial: true as const, ...(validating ? { validation: binding } : { receiptTrialUntilMs: binding }) },
     accepts: (mime: string, length: number, hash: string) => matchesTrialReceipt(mime, length, hash) !== validating,
-    assess: (result: unknown, trace?: ImageAiTimingTrace) => scoreSample(result, validating, trace),
+    assess: (result: unknown, trace?: ImageAiTimingTrace) => scoreSample(result, validating ? binding.index : undefined, trace),
     response: <T>(result: T) => proof ? { ...result, validationProof: proof } : result,
   }
 }
 
-function scoreSample(result: unknown, validating: boolean, trace?: ImageAiTimingTrace) {
-  let qualityMiss = false
-  if (validating && result && typeof result === 'object') {
-    const fields = result as Partial<ReceiptExtractionResult>
-    const flags = readReceiptDiagnostics(fields.diagnostics)
+function scoreSample(result: unknown, index?: number, trace?: ImageAiTimingTrace): ValidationAssessment | undefined {
+  if (index !== undefined) {
+    const fields = result as Partial<ReceiptExtractionResult> | null
+    const flags = readReceiptDiagnostics(fields?.diagnostics)
     if (flags && trace) trace.receipt = flags
-    // No suggested money, no contradictory direction and no risky payment state.
-    // Any incorrect prefill or uncertain outcome still needs independent review.
-    qualityMiss = !!flags && !flags.directionConflict && !flags.currencyConflict &&
-      !flags.modelAmountPresent && flags.amountRejectedReason === 'model-missing' &&
-      !flags.serverReviewAmountPresent && fields.amountSen === null && fields.amountIssue === 'missing' &&
-      fields.decision?.evidence === 'missing' && !fields.decision.reviewSen &&
-      ['unknown', 'expense'].includes(fields.decision.direction) &&
-      ['unknown', 'paid'].includes(fields.decision.status)
+    const d = fields?.decision
+    if (!fields || !flags || !d || fields.fallbackUsed !== false) return 'unverified'
+    // Slot metadata is used after extraction, never to infer an amount or a direction.
+    const expected = index === 1 ? 'transfer' : index === 2 ? 'refund' : 'expense'
+    const missing = !flags.modelAmountPresent && flags.amountRejectedReason === 'model-missing' &&
+      fields.amountIssue === 'missing' && d.evidence === 'missing'
+    const blankIssue = blankIssueFor(result)
+    if (flags.directionConflict || (d.direction !== expected &&
+      !((missing || blankIssue) && expected === 'expense' && d.direction === 'unknown'))) return 'direction-risk'
+    if (!['unknown', 'paid'].includes(d.status) || d.status !== flags.paymentStatusDetected ||
+      flags.manualConfirmationRequired) return 'payment-risk'
+    if (flags.currencyConflict || d.evidence === 'conflict') return 'amount-risk'
+    const blank = fields.amountSen === null && fields.originalAmount === undefined
+    if (blank && !flags.serverReviewAmountPresent && d.reviewSen === undefined) {
+      if (missing && !flags.finalAmountEvidencePresent) return 'model-missing'
+      // Only the extractor can establish these classifications on the original object.
+      if (flags.modelAmountPresent && blankIssue) {
+        if (blankIssue === 'insufficient-evidence' && d.evidence === 'missing' &&
+          flags.amountRejectedReason === 'evidence-missing') return blankIssue
+        if (flags.modelCurrencyPresent && fields.currency && fields.amountIssue === 'ambiguous') {
+          if (blankIssue === 'amount-withheld' && d.evidence === 'unsafe' &&
+            flags.amountRejectedReason === 'unsafe-line' && !flags.finalAmountEvidencePresent) return blankIssue
+          if (blankIssue === 'no-review' && d.evidence === 'review' && flags.finalAmountEvidencePresent &&
+            ['review-only', 'direction'].includes(flags.amountRejectedReason)) return blankIssue
+        }
+      }
+    }
+    if (flags.modelAmountPresent && flags.modelCurrencyPresent && fields.currency &&
+      flags.serverReviewAmountPresent && d.reviewSen && Number.isSafeInteger(d.reviewSen) && d.reviewSen > 0) {
+      if (expected === 'expense' && fields.amountIssue === null && flags.finalAmountEvidencePresent &&
+        flags.amountRejectedReason === 'none' && ordinaryExpense(d, fields.amountSen ?? undefined)) return 'candidate'
+      if (expected !== 'expense' && blank && fields.amountIssue === 'ambiguous' &&
+        ['matched', 'review'].includes(d.evidence) && flags.amountRejectedReason === 'direction') return 'candidate'
+    }
+    return 'amount-risk'
   }
-  if (!validating && trace && result && typeof result === 'object') {
+  if (trace && result && typeof result === 'object') {
     const fields = result as Partial<ReceiptExtractionResult>
     trace.trialMerchantMatch = fields.merchant?.trim().toUpperCase() === 'SYNTHETIC CAFE'
     trace.trialAmountMatch = fields.amountSen === 1470
     trace.trialMyrEvidence = fields.currency === 'MYR'
   }
-  return qualityMiss
 }

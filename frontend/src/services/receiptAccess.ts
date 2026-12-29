@@ -1,4 +1,4 @@
-import { validationStates, type ValidationAction, type ValidationStatus } from '../../shared/validationWindow'
+import { holdReasons, reviewDetails, validationStates, type ValidationAction, type ValidationStatus } from '../../shared/validationWindow'
 import { firebaseInitialization } from '../lib/firebase'
 import type { ObserveCloud, TrialState } from '../ocr/receiptRecognition'
 import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
@@ -28,8 +28,11 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
     return await Promise.race([interrupted, (async (): Promise<ReceiptAccess> => {
       const token = await user.getIdToken()
       if (!valid()) return denied
+      const intent = !stagingBuildInfo ? undefined : action === 'review-failed' ? 'quality-miss-confirmed:' :
+        action === 'review-withheld' ? 'withheld-checked:' : action === 'approve' ? 'confirm-passed:' :
+          reviewDetails.some(detail => detail === action) ? action + ':' : undefined
       const response = await fetch('/.netlify/functions/receipt-eligibility', {
-        ...(stagingBuildInfo && action !== 'status' ? { method: 'POST', body: action === 'review-failed' ? 'quality-miss-confirmed:' + proof : action === 'approve' ? proof : undefined } : {}),
+        ...(stagingBuildInfo && action !== 'status' ? { method: 'POST', body: intent && proof ? intent + proof : undefined } : {}),
         headers: { ...(stagingBuildInfo && action !== 'status' ? { 'X-EdenOS-Validation': action } : {}), Authorization: 'Bearer ' + token, ...(stagingBuildInfo && sample ? { 'X-EdenOS-Sample': receiptTrialName } : {}) },
         signal: scope, redirect: 'error', cache: 'no-store',
       })
@@ -40,14 +43,19 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
       observe?.({ eligibility: true, ...(trial ? { trial } : {}) })
       if (!response.ok || !data.eligible) return { eligible: false, trial }
       if (!sample && stagingBuildInfo && data.validation) {
-        const { used, approved, state, expiresAt, reviewed = approved, failed = 0, failureRef } = data.validation
+        const { used, approved, state, expiresAt, reviewed = approved, failed = 0, failureRef, withheldRef, holdReason } = data.validation
+        const reference = withheldRef ?? failureRef
         if (!Number.isInteger(used) || used < 0 || used > 8 || !Number.isInteger(approved) || approved < 0 ||
           !Number.isInteger(reviewed) || !Number.isInteger(failed) || failed < 0 || approved + failed !== reviewed ||
           reviewed > used || used - reviewed > 1 || (state === 'ready' && reviewed !== used) ||
-          (failureRef !== undefined && (state !== 'held' || reviewed + 1 !== used ||
-            typeof failureRef !== 'string' || !/^[a-f0-9]{64}$/.test(failureRef))) ||
+          (holdReason !== undefined && (state !== 'held' || !holdReasons.includes(holdReason) ||
+            (holdReason === 'missing') !== !!failureRef ||
+            ['withheld', 'evidence', 'no-review'].includes(holdReason) !== !!withheldRef)) ||
+          (withheldRef !== undefined && (failureRef !== undefined || withheldRef === null)) ||
+          (reference !== undefined && (state !== 'held' || reviewed + 1 !== used ||
+            typeof reference !== 'string' || !/^[a-f0-9]{64}$/.test(reference))) ||
           approved > used || !validationStates.includes(state) || !Number.isSafeInteger(expiresAt)) return denied
-        return { eligible: true, validation: { used, approved, reviewed, failed, failureRef, state, expiresAt } }
+        return { eligible: true, validation: { used, approved, reviewed, failed, failureRef, withheldRef, holdReason, state, expiresAt } }
       }
       if (!sample) return { eligible: true }
       if (!stagingBuildInfo || data.trial !== 'ready' || !Number.isSafeInteger(data.expiresAt) ||

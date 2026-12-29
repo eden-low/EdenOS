@@ -325,7 +325,7 @@ async function validationPicker(device, kind) {
     await wait('!' + preview, 'concealed preview')
     await resume()
     await wait(ready, 'restored preview')
-    await button('Cancel')
+    await button('Exit without saving')
   } else {
     await wait('!!lab.resumeDecode', 'pending local decoding')
     await resume()
@@ -336,7 +336,7 @@ async function validationPicker(device, kind) {
       await wait('!lab.locked && ' + node + ' && lab.picker!==' + node, 'fresh picker after unlock')
     } else if (kind === 'exit') await evaluate('lab.event("pagehide")')
     else if (kind === 'account') await evaluate('lab.switchAccount()')
-    else await button('Cancel')
+    else await button('Exit without saving')
     await delay(150)
     await evaluate('lab.resumeDecode()')
   }
@@ -364,6 +364,35 @@ async function recovery(device) {
   assert(await evaluate('!lab.counts.sends && !lab.counts.invalid && !lab.counts.records && !lab.counts.storage'))
   await shot(device + '-next-sample')
   results.push({ id: device + '-failure-review', failed: [] })
+
+  await openPicker(device, '&held&unverified')
+  await wait(visibleText('Checks paused.'), 'legacy attempt without independent evidence')
+  assert(await evaluate(visibleText('2 used · 6 remaining')))
+  assert(await evaluate('!lab.button("Reviewed — Failed") && !document.querySelector("#receipt-file") && !lab.counts.sends'))
+  results.push({ id: device + '-unverified-stays-held', failed: [] })
+
+  await openPicker(device, '&held&withheld')
+  await wait(visibleText('Amount withheld by the safety check.'), 'checked withholding')
+  assert(await evaluate('lab.button("Reviewed — Failed").disabled && !document.querySelector("#receipt-file")'))
+  assert(!await evaluate(hasButton('Confirm Passed')))
+  assert(await evaluate(visibleText('2. DuitNow Transfer')))
+  assert(await evaluate(visibleText('Pending Review 1')))
+  assert(await evaluate(visibleText('m left')))
+  assert(await evaluate(visibleText('2 used · 6 remaining')))
+  assert(await evaluate('document.querySelector("section[aria-label=\'Validation progress\']").scrollWidth <= window.innerWidth'))
+  await shot(device + '-checked-withholding')
+  await evaluate('document.querySelector("input[type=checkbox]").click()')
+  await wait('!lab.button("Reviewed — Failed").disabled', 'independent Owner check')
+  await evaluate('const action=lab.button("Reviewed — Failed");action.click();action.click()')
+  await wait(visibleText('3. Refund'), 'manual failure review only')
+  assert(await evaluate(visibleText('2 used · 6 remaining')))
+  assert(await evaluate(visibleText('Passed 0 · Reviewed Failed 2')))
+  assert(await evaluate(visibleText('Pending Review 0')))
+  assert(await evaluate(visibleText('Ready to continue.')))
+  assert(await evaluate('lab.counts.checks===2 && document.querySelector("#receipt-file") && !lab.approved'))
+  assert(await evaluate('!lab.counts.sends && !lab.counts.invalid && !lab.counts.records && !lab.counts.storage'))
+  await shot(device + '-refund-ready')
+  results.push({ id: device + '-withheld-review', failed: [] })
 }
 
 // Measure the rendered amount, including text-only enlargement and container padding.
@@ -433,7 +462,7 @@ async function controlled(device, kind) {
     await wait('lab.release && lab.counts.sends===1', 'one confirmed synthetic send')
     if (kind === 'account') await evaluate('lab.switchAccount()')
     if (kind === 'switch') await button('Use device now')
-    if (kind === 'cancel') await button('Cancel')
+    if (kind === 'cancel') await button('Exit without saving')
     await evaluate('lab.release()')
     if (['account','cancel'].includes(kind)) {
       await delay(300)
@@ -441,16 +470,46 @@ async function controlled(device, kind) {
     } else if (kind === 'timeout') {
       await wait(visibleText('Validation paused'), 'timeout closed')
       assert(!await evaluate(hasButton('Confirm one upload')))
+      assert(!await evaluate(hasButton('Reviewed — Failed')))
+      assert(!await evaluate(hasButton('Confirm Passed')))
+    } else if (kind === 'blank') {
+      await wait(hasButton('Check review eligibility'), 'manual check only')
+      assert(await evaluate('!lab.failed && !lab.approved && !lab.button("Reviewed — Failed") && !lab.button("Confirm Passed")'))
+      await button('Check review eligibility')
+      await wait(hasButton('Reviewed — Failed'), 'independently held amount')
+      assert(await evaluate(visibleText('The evidence did not establish an amount.')))
+      assert(await evaluate(visibleText('1 used · 7 remaining')))
+      assert(await evaluate('!lab.failed && !lab.approved && lab.button("Reviewed — Failed").disabled'))
+      await evaluate('document.querySelector("input[type=checkbox]").click()')
+      await button('Reviewed — Failed')
+      await wait(visibleText('2. DuitNow Transfer'), 'next after conservative failure')
+      assert(await evaluate('lab.failed === "review-withheld" && !lab.approved'))
     } else {
       await wait(money + '?.value==="14.70"', 'verification fields')
       const cloud = kind !== 'switch'
       assert.equal((await inspect()).source, cloud ? 'cloud' : 'tess')
       if (kind === 'success') {
         await shot(id + '-answer')
-        assert(await evaluate('lab.button("Finish test without saving").disabled'))
+        assert(await evaluate('lab.button("Confirm Passed").disabled && !lab.button("Finish test without saving")'))
         await evaluate('document.querySelector("input[type=checkbox]").click()')
-        await button('Finish test without saving')
+        await button('Confirm Passed')
         await wait('lab.approved && !' + money, 'explicit finish')
+      } else if (kind.startsWith('review-')) {
+        await evaluate('document.querySelector("input[type=checkbox]").click()')
+        await wait('!lab.button("Confirm Passed").disabled', 'pass intent')
+        await evaluate('const field=document.querySelector("select[aria-label=\\\"Review outcome\\\"]");field.value=' +
+          JSON.stringify(kind) + ';field.dispatchEvent(new Event("change",{bubbles:true}))')
+        await wait(hasButton('Reviewed — Failed'), 'explicit quality review')
+        assert(await evaluate('lab.button("Reviewed — Failed").disabled && !lab.button("Confirm Passed")'))
+        await evaluate('document.querySelector("input[type=checkbox]").click()')
+        await button('Reviewed — Failed')
+        await wait(visibleText('2. DuitNow Transfer'), 'next after noncritical failure')
+        assert(await evaluate(visibleText('Passed 0 · Reviewed Failed 1')))
+        assert(await evaluate('lab.failed === ' + JSON.stringify(kind) + ' && !lab.approved'))
+      } else if (kind === 'exit-result') {
+        await button('Exit without saving')
+        await wait('!' + money, 'exit without a disposition')
+        assert(await evaluate('!lab.approved && !lab.failed && !lab.stopped'))
       } else if (kind === 'lock') {
         await evaluate('((el)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"19.87");el.dispatchEvent(new Event("input",{bubbles:true}))})(' + money + ')')
         await wait(money + '?.value==="19.87"', 'edit')
@@ -463,6 +522,12 @@ async function controlled(device, kind) {
         await button('Unlock')
         await wait(money + '?.value==="19.87"', 'PIN restoration')
         await shot(id + '-restored')
+        assert(!await evaluate(hasButton('Confirm Passed')))
+        assert(!await evaluate(hasButton('Reviewed — Failed')))
+        await evaluate('lab.declineStop=true')
+        await button('Stop validation')
+        assert(!await evaluate('lab.stopped'))
+        await evaluate('lab.declineStop=false')
         await button('Stop validation')
         await wait('lab.stopped && !' + money, 'halt after correction')
       } else assert(await evaluate(visibleText('Validation paused')))
@@ -790,7 +855,8 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
       if (validation) {
         await recovery(device)
         for (const kind of ['return-first','change-first','lock','exit','account','cancel']) await validationPicker(device, kind)
-        for (const kind of ['success','lock','switch','account','timeout','expired','cancel']) await controlled(device, kind)
+        for (const kind of ['success','lock','switch','account','timeout','expired','cancel','blank','exit-result',
+          'review-merchant','review-category','review-date']) await controlled(device, kind)
         continue
       }
       if (traceThreshold) {
