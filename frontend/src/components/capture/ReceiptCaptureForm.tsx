@@ -24,6 +24,9 @@ import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
 import { matchesTrialReceipt } from '../../../shared/receiptTrial'
 import { EnhancedResources, OcrCameraSettings } from './OcrCameraSettings'
 
+declare const __EDEN_VALIDATION_446__: boolean
+const ValidationPanel = typeof __EDEN_VALIDATION_446__ !== 'undefined' && __EDEN_VALIDATION_446__
+  ? lazy(() => import('./ReceiptValidationPanel')) : null
 const ReceiptCamera = lazy(() => import('./ReceiptCamera').then(module => ({ default: module.ReceiptCamera })))
 
 const errorMessages = {
@@ -74,6 +77,7 @@ type ReceiptCaptureProps = {
 
 export function ReceiptCaptureForm(props: ReceiptCaptureProps) {
   const subject = useOcrSubject()
+  const account = useContext(FirebaseAuthContext)
   const visibility = useCapturePrivacy()
   const privacy = props.localOnly && props.rechecking ? { ...visibility, concealed: true } : visibility
   const [route] = useReceiptRoute()
@@ -90,6 +94,11 @@ export function ReceiptCaptureForm(props: ReceiptCaptureProps) {
   if (route === 'manual') return privacy.locked
     ? <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button>
     : null
+  if (ValidationPanel && stagingBuildInfo && account && !account.isAnonymous && route === 'cloud-first' && !props.localOnly) {
+    return <Suspense fallback={<p>Opening receipt checks…</p>}>
+      <ValidationPanel key={subject} uid={account.uid} privacy={privacy} onDirty={onDirtyChange} onExit={props.onCancel} />
+    </Suspense>
+  }
   return <ReceiptCaptureForAccount key={subject} {...props} privacy={privacy} />
 }
 

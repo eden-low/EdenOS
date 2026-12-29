@@ -73,6 +73,33 @@ const correlation = 'c0ffeec0-1a2b-4abc-8123-0123456789ab'
 const invalidRequest = () => { counts.invalid++; throw Error('Invalid synthetic request') }
 window.fetch = async (url, init = {}) => {
   const headers = new Headers(init.headers)
+  if (__EDEN_VALIDATION_446__) {
+    if (headers.get('Authorization') !== 'Bearer synthetic-not-a-token' || init.cache !== 'no-store') return invalidRequest()
+    if (url === '/.netlify/functions/receipt-eligibility') {
+      counts.checks++
+      const action = headers.get('X-EdenOS-Validation')
+      if (action === 'open') lab.opened = true
+      if (action === 'approve') {
+        if (init.body !== correlation) return invalidRequest()
+        lab.approved = true
+      }
+      if (action === 'stop') lab.stopped = true
+      const state = lab.stopped ? 'halted' : options.has('expired') ? 'expired' : lab.opened ? 'ready' : 'unopened'
+      const n = lab.approved ? 1 : 0
+      return Response.json({ eligible: true, validation: { state, used: n, approved: n, expiresAt: Date.now() + 259200000 } })
+    }
+    const image = init.body?.get('image')
+    if (url !== '/.netlify/functions/receipt-ocr' || init.method !== 'POST' || image?.type !== 'image/jpeg' ||
+        !headers.get('Idempotency-Key') || headers.get('X-EdenOS-Receipt-Trial') !== 'phase446-0' ||
+        headers.get('X-EdenOS-Consent') !== 'redacted-single-upload' || [...init.body.keys()].join() !== 'image') return invalidRequest()
+    counts.sends++
+    await new Promise(resolve => { lab.release = resolve })
+    if (options.has('timeout')) return Response.json({ code: 'ai-timeout' }, {status: 504})
+    return Response.json({ merchant: 'Synthetic Cafe', amountSen: 1470, currency: 'MYR', receiptDate: '2026-12-18',
+      validationProof: correlation, category: 'food', amountIssue: null, fallbackUsed: false,
+      decision: { direction: 'expense', status: 'paid', platform: 'Grab', service: 'GrabFood', evidence: 'matched', reviewSen: 1470 }
+    }, { headers: { 'X-EdenOS-Admission': 'accepted', 'X-EdenOS-Correlation': correlation } })
+  }
   if (url === '/.netlify/functions/receipt-eligibility') {
     if ((init.method || 'GET') !== 'GET' || init.body || init.cache !== 'no-store' ||
       headers.get('Authorization') !== 'Bearer synthetic-not-a-token' || headers.has('Idempotency-Key')) return invalidRequest()

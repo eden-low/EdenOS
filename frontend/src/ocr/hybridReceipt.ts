@@ -24,7 +24,7 @@ export async function readCloudOnce(image: Blob, uid: string, signal: AbortSigna
     attempt.signal.addEventListener('abort', () => reject(attempt.signal.reason), { once: true }))
   try {
     const endAccess = startReceiptStage('eligibility')
-    const eligible = await Promise.race([checkReceiptAccess(uid, attempt.signal, observe), stopped]).finally(endAccess)
+    const eligible = await Promise.race([checkReceiptAccess(uid, attempt.signal, observe, typeof mode === 'object' ? mode.validationIndex : undefined), stopped]).finally(endAccess)
     attempt.signal.throwIfAborted()
     if (!eligible) throw new ReceiptOcrError('ai-forbidden')
     if (expired()) throw timeout()

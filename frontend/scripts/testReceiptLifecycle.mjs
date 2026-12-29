@@ -14,6 +14,7 @@ import { createBrowserSession, delay } from './browserSession.mjs'
 const frontend = fileURLToPath(new URL('..', import.meta.url))
 const baseline = process.argv.includes('--baseline')
 const staging = process.argv.includes('--staging')
+const validation = process.argv.includes('--validation')
 const uxOnly = process.argv.includes('--ux-only')
 const traceThreshold = process.argv.includes('--trace-threshold')
 assert(!baseline || !uxOnly)
@@ -35,7 +36,7 @@ const frozen = new Set([
 ])
 const bundle = await build({
   configFile: false, root: frontend, publicDir: false, envDir: false, logLevel: 'error',
-  define: { __EDENOS_STAGING_BUILD__: JSON.stringify(staging ? { schema: 1, sha: 'a'.repeat(40) } : null),
+  define: { __EDEN_VALIDATION_446__: JSON.stringify(validation), __EDENOS_STAGING_BUILD__: JSON.stringify(staging ? { schema: 1, sha: 'a'.repeat(40) } : null),
     'process.env.NODE_ENV': JSON.stringify('production') },
   plugins: [react(), tailwind(), {
     name: 'receipt-isolation', enforce: 'pre',
@@ -97,6 +98,7 @@ async function openPicker(device, query = '') {
   await session.click('#capture')
   await wait('document.querySelector(\'[aria-label="Expense Receipt"]\')', 'receipt entry')
   await session.click('[aria-label="Expense Receipt"]')
+  if (validation) return
   if (query.includes('route=manual')) {
     await wait('document.querySelector("#expense-amount")', 'manual form without OCR')
     return
@@ -286,6 +288,77 @@ function sideEffects(state, uploads, samples, local) {
   return !c.invalid && !c.external && !c.records && !c.storage && state.storageUnchanged && c.samples === samples &&
     c.sends === uploads && c.checks === uploads && c.consent === uploads && c.local === local
 }
+async function controlled(device, kind) {
+  const id = device + '-' + kind
+  await openPicker(device, '&' + kind)
+  const preview = 'document.querySelector("img[alt=\\"Redacted image preview\\"]")'
+  const money = 'document.querySelector("input[inputmode=decimal]")'
+  if (kind === 'expired') {
+    await wait(visibleText('Window expired'), 'expiry')
+    assert(!await evaluate(hasButton('Confirm one upload')))
+  } else {
+    await wait(visibleText('1. GrabFood'), 'no-answer eligibility')
+    if (kind === 'success') await shot(id + '-open')
+    await button('Start 72-hour window')
+    await wait('document.querySelector("#receipt-file")', 'redacted picker')
+    await session.select(imageBytes)
+    await wait(preview + '?.complete', 'safe preview')
+    assert(await evaluate('lab.button("Confirm one upload").disabled && lab.counts.sends === 0'))
+    await evaluate('document.querySelector("input[type=checkbox]").click()')
+    if (kind === 'success') {
+      await evaluate('lab.button("Confirm one upload").scrollIntoView({block:"end",behavior:"instant"})')
+      await shot(id + '-confirm')
+    }
+    await evaluate('lab.decline=true')
+    await button('Confirm one upload')
+    assert.equal(await evaluate('lab.counts.sends'), 0)
+    await evaluate('lab.decline=false; const btn=lab.button("Confirm one upload"); btn.click(); btn.click()')
+    await wait('lab.release && lab.counts.sends===1', 'one confirmed synthetic send')
+    if (kind === 'account') await evaluate('lab.switchAccount()')
+    if (kind === 'switch') await button('Use device now')
+    if (kind === 'cancel') await button('Cancel')
+    await evaluate('lab.release()')
+    if (['account','cancel'].includes(kind)) {
+      await delay(300)
+      assert(!await evaluate(money + ' || ' + preview))
+    } else if (kind === 'timeout') {
+      await wait(visibleText('Validation paused'), 'timeout closed')
+      assert(!await evaluate(hasButton('Confirm one upload')))
+    } else {
+      await wait(money + '?.value==="14.70"', 'verification fields')
+      const cloud = kind !== 'switch'
+      assert.equal((await inspect()).source, cloud ? 'cloud' : 'tess')
+      if (kind === 'success') {
+        await shot(id + '-answer')
+        assert(await evaluate('lab.button("Finish test without saving").disabled'))
+        await evaluate('document.querySelector("input[type=checkbox]").click()')
+        await button('Finish test without saving')
+        await wait('lab.approved && !' + money, 'explicit finish')
+      } else if (kind === 'lock') {
+        await evaluate('((el)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"19.87");el.dispatchEvent(new Event("input",{bubbles:true}))})(' + money + ')')
+        await wait(money + '?.value==="19.87"', 'edit')
+        await evaluate('lab.event("blur");lab.event("hidden")')
+        await wait('!' + money, 'background concealment')
+        await evaluate('lab.event("visible",lab.threshold+1);lab.event("focus")')
+        await button('Unlock financial values')
+        await wait('document.querySelector("#privacy-unlock-pin")', 'PIN dialog')
+        await evaluate('lab.fillPin()')
+        await button('Unlock')
+        await wait(money + '?.value==="19.87"', 'PIN restoration')
+        await shot(id + '-restored')
+        await button('Stop validation')
+        await wait('lab.stopped && !' + money, 'halt after correction')
+      } else assert(await evaluate(visibleText('Validation paused')))
+    }
+  }
+  const final = await inspect()
+  assert.equal(final.counts.sends, Number(kind !== 'expired'))
+  assert(!final.counts.invalid && !final.counts.records && !final.counts.external && !final.counts.storage && final.storageUnchanged && !final.urls)
+  assert.equal(!!await evaluate('lab.approved'), kind === 'success')
+  results.push({ id, failed: [], counts: final.counts })
+  console.log(id, 'ok')
+}
+
 async function separateReview(device) {
   const id = device + '-refund'
   await openPicker(device, '')
@@ -520,6 +593,10 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
     for (const device of devices) {
       const [width, height] = { compact: [320, 690], standalone: [390, 844], desktop: [1440, 1000] }[device]
       await session.viewport({ width, height, deviceScaleFactor: 1, mobile: mobile(device) })
+      if (validation) {
+        for (const kind of ['success','lock','switch','account','timeout','expired','cancel']) await controlled(device, kind)
+        continue
+      }
       if (traceThreshold) {
         for (let i = 0; i < 5; i++) for (const stage of ['preview', 'local']) await run(device, stage, 'threshold')
         break

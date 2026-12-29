@@ -77,6 +77,8 @@ export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?:
     ? combineLocalDateTime(extracted.receiptDate, toLocalTimeInput(new Date()))
     : null
   return checkCloudFields({
+    ...(typeof mode === 'object' && typeof extracted.validationProof === 'string' &&
+      /^[0-9a-f-]{36}$/.test(extracted.validationProof) ? { validationProof: extracted.validationProof } : {}),
     decision: extracted.decision,
     currency: typeof extracted.currency === 'string' && /^[A-Z]{3}$/.test(extracted.currency) ? extracted.currency : undefined,
     originalAmount: typeof extracted.originalAmount === 'string' && /^\d+(?:\.\d+)?$/.test(extracted.originalAmount) ? extracted.originalAmount : undefined,

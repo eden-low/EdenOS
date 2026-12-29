@@ -45,7 +45,8 @@ export function createImageAiFunction(fetchHandler: (request: Request, time?: Im
       const authorizedTiming = operation === 'receipt-ocr' &&
         capabilityValid(event, imageAiReceiptTimingGrant, header(event, receiptTimingHeader))
       const trial = imageAiBuildScope === 'staging' && operation === 'receipt-ocr' && runtime.hybridReceipt &&
-        header(event, receiptTrialHeader) === receiptTrialName
+        (header(event, receiptTrialHeader) === receiptTrialName ||
+          /^phase446-[0-7]$/.test(header(event, receiptTrialHeader) ?? ''))
       const trace = authorizedTiming || trial
         ? createImageAiTimingTrace(randomUUID()) : undefined
       const time = createImageRequestTime(() => context?.getRemainingTimeInMillis?.() ?? NaN, trace,

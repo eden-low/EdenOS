@@ -23,7 +23,7 @@ export function imageAiScopeForBuild(env: NodeJS.ProcessEnv): 'production' | 'st
 /** A checked-out Staging merge can carry a short-lived digest. The probe token is never part of the build. */
 export function receiptTimingGrantForBuild(env: NodeJS.ProcessEnv, readCommit = () => execFileSync('git',
   ['cat-file', '--batch'], { input: 'HEAD\n', encoding: 'utf8', timeout: 2000, maxBuffer: 65536 }),
-  kind: 'receipt' | 'runtime' | 'trial' = 'receipt'): string | null {
+  kind: 'receipt' | 'runtime' | 'trial' | 'validation' = 'receipt'): string | null {
   if (!isStagingDiagnosticsBuild(env) || !env.COMMIT_REF || !/^[a-f0-9]{40}$/.test(env.COMMIT_REF)) return null
   try {
     const record = readCommit()
@@ -33,7 +33,8 @@ export function receiptTimingGrantForBuild(env: NodeJS.ProcessEnv, readCommit = 
     const parents = record.slice(0, separator).match(/^parent [a-f0-9]{40}$/gm) ?? []
     if (parents.length !== 2) return null
     const message = record.slice(separator + 2)
-    const pattern = kind === 'trial' ? /^EdenOS-Receipt-A-Trial: (\d{13})\r?$/gm : kind === 'runtime'
+    const pattern = kind === 'validation' ? /^EdenOS-Receipt-Validation-446: (\d{13})\r?$/gm :
+      kind === 'trial' ? /^EdenOS-Receipt-A-Trial: (\d{13})\r?$/gm : kind === 'runtime'
       ? /^EdenOS-Runtime-Sample-Grant: (\d{13}\.\d{13}\.[a-f0-9]{64})\r?$/gm
       : /^EdenOS-Receipt-Timing-Grant: (\d{13}\.\d{13}\.[a-f0-9]{64})\r?$/gm
     const matches = [...message.matchAll(pattern)]
@@ -47,7 +48,8 @@ export function receiptTimingGrantForBuild(env: NodeJS.ProcessEnv, readCommit = 
 export function imageAiBuildFiles(env: NodeJS.ProcessEnv, readCommit?: () => string,
   readFixture = () => readFileSync(new URL('../server/fixtures/receipt-a.png', import.meta.url))) {
   const scope = imageAiScopeForBuild(env)
-  const start = Number(receiptTimingGrantForBuild(env, readCommit, 'trial')) || null
+  const grant = Number(receiptTimingGrantForBuild(env, readCommit, 'validation')) || null
+  const start = grant ? null : Number(receiptTimingGrantForBuild(env, readCommit, 'trial')) || null
   let sample: string | null = null
   if (scope === 'staging' && start !== null) {
     const bytes = readFixture()
@@ -57,9 +59,11 @@ export function imageAiBuildFiles(env: NodeJS.ProcessEnv, readCommit?: () => str
     sample = bytes.toString('base64')
   }
   // 试验构建不签发历史诊断探针，即使合并说明还带有旧标记。
-  const timing = start === null ? receiptTimingGrantForBuild(env, readCommit) : null
+  const timing = !grant && start === null ? receiptTimingGrantForBuild(env, readCommit) : null
   const runtime = start === null ? receiptTimingGrantForBuild(env, readCommit, 'runtime') : null
   return {
+    validation: '// Set only for the authorized Staging merge by prepareCosmosDiagnostics.\n' +
+      `export const validationGrant: number | null = ${grant}\n`,
     context: '// Rewritten only by the trusted Netlify build; no policy or credentials are embedded.\n' +
       `export const imageAiBuildScope: 'production' | 'staging' | null = ${JSON.stringify(scope)}\n` +
       `export const imageAiReceiptTimingGrant: string | null = ${JSON.stringify(timing)}\n` +
@@ -72,6 +76,7 @@ export function imageAiBuildFiles(env: NodeJS.ProcessEnv, readCommit?: () => str
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const files = imageAiBuildFiles(process.env)
+  writeFileSync(new URL('../server/validationBuild.ts', import.meta.url), files.validation)
   writeFileSync(new URL('../server/imageAiBuildContext.ts', import.meta.url), files.context)
   writeFileSync(new URL('../server/receiptTrialSample.ts', import.meta.url), files.sample)
 }

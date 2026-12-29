@@ -5,7 +5,7 @@ import { toLocalDateInput } from '../../lib/date'
 import { currencyCodes } from '../../domain/currencyConversion'
 
 // An isolated, in-memory worksheet. Never pass its edits to the expense writer.
-export function ReceiptCheck({ fields, concealed }: { fields: ReceiptCandidate; concealed: boolean }) {
+export function ReceiptCheck({ fields, concealed, onMoneyChange }: { fields: ReceiptCandidate; concealed: boolean; onMoneyChange?: () => void }) {
   const decision = fields.decision
   const [amount, setAmount] = useState(() => decision?.reviewSen ? (decision.reviewSen / 100).toFixed(2) : '')
   const [name, setName] = useState(fields.title)
@@ -24,8 +24,8 @@ export function ReceiptCheck({ fields, concealed }: { fields: ReceiptCandidate; 
     <p>{decision.evidence === 'conflict' ? 'The evidence conflicts. Check the original amount. ' : ''}
       This check stays in memory. It can’t create an expense. Manual entry starts fresh.</p>
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_6rem] gap-2">
-      <label>Amount to check<input className={control} inputMode="decimal" autoComplete="off" value={amount} onChange={e => setAmount(e.target.value)} /></label>
-      <label>Currency<select className={control} value={currency} onChange={e => setCurrency(e.target.value)}>
+      <label>Amount to check<input className={control} inputMode="decimal" autoComplete="off" value={amount} onChange={e => { setAmount(e.target.value); onMoneyChange?.() }} /></label>
+      <label>Currency<select className={control} value={currency} onChange={e => { setCurrency(e.target.value); onMoneyChange?.() }}>
         <option value="">—</option>{currencyCodes.map(code => <option key={code}>{code}</option>)}
       </select></label>
     </div>

@@ -14,7 +14,7 @@ const options = {
 } as const
 const routes = {
   'cloud-first': ['Cloud First', stagingBuildInfo
-    ? 'Staging test only. The approved Google account can confirm one upload of the original synthetic Receipt A to Gemini. A sent request may be charged.'
+    ? 'Staging test only. Only the approved Google account can confirm a test upload to Gemini. Each attempt may be charged.'
     : 'Send a purchase receipt to Gemini when you confirm. If it fails, continue on this device. Approved Google accounts only.'],
   smart: ['Smart', stagingBuildInfo ? 'Read locally first. Cloud uploads are limited to the Cloud First test.'
     : 'Read locally first. If details are missing, you can choose to send the image to Gemini.'],

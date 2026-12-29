@@ -1,3 +1,4 @@
+import { validationGrant } from './validationBuild'
 import { randomUUID } from 'node:crypto'
 import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName, receiptTrialEnd } from '../shared/receiptTrial'
 import { imageAiBuildScope, imageAiReceiptTrialStart } from './imageAiBuildContext'
@@ -56,10 +57,15 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
         if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
         const trial = imageAiBuildScope === 'staging'
-        const trialUntil = trial ? receiptTrialEnd(imageAiReceiptTrialStart) : null
-        // This Staging release allows only the time-bound synthetic receipt trial.
+        const validating = trial && validationGrant !== null
+        const marker = request.headers.get(receiptTrialHeader) ?? ''
+        const index = /^phase446-([0-7])$/.exec(marker)?.[1]
+        if (validating && (index === undefined || operation !== 'receipt-ocr' ||
+          request.headers.get('X-EdenOS-Consent') !== 'redacted-single-upload')) return json(403, { code: 'ai-forbidden' })
+        const trialUntil = trial && !validating ? receiptTrialEnd(imageAiReceiptTrialStart) : null
+        // Legacy Staging builds accept only the original time-bound synthetic trial.
         // A marker is not authorization. Google verification and transactional admission still apply.
-        if (trial && (operation !== 'receipt-ocr' || request.headers.get(receiptTrialHeader) !== receiptTrialName ||
+        if (trial && !validating && (operation !== 'receipt-ocr' || request.headers.get(receiptTrialHeader) !== receiptTrialName ||
           !trialUntil)) {
           return json(403, { code: 'ai-forbidden' })
         }
@@ -87,15 +93,18 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const bytes = new Uint8Array(await until(image.arrayBuffer(), imageDeadline)), mimeType = imageType(bytes)
         if (!mimeType || mimeType !== image.type) return json(400, { code: 'invalid' })
         const imageDigest = digest(bytes)
-        if (trial && !matchesTrialReceipt(mimeType, bytes.byteLength, imageDigest)) return json(403, { code: 'ai-forbidden' })
+        if (trial && matchesTrialReceipt(mimeType, bytes.byteLength, imageDigest) === validating) return json(403, { code: 'ai-forbidden' })
         if (trace) trace.requestMs.bodyEnd = trace.elapsedMs()
         stage = 'extraction'
         const { budget, scope } = dependencies.getBudget()
+        const proof = validating ? randomUUID() : null
         execution = createImageExecution(budget, { uid: identity.uid, scope, operation, key,
           bodyHash: digest(`${mimeType}\0${imageDigest}`), correlation,
-          ...(trialUntil ? { receiptTrial: true, receiptTrialUntilMs: trialUntil } : {}) }, requestTime, trace)
+          ...(validating && proof && validationGrant !== null ? { receiptTrial: true, validation: {
+            index: Number(index), grant: validationGrant, proofHash: digest(proof),
+          } } : trialUntil ? { receiptTrial: true, receiptTrialUntilMs: trialUntil } : {}) }, requestTime, trace)
         const result = await dependencies.extract({ image: bytes, mimeType }, execution)
-        if (trial && trace && result && typeof result === 'object') {
+        if (trial && !validating && trace && result && typeof result === 'object') {
           const fields = result as Partial<ReceiptExtractionResult>
           trace.trialMerchantMatch = fields.merchant?.trim().toUpperCase() === 'SYNTHETIC CAFE'
           trace.trialAmountMatch = fields.amountSen === 1470
@@ -103,7 +112,8 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         }
         if (trace) trace.requestMs.extractionEnd = trace.elapsedMs()
         outcome = 'done'
-        return json(200, result)
+        // The proof is returned only if the settlement and HTTP deadline below both succeed.
+        return json(200, proof ? { ...result, validationProof: proof } : result)
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
       // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。
       if (execution) {

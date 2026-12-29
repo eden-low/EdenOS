@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { initializeApp, deleteApp } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from '../server/firestoreImageAiStore'
-import { budgetWindow, checkImageAccess, createImageAiBudget, digest, guardPath, imageRequestOwner, leaseCooldownMs,
+import { validationAccess, budgetWindow, checkImageAccess, createImageAiBudget, digest, guardPath, imageRequestOwner, leaseCooldownMs,
   ReceiptTrialUsedError, type GuardStore, type GuardTransaction, type ImageOperation, type ImagePolicy, type Reservation } from '../server/imageAiBudget'
 import { createImageExecution } from '../server/imageAiExecution'
 import { createImageRequestTime } from '../server/imageAiTiming'
@@ -145,6 +145,31 @@ try {
   assert.deepEqual(trialDocs.find(doc => doc.id === 'leases')?.data().slots, [])
   events.push({ test: 'receipt-trial-cross-key-race', competingKeys: 12, freshKeyRejectedAfterSettlement: true,
     providerCalls: trialCalls, settledLedgers: trialLedgers.length, spentPerCounter: 1, activeSlots: 0 })
+
+  // Compete for a single new slot after the old Receipt A ledger is already settled.
+  const grant = Date.now() - 10000
+  await validationAccess(store, 'staging', 'alice', grant, 'open')
+  let attempted = 0
+  const race = await Promise.allSettled(Array.from({ length: 12 }, async (_, i) => {
+    const proof = randomUUID()
+    const execution = createImageExecution(createImageAiBudget(store), { uid: 'alice', scope: 'staging',
+      operation: 'receipt-ocr', receiptTrial: true, key: Date.now() + '.' + randomUUID(), bodyHash: digest('fixture-' + i),
+      validation: { grant, index: 0, proofHash: digest(proof) } }, createImageRequestTime(() => 30000, undefined, true)!)
+    try { await execution.attempt('gemini-3.5-flash-lite', async () => { attempted++ }) }
+    catch (error) { await execution.finish('failed'); throw error }
+    await execution.finish('done')
+    return proof
+  }))
+  const validationWinners = race.filter(item => item.status === 'fulfilled')
+  assert.equal(validationWinners.length, 1)
+  assert.equal(attempted, 1)
+  assert.equal((await validationAccess(store, 'staging', 'alice', grant, 'status')).state, 'held')
+  const ok = await validationAccess(store, 'staging', 'alice', grant, 'approve', validationWinners[0].value)
+  assert.equal(ok.approved, 1)
+  const reread = await trialLedgers[0].ref.get()
+  assert.deepEqual(reread.data(), trialLedgers[0].data())
+  assert.deepEqual((await db.doc(guardPath('leases')).get()).data()?.slots, [])
+  events.push({ test: 'controlled-validation-race', contenders: race.length, attempted, approved: ok.approved, legacyUnchanged: true })
 
   const p = testImagePolicy(); p.limits.globalDaily = 8
   p.scopes.production.allowedUids = Array.from({ length: 24 }, (_, i) => `synthetic-${i}`)
