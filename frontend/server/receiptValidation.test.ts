@@ -50,6 +50,29 @@ it('only enables the marked Staging merge and excludes both the old sample and o
   expect(imageAiBuildFiles(env, () => commit(mark + '\n' + mark)).validation).toContain('= null')
 })
 
+it('carries the original grant across a new merge without restarting the open campaign', async () => {
+  const { store, access } = setup()
+  const opened = await access('open')
+  const docs = structuredClone(store.docs)
+  const writes = store.writes
+  const sha = 'b'.repeat(40)
+  const env = { NETLIFY: 'true', BRANCH: 'staging', CONTEXT: 'branch-deploy', COMMIT_REF: sha }
+  const merge = sha + ' commit 200\ntree ' + sha + '\nparent ' + 'a'.repeat(40) + '\nparent ' + 'c'.repeat(40) + '\n\nPicker fix\n'
+  expect(imageAiBuildFiles(env, () => merge).validation).toContain('= null')
+  const build = imageAiBuildFiles(env, () => merge + 'EdenOS-Receipt-Validation-446: ' + grant + '\n')
+  const carried = Number(build.validation.match(/= (\d{13})/)?.[1])
+  expect(carried).toEqual(grant)
+  expect(build.context).toContain('imageAiRuntimeSampleGrant: string | null = null')
+  // Past the original start-by deadline but still before the opened window expires.
+  store.now = opened.expiresAt - 1
+  expect(store.now).toBeGreaterThan(grant + validationMs)
+  expect(await validationAccess(store, 'staging', 'alice', carried, 'status')).toEqual(opened)
+  store.now++
+  expect((await validationAccess(store, 'staging', 'alice', carried, 'status')).state).toBe('expired')
+  expect(store.docs).toEqual(docs)
+  expect(store.writes).toBe(writes)
+})
+
 it('requires the only listed Google owner, explicit opening and the immutable original window', async () => {
   const { store, access, policy, send } = setup()
   await expect(validationAccess(store, 'production', 'alice', grant, 'open')).rejects.toThrow()

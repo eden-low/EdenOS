@@ -288,6 +288,68 @@ function sideEffects(state, uploads, samples, local) {
   return !c.invalid && !c.external && !c.records && !c.storage && state.storageUnchanged && c.samples === samples &&
     c.sends === uploads && c.checks === uploads && c.consent === uploads && c.local === local
 }
+// Retain a reference to the actual initiating node, not a locator that silently
+// follows a replacement. Test both OS event orders and late decoder completion.
+async function validationPicker(device, kind) {
+  const id = device + '-picker-' + kind
+  await openPicker(device, '&success')
+  await button('Start 72-hour window')
+  const node = 'document.querySelector("#receipt-file")'
+  const preview = 'document.querySelector("img[alt=\\"Redacted image preview\\"]")'
+  const ready = preview + '?.naturalWidth && document.querySelector("input[type=checkbox]")?.disabled===false'
+  await wait(node, 'picker ready')
+  await evaluate('lab.picker=' + node + ';lab.event("blur");lab.event("hidden")')
+  await wait(visibleText('Receipt details hidden'), 'masked during choice')
+  assert(await evaluate('lab.picker.isConnected && lab.picker===' + node + ' && !document.querySelector("img")'))
+  const resume = () => evaluate('lab.event("visible");lab.event("focus")')
+  if (kind === 'return-first') await resume()
+  if (['lock','exit','account','cancel'].includes(kind)) {
+    await evaluate(`lab.decode = window.createImageBitmap.bind(window)
+      window.createImageBitmap = (...args) => new Promise(resolve => {
+        lab.resumeDecode = () => resolve(lab.decode(...args))
+      })`)
+  }
+  await session.select(imageBytes)
+  if (kind === 'change-first') {
+    await wait('lab.inspect().urls===1', 'prepared behind privacy mask')
+    assert(!await evaluate(preview))
+    await resume()
+  }
+  if (kind === 'return-first' || kind === 'change-first') {
+    await wait(ready, 'decoded selection')
+    assert(await evaluate('lab.picker===' + node + ' && !lab.picker.value && lab.button("Confirm one upload").disabled'))
+    await evaluate('document.querySelector("input[type=checkbox]").click();lab.oldUrl=' + preview + '.src')
+    await session.select(imageBytes)
+    await wait('(' + ready + ') && lab.oldUrl!==' + preview + '.src', 'same file chosen again')
+    assert(await evaluate('lab.button("Confirm one upload").disabled && lab.inspect().urls===1'))
+    await evaluate('lab.event("blur");lab.event("hidden")')
+    await wait('!' + preview, 'concealed preview')
+    await resume()
+    await wait(ready, 'restored preview')
+    await button('Cancel')
+  } else {
+    await wait('!!lab.resumeDecode', 'pending local decoding')
+    await resume()
+    if (kind === 'lock') {
+      await evaluate('lab.lock()')
+      await wait('lab.locked && !lab.picker.isConnected', 'PIN retires picker')
+      await evaluate('lab.unlock()')
+      await wait('!lab.locked && ' + node + ' && lab.picker!==' + node, 'fresh picker after unlock')
+    } else if (kind === 'exit') await evaluate('lab.event("pagehide")')
+    else if (kind === 'account') await evaluate('lab.switchAccount()')
+    else await button('Cancel')
+    await delay(150)
+    await evaluate('lab.resumeDecode()')
+  }
+  await delay(250)
+  const final = await inspect()
+  assert(!await evaluate(preview + ' || lab.button("Confirm one upload")'))
+  assert(!final.urls && !final.counts.sends && !final.counts.external && !final.counts.records &&
+    !final.counts.invalid && !final.counts.consent && !final.counts.storage && final.storageUnchanged)
+  results.push({ id, failed: [], counts: final.counts })
+  console.log(id, 'ok')
+}
+
 async function controlled(device, kind) {
   const id = device + '-' + kind
   await openPicker(device, '&' + kind)
@@ -302,7 +364,7 @@ async function controlled(device, kind) {
     await button('Start 72-hour window')
     await wait('document.querySelector("#receipt-file")', 'redacted picker')
     await session.select(imageBytes)
-    await wait(preview + '?.complete', 'safe preview')
+    await wait(preview + '?.naturalWidth && document.querySelector("input[type=checkbox]")?.disabled===false', 'decoded safe preview')
     assert(await evaluate('lab.button("Confirm one upload").disabled && lab.counts.sends === 0'))
     await evaluate('document.querySelector("input[type=checkbox]").click()')
     if (kind === 'success') {
@@ -594,6 +656,7 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
       const [width, height] = { compact: [320, 690], standalone: [390, 844], desktop: [1440, 1000] }[device]
       await session.viewport({ width, height, deviceScaleFactor: 1, mobile: mobile(device) })
       if (validation) {
+        for (const kind of ['return-first','change-first','lock','exit','account','cancel']) await validationPicker(device, kind)
         for (const kind of ['success','lock','switch','account','timeout','expired','cancel']) await controlled(device, kind)
         continue
       }

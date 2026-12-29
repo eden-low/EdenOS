@@ -16,6 +16,17 @@ export function canvasBlob(canvas: HTMLCanvasElement, quality = .89): Promise<Bl
 const stillHeifBrands = new Set(['heic', 'heix', 'mif1'])
 export class HeifDecodeError extends Error {}
 
+export const receiptImageErrors = {
+  unsupported: 'Choose a JPEG, PNG, or WebP receipt image, or a still HEIC/HEIF photo if your browser supports it.',
+  'too-large': 'This image is too large to read. Choose a smaller photo or enter the expense manually.',
+  invalid: 'This image could not be read. Try another photo or enter the expense manually.',
+} as const
+
+export function receiptImageError(cause: unknown) {
+  if (cause instanceof HeifDecodeError) return 'This browser could not open the HEIC/HEIF photo. Choose a JPEG copy or take a new photo.'
+  return receiptImageErrors[cause instanceof ReceiptImageInputError ? cause.reason : 'invalid']
+}
+
 async function decodeStillHeif(source: Blob, signal?: AbortSignal) {
   const bytes = await source.slice(0, 64).arrayBuffer()
   const header = new DataView(bytes)

@@ -4,7 +4,7 @@ import { imageAiFailureMessage, imageAiMessages } from '../../services/imageAiTr
 import { useImageAiRetry } from '../../hooks/useImageAiRetry'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { lazy, Suspense, useContext, useLayoutEffect, useEffect, useEffectEvent, useRef, useState } from 'react'
-import { ReceiptImageInputError } from '../../services/receiptImage'
+import { ReceiptFileInput } from './ReceiptFileInput'
 import { FirebaseAuthContext } from '../../state/firebaseAuthContextDefinition'
 import { readCloudOnce, readyForReceiptReview, receiptSelectionKey, requiresSeparateReview } from '../../ocr/hybridReceipt'
 import { localEngine, type ReceiptRecognition, type ReceiptEngine, type TakeoverReason, type TrialState } from '../../ocr/receiptRecognition'
@@ -15,7 +15,7 @@ import { ReceiptOcrError } from '../../services/receiptOcrService'
 import type { ReceiptCandidate } from '../../types/receipt'
 import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
-import { editPhoto, HeifDecodeError, prepareCaptureImage, uncropped, type Crop } from '../../ocr/photo'
+import { editPhoto, receiptImageError, receiptImageErrors, prepareCaptureImage, uncropped, type Crop } from '../../ocr/photo'
 import type { LocalReceipt } from '../../ocr/localReceipt'
 import { useOcrMode, useOcrSubject, useReceiptRoute } from '../../ocr/useOcrMode'
 import { preparedPaddle } from '../../ocr/ocrResources'
@@ -31,9 +31,7 @@ const ReceiptCamera = lazy(() => import('./ReceiptCamera').then(module => ({ def
 
 const errorMessages = {
   ...imageAiMessages,
-  unsupported: 'Choose a JPEG, PNG, or WebP receipt image, or a still HEIC/HEIF photo if your browser supports it.',
-  'too-large': 'This image is too large to read. Choose a smaller photo or enter the expense manually.',
-  invalid: 'This image could not be read. Try another photo or enter the expense manually.',
+  ...receiptImageErrors,
   auth: 'Your session could not be verified. Try again after reconnecting.',
   'not-configured': 'Receipt reading is not available yet. You can enter this expense manually.',
   provider: 'Gemini could not read this receipt.',
@@ -343,9 +341,7 @@ function ReceiptCaptureForAccount({
       setImage({ blob, previewUrl, trial, key })
     } catch (cause) {
       if (generation !== generationRef.current) return
-      setError(cause instanceof HeifDecodeError
-        ? 'This browser could not open the HEIC/HEIF photo. Choose a JPEG copy or take a new photo.'
-        : cause instanceof ReceiptImageInputError ? errorMessages[cause.reason] : errorMessages.invalid)
+      setError(receiptImageError(cause))
     } finally {
       if (inputAbortRef.current === controller) {
         inputAbortRef.current = null
@@ -578,17 +574,7 @@ function ReceiptCaptureForAccount({
 
   return (
     <div>
-      {!privacy.locked && <input
-        id="receipt-file"
-        type="file"
-        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,image/*"
-        className="sr-only"
-        onChange={(event) => {
-          const file = event.target.files?.[0]
-          event.target.value = ''
-          if (file) void receiveReceiptImage(file)
-        }}
-      />}
+      {!privacy.locked && <ReceiptFileInput onFile={file => void receiveReceiptImage(file)} />}
       {privacy.concealed ? <div className="space-y-3" role="status">
         <p>Receipt details hidden.</p>
         {privacy.locked && <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button>}
