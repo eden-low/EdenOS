@@ -5,7 +5,7 @@ const directions = ['expense', 'income', 'transfer', 'refund', 'top-up', 'repaym
 const statuses = ['paid', 'pending', 'failed', 'cancelled', 'unknown'] as const
 const services = ['GrabFood', 'GrabCar', 'GrabMart', 'Apple Services', 'Merchant payment', 'Retail', 'Unknown'] as const
 const platforms = ['Grab', 'TNG', 'ShopeePay', 'DuitNow', 'Apple', 'Unknown'] as const
-const evidenceTypes = ['matched', 'missing', 'conflict', 'unsafe'] as const
+const evidenceTypes = ['matched', 'review', 'missing', 'conflict', 'unsafe'] as const
 export interface ReceiptDecision {
   direction: typeof directions[number]
   status: typeof statuses[number]
@@ -29,8 +29,8 @@ export function paymentRisks(text: string) {
   const status: ReceiptDecision['status'] =
     /\b(?:cancel(?:led|ed)?|void(?:ed)?)\b|取消|作废|作廢/iu.test(normalized) ? 'cancelled' :
     /\b(?:fail(?:ed|ure)?|declined|unsuccessful|rejected|gagal)\b|失败|失敗|拒绝|拒絕/iu.test(normalized) ? 'failed' :
-    /\b(?:pending|processing|unpaid|not paid|awaiting|outstanding|due|draft|pre[\s-]?auth(?:orization)?|belum bayar)\b|待付|未付|处理中|處理中|待支|待确认|待確認/iu.test(normalized) ? 'pending' :
-    /\b(?:paid|charged|payment (?:successful|completed)|dibayar)\b|实付|實付|已付|支付成功/iu.test(normalized) ? 'paid' : 'unknown'
+    /\b(?:pending|processing|unpaid|not (?:yet )?(?:paid|charged)|awaiting|outstanding|due|draft|pre[\s-]?auth(?:orization)?|belum bayar)\b|未(?:完成|成功|实际|實際)?(?:支付|付款|扣款|实付|實付)|(?:支付|付款)未(?:完成|成功|确认|確認)|待扣款|支付中|付款中|待付|未付|处理中|處理中|待支|待确认|待確認/iu.test(normalized) ? 'pending' :
+    /\b(?:paid|charged|payment (?:successful|completed)|dibayar)\b|实付|實付|实际支付|實際支付|实际付款|實際付款|已支付|已付|支付成功|付款成功/iu.test(normalized) ? 'paid' : 'unknown'
   const hits = events.filter(([, pattern]) => pattern.test(normalized))
   // "Transfer received" still describes a transfer.
   const primary = hits.filter(([direction]) => direction !== 'income')
@@ -49,8 +49,8 @@ export function purchaseService(text: string): Pick<ReceiptDecision, 'platform' 
   return { platform, service }
 }
 
-const excluded = /\b(?:balance|baki|outstanding|remaining|prepaid|unit price|before discount|deposit|discount|diskaun|voucher|original|subtotal|sub total|change|points?|rewards?|cash|tax|sst|gst|vat|savings?|promo|tendered|invoice due)\b|余额|餘額|结余|結餘|折扣|优惠|優惠|原价|原價|小计|小計|找零|积分|積分|应付|應付/iu
-const finalLabel = /^(?:(?:grand |net |final )?total(?: (?:paid|amount(?: paid)?|charged|payment|sale))?|paid amount|(?:amount |payment |net )?(?:paid|charged)|jumlah(?: dibayar| bayar)?|(?:实际|實際)?(?:实付|實付|已支付|支付|已付|付款|合计|合計|总计|總計|总额|總額)(?:金额|金額)?)$/iu
+const excluded = /\b(?:balance|baki|outstanding|remaining|prepaid|unit price|before discount|deposit|discount|diskaun|voucher|original|subtotal|sub total|change|grab\s*coins?|points?|rewards?|cash|tax|sst|gst|vat|savings?|promo|tendered|invoice due)\b|余额|餘額|结余|結餘|折扣|优惠|優惠|原价|原價|小计|小計|找零|积分|積分|应付|應付/iu
+const finalLabel = /^(?:(?:grand |net |final )?total(?: (?:paid|amount(?: paid)?|charged|payment|sale))?|paid amount|(?:amount |payment |net )?(?:paid|charged)|jumlah(?: dibayar| bayar)?|(?:实际|實際)?(?:实付|實付|已支付|支付|已付|付款|合计|合計|总计|總計|总额|總額|总价|總價)(?:金额|金額)?)$/iu
 const currencyPattern = new RegExp('(?<![A-Z])(?:' + currencyCodes.join('|') + '|RM|US\\$|S\\$|€|£)(?![A-Z])', 'gi')
 
 export const platformHeading = /^(?:grab(?:food|car|pay|mart)?|shopee\s*pay|tng|touch\s*['’]?\s*n\s*go|duit\s*now)$/iu
@@ -72,18 +72,27 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const exact = numbers.length === 1 && /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(number) &&
     amount !== null && parseRinggitToSen(digits) === amount
   const label = text.replace(currencyPattern, ' ').replace(/[\d.,]+/g, ' ').replace(/[:|：\s]+/g, ' ').trim()
-  const final = finalLabel.test(label) || /^(?:total|paid) (?:实付|實付|合计|合計|总计|總計)(?:金额|金額)?$/iu.test(label) ||
-    /^(?:实付|實付|合计|合計|总计|總計)(?:金额|金額)? (?:total|paid)$/iu.test(label)
-  const unsafe = excluded.test(merchant ?? '') || excluded.test(text) || /[-−–—+()]/u.test(text) || excluded.test(context) ||
+  const final = finalLabel.test(label) || /^(?:total|paid) (?:实付|實付|合计|合計|总计|總計|总价|總價)(?:金额|金額)?$/iu.test(label) ||
+    /^(?:实付|實付|合计|合計|总计|總計|总价|總價)(?:金额|金額)? (?:total|paid)$/iu.test(label)
+  // Discounts and loyalty counters in separate context can explain a
+  // difference, but cannot qualify a total for payment or supply its value.
+  const contextExcluded = excluded.test(context)
+  const reviewableContext = !contextExcluded || !excluded.test(context.replace(
+    /\b(?:discount|subtotal|sub total|grab\s*coins?|points?|rewards?)\b|折扣|优惠|優惠|小计|小計|积分|積分/giu, ' '))
+  const unsafe = excluded.test(merchant ?? '') || excluded.test(text) || /[-−–—+()]/u.test(text) ||
     /(?:[$€£¥]|\b(?:RM|MYR|USD|SGD)\s*\d)/iu.test(label)
-  const direction = risk.direction ?? (final && numbers.length > 0 && merchant && !platformHeading.test(merchant) && !unsafe && !['pending', 'failed', 'cancelled'].includes(risk.status)
+  const direction = risk.direction ?? (final && numbers.length > 0 && merchant && !platformHeading.test(merchant) && !unsafe && !contextExcluded && !['pending', 'failed', 'cancelled'].includes(risk.status)
     ? 'expense' : 'unknown')
+  // Delivery and a displayed order total are not proof of payment. Keep
+  // a single corroborated number on the worksheet, never in a draft.
+  const needsReview = contextExcluded || risk.status === 'unknown' &&
+    (labels.platform !== 'Unknown' || /总价|總價|已配送|已送达|已送達|\bdelivered\b/iu.test(summary))
   const evidence = uncertain || inconsistentCurrency || numbers.length > 1 || symbols.length > 1 ? 'conflict' :
     !numbers.length || !amount || !currency ? 'missing' : !exact ? 'conflict' :
-    unsafe || !final ? 'unsafe' : 'matched'
+    unsafe || !final ? 'unsafe' : needsReview ? 'review' : 'matched'
   const status = risk.status
   const decision: ReceiptDecision = { ...labels, direction, status, evidence }
-  if (amount && exact && currency && !unsafe && !uncertain && (final || (risk.direction && risk.direction !== 'unknown'))) decision.reviewSen = amount
+  if (amount && exact && currency && !unsafe && reviewableContext && !uncertain && (final || (risk.direction && risk.direction !== 'unknown'))) decision.reviewSen = amount
   return { decision, currency, digits }
 }
 

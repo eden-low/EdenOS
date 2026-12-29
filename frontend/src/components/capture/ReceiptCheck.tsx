@@ -21,6 +21,7 @@ export function ReceiptCheck({ fields, concealed, onMoneyChange }: { fields: Rec
       <p className="text-[var(--text-secondary)]">Payment status · {decision.status}</p>
       <p>{[decision.platform, decision.service].filter(value => value !== 'Unknown').join(' · ')}</p>
     </div>
+    {decision.evidence === 'review' && decision.reviewSen && <p>Check this total against the final payment. Delivery alone does not confirm payment.</p>}
     <p>{decision.evidence === 'conflict' ? 'The evidence conflicts. Check the original amount. ' : ''}
       This check stays in memory. It can’t create an expense. Manual entry starts fresh.</p>
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_6rem] gap-2">

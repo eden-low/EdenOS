@@ -129,6 +129,28 @@ it('fences 8 ordered sends across keys and devices, verifies completion, daily r
   expect(store.docs.get(old)).toEqual({ state: 'done', started: 1 })
 })
 
+it('keeps a settled but unverified first result held without consuming or restoring a slot', async () => {
+  const { store, access, send } = setup()
+  store.now = grant + 5000
+  vi.spyOn(Date, 'now').mockImplementation(() => store.now)
+  const opened = await access('open')
+  const first = await send(0)
+  await first.settle('ended')
+  const docs = structuredClone(store.docs)
+  const held = { state: 'held', used: 1, approved: 0, expiresAt: opened.expiresAt }
+  for (const elapsed of [301000, 86400000]) {
+    store.now += elapsed
+    expect(await access('status')).toMatchObject(held)
+    expect(await access('open')).toMatchObject(held)
+    await expect(access('approve')).rejects.toThrow()
+    await expect(send(0, 'replacement')).rejects.toThrow()
+    await expect(send(1)).rejects.toThrow()
+  }
+  store.now = opened.expiresAt
+  expect(await access('status')).toMatchObject({ ...held, state: 'expired' })
+  expect(store.docs).toEqual(docs)
+})
+
 it('keeps unknown and unreviewed attempts closed after cooldown, stop or re-login', async () => {
   const { store, access, send } = setup()
   await access('open')
