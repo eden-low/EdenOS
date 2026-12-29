@@ -1,6 +1,5 @@
-import { usePrivacyLock } from '../privacy/usePrivacyLock'
-import { isBackgrounded } from '../privacy/captureVisibility'
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useFinancialAccess } from '../privacy/useFinancialAccess'
+import { useEffect, useMemo, useReducer, useState, type ReactNode } from 'react'
 import { OfflineReceiptWorkspace } from '../components/capture/OfflineReceiptWorkspace'
 import { AppStatusScreen } from '../components/layout/AppStatusScreen'
 import { OfflineExerciseWriteError } from '../lib/exerciseWriteError'
@@ -112,23 +111,7 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
     })
   }, [exerciseRepository, exerciseSubscriptionVersion])
 
-  // Batch rows and delayed handlers can retain a writer across lock/unlock.
-  // Revoke that generation on lock, sign-out or account change.
-  const { locked } = usePrivacyLock()
-  const access = useRef<symbol | null>(null)
-  const requireAccess = useMemo(() => {
-    const generation = Symbol(uid)
-    return {
-      generation,
-      check() {
-        if (locked || access.current !== generation || isBackgrounded()) throw new Error('Financial values are locked.')
-      },
-    }
-  }, [uid, locked])
-  useLayoutEffect(() => {
-    access.current = locked ? null : requireAccess.generation
-    return () => { access.current = null }
-  }, [locked, requireAccess])
+  const requireAccess = useFinancialAccess(uid)
 
   const value = useMemo<RecordsContextValue>(
     () => ({

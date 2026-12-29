@@ -1,3 +1,4 @@
+import { useFinancialAccess } from '../privacy/useFinancialAccess'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createFirestoreFinanceRuleRepository } from '../repositories/firestoreFinanceRuleRepository'
 import type { FinanceRule } from '../types/finance'
@@ -10,6 +11,7 @@ function createId(): string {
 
 export function FinanceRulesProvider({ children }: { children: ReactNode }) {
   const { firestore, uid } = useFirebaseAuth()
+  const access = useFinancialAccess(uid)
   const repository = useMemo(() => createFirestoreFinanceRuleRepository(firestore, uid), [firestore, uid])
   const [state, setState] = useState<{ uid: string; rules: FinanceRule[]; status: 'loading' | 'loaded' | 'error' }>({ uid, rules: [], status: 'loading' })
   useEffect(() => repository.subscribe({
@@ -20,8 +22,8 @@ export function FinanceRulesProvider({ children }: { children: ReactNode }) {
   return <FinanceRulesContext.Provider value={{
     rules: current.rules,
     status: current.status,
-    createRule: (data) => repository.create(createId(), data),
-    setRuleEnabled: repository.setEnabled,
-    deleteRule: repository.delete,
+    createRule: async (data) => { access.check(); return repository.create(createId(), data) },
+    setRuleEnabled: async (id, enabled) => { access.check(); return repository.setEnabled(id, enabled) },
+    deleteRule: async (id) => { access.check(); return repository.delete(id) },
   }}>{children}</FinanceRulesContext.Provider>
 }

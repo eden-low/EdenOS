@@ -1,3 +1,4 @@
+import { useFinancialAccess } from '../privacy/useFinancialAccess'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { goalsWithLegacyCompatibility } from '../domain/financePlanning'
 import { createFirestoreFinancePlanningRepository } from '../repositories/firestoreFinancePlanningRepository'
@@ -10,6 +11,7 @@ function createId(prefix: string): string { return `${prefix}-${globalThis.crypt
 
 export function FinancePlanningProvider({ children }: { children: ReactNode }) {
   const { firestore, uid } = useFirebaseAuth(); const { settings } = useUserSettings()
+  const access = useFinancialAccess(uid)
   const repository = useMemo(() => createFirestoreFinancePlanningRepository(firestore, uid), [firestore, uid])
   const [goalsState, setGoalsState] = useState<{ uid: string; values: FinanceGoal[]; status: 'loading' | 'loaded' | 'error' }>({ uid, values: [], status: 'loading' })
   const [budgetsState, setBudgetsState] = useState<{ uid: string; values: FinanceBudget[]; status: 'loading' | 'loaded' | 'error' }>({ uid, values: [], status: 'loading' })
@@ -22,12 +24,12 @@ export function FinancePlanningProvider({ children }: { children: ReactNode }) {
     goals,
     budgets: budgetsCurrent.values,
     status: goalsCurrent.status === 'error' || budgetsCurrent.status === 'error' ? 'error' : goalsCurrent.status === 'loaded' && budgetsCurrent.status === 'loaded' ? 'loaded' : 'loading',
-    createGoal: (data, initial) => repository.createGoal(createId('goal'), data, initial),
-    updateGoal: repository.updateGoal,
-    setGoalArchived: (goal, archived) => repository.updateGoal(goal, { name: goal.name, targetAmountSen: goal.targetAmountSen, targetDate: goal.targetDate?.slice(0, 10) ?? null, status: archived ? 'archived' : 'active' }),
-    contributeToGoal: (goal, amount, occurredAt) => repository.contribute(goal, amount, occurredAt, createId('allocation')),
-    createBudget: (data) => repository.createBudget(createId('budget'), data),
-    updateBudget: (budget, data) => repository.updateBudget(budget.id, data),
-    setBudgetArchived: (budget, archived) => repository.updateBudget(budget.id, { name: budget.name, monthlyAmountSen: budget.monthlyAmountSen, category: budget.category, status: archived ? 'archived' : 'active' }),
+    createGoal: async (data, initial) => { access.check(); return repository.createGoal(createId('goal'), data, initial) },
+    updateGoal: async (goal, data) => { access.check(); return repository.updateGoal(goal, data) },
+    setGoalArchived: async (goal, archived) => { access.check(); return repository.updateGoal(goal, { name: goal.name, targetAmountSen: goal.targetAmountSen, targetDate: goal.targetDate?.slice(0, 10) ?? null, status: archived ? 'archived' : 'active' }) },
+    contributeToGoal: async (goal, amount, occurredAt) => { access.check(); return repository.contribute(goal, amount, occurredAt, createId('allocation')) },
+    createBudget: async (data) => { access.check(); return repository.createBudget(createId('budget'), data) },
+    updateBudget: async (budget, data) => { access.check(); return repository.updateBudget(budget.id, data) },
+    setBudgetArchived: async (budget, archived) => { access.check(); return repository.updateBudget(budget.id, { name: budget.name, monthlyAmountSen: budget.monthlyAmountSen, category: budget.category, status: archived ? 'archived' : 'active' }) },
   }}>{children}</FinancePlanningContext.Provider>
 }

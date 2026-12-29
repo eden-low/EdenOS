@@ -1,11 +1,11 @@
 import { Fragment } from 'react'
 import { formatMoney, formatMoneyExact } from '../../lib/format'
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { cn } from '../../lib/utils'
 
 export function FinancialAmount({ amountSen, className, label, exact = false, prefix = '', interactive = true, wrapGroups = false }: { amountSen: number; className?: string; label?: string; exact?: boolean; prefix?: string; interactive?: boolean; wrapGroups?: boolean }) {
-  const privacy = usePrivacyLock()
-  if (!privacy.locked) {
+  const privacy = useCapturePrivacy()
+  if (!privacy.concealed) {
     const amount = exact ? formatMoneyExact(amountSen) : formatMoney(amountSen)
     if (!wrapGroups) return <span className={className}>{prefix}{amount}</span>
     const groups = amount.split(',')

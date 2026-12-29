@@ -5,7 +5,7 @@ import { formatDuration } from '../../lib/format'
 import type { ExpenseRecord, IncomeRecord, ExerciseRecord } from '../../types/records'
 import type { DashboardSection } from '../../domain/dashboardPreferences'
 import type { AppPage } from '../layout/Navigation'
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { FinancialAmount } from '../privacy/FinancialAmount'
 
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -23,7 +23,7 @@ interface Props {
 }
 
 export function TodayHighlights({ expenses, incomes, exercises, date, ready, unavailable, watching, hidden, onNavigate }: Props) {
-  const { locked } = usePrivacyLock()
+  const { concealed: locked } = useCapturePrivacy()
   const log = !hidden.includes('records')
   const anime = !hidden.includes('anime')
   const cosmos = !hidden.includes('cosmos')
