@@ -9,7 +9,9 @@ export interface GuardTransaction {
   getAll(paths: string[]): Promise<GuardSnapshot[]>
   set(path: string, data: GuardData): void
 }
-export interface GuardStore { transact<T>(work: (tx: GuardTransaction) => Promise<T>): Promise<T> }
+export interface GuardStore {
+  transact<T>(work: (tx: GuardTransaction) => Promise<T>, options?: { readOnly: true }): Promise<T>
+}
 export type ImageRequestState = 'not-sent' | 'ended' | 'running' | 'unknown' | 'retired'
 export class ImageAiError extends Error {
   constructor(readonly code: string, readonly status = 503, readonly retryAfter?: number,
@@ -82,7 +84,7 @@ export async function checkImageAccess(store: GuardStore, scope: ImageScope, uid
       if (policy.scopes.staging.allowedUids.length !== 1) throw new ImageAiError('ai-forbidden', 403)
       if ((await tx.get(guardPath(`req_${trialRequestId}`))).data) throw new ReceiptTrialUsedError()
     }
-  })
+  }, { readOnly: true })
 }
 interface Counter { spent: number; reserved: number; stagingSpent: number; stagingReserved: number; retainUntilMs: number }
 function counter(data: GuardData | undefined, now: number, days: number): Counter {
@@ -391,7 +393,14 @@ export function createImageAiBudget(store: GuardStore) {
       proof?: { latestAttempt: number; confirmedAttempt: number; outcome: 'unsent' | 'ended' | 'unknown';
         admission: ImageAdmission }) {
       await store.transact(async (tx) => {
-        const snap = await tx.get(guardPath(`req_${handle.requestId}`))
+        const requestPath = guardPath(`req_${handle.requestId}`)
+        // Only a confirmed receipt permit can take the batched settlement path.
+        // Keep the no-send fence and unconfirmed ownership checks ledger-first.
+        const confirmed = handle.operation === 'receipt-ocr' && proof && proof.outcome !== 'unsent' &&
+          proof.confirmedAttempt > 0 && proof.confirmedAttempt === proof.latestAttempt
+        const [snap, leaseSnapshot] = confirmed
+          ? await tx.getAll([requestPath, guardPath('leases')])
+          : [await tx.get(requestPath)]
         if (proof?.outcome === 'unsent' && !snap.data && proof.latestAttempt === 1 && proof.confirmedAttempt === 0) {
           // Fence a pending admission with a terminal idempotency record. Whichever transaction
           // commits first owns this document. The timed-out worker has already closed its send path.
@@ -414,7 +423,7 @@ export function createImageAiBudget(store: GuardStore) {
           (proof.outcome !== 'unsent' || r.started !== proof.confirmedAttempt))) fail()
         const clearFlight = proof !== undefined && proof.outcome !== 'unknown'
         if (state === 'done' && ((!clearFlight && r.inFlight) || r.started < 1)) fail()
-        const active = slots((await tx.get(guardPath('leases'))).data)
+        const active = slots((leaseSnapshot ?? await tx.get(guardPath('leases'))).data)
         const slot = active.find((s) => s.requestId === r.requestId && s.owner === r.owner)
         if (!slot || !ownsSlot(r, slot) || slot.inFlight !== r.inFlight || slot.quarantined) fail()
         if (r.reserved) {

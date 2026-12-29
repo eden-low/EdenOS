@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { initializeApp, deleteApp } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from '../server/firestoreImageAiStore'
-import { budgetWindow, createImageAiBudget, digest, guardPath, imageRequestOwner, leaseCooldownMs, type GuardStore, type GuardTransaction, type ImageOperation, type ImagePolicy, type Reservation } from '../server/imageAiBudget'
+import { budgetWindow, checkImageAccess, createImageAiBudget, digest, guardPath, imageRequestOwner, leaseCooldownMs,
+  ReceiptTrialUsedError, type GuardStore, type GuardTransaction, type ImageOperation, type ImagePolicy, type Reservation } from '../server/imageAiBudget'
 import { createImageExecution } from '../server/imageAiExecution'
 import { createImageRequestTime } from '../server/imageAiTiming'
 import { testImagePolicy } from '../server/testSupport/imageAi'
@@ -13,7 +14,7 @@ if (!/^127\.0\.0\.1:\d{4,5}$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '')) t
 const app = initializeApp({ projectId: 'demo-edenos-rules' }, 'image-ai-isolated-tests')
 const db = getFirestore(app), raw = createFirestoreImageAiStore(db)
 let callbacks = 0, reads = 0, writes = 0, readOperations = 0
-const store: GuardStore = { transact: (work) => raw.transact((tx) => {
+const store: GuardStore = { transact: (work, options) => raw.transact((tx) => {
   callbacks++
   const tracked: GuardTransaction = {
     get: (path) => { reads++; readOperations++; return tx.get(path) },
@@ -21,7 +22,7 @@ const store: GuardStore = { transact: (work) => raw.transact((tx) => {
     set: (path, data) => { writes++; tx.set(path, data) },
   }
   return work(tracked)
-}) }
+}, options) }
 const events: Record<string, unknown>[] = []
 async function reset(policy: ImagePolicy = testImagePolicy()) {
   await db.recursiveDelete(db.collection('_imageAiGuard'))
@@ -83,6 +84,7 @@ try {
     const spent = (await db.collection('_imageAiGuard').where('spent', '==', attempts).get()).size
     assert.equal(spent, 3)
     assert.equal(callbacks, attempts + 1)
+    if (attempts === 1) assert.deepEqual({ reads, readOperations, writes }, { reads: 8, readOperations: 4, writes: 7 })
     events.push({ test: 'combined-admission-accounting', attempts, reads, readOperations, writes, callbacks,
       localElapsedMs: Math.round(performance.now() - before) })
   }
@@ -94,6 +96,15 @@ try {
   Object.assign(trialPolicy.limits, { uidConcurrent: 12, globalConcurrent: 12, stagingConcurrent: 12,
     stagingDaily: 20, stagingUidDaily: 20 })
   await reset(trialPolicy)
+  // Verify the read-only adapter against the emulator, including grant revocation.
+  await checkImageAccess(store, 'staging', 'alice')
+  assert.deepEqual({ reads, readOperations, writes }, { reads: 2, readOperations: 2, writes: 0 })
+  await db.doc(guardPath('policy')).update({ enabled: false })
+  await assert.rejects(checkImageAccess(store, 'staging', 'alice'), { code: 'ai-disabled' })
+  await db.doc(guardPath('policy')).update({ enabled: true })
+  await assert.rejects(checkImageAccess(store, 'staging', 'bob'), { code: 'ai-forbidden' })
+  assert.equal(writes, 0)
+  events.push({ test: 'read-only-eligibility-rechecks', reads, readOperations, writes })
   const trialKeys = new Set<string>()
   let trialCalls = 0
   async function trial() {
@@ -112,6 +123,7 @@ try {
   }
   const contenders = await Promise.allSettled(Array.from({ length: 12 }, trial))
   assert.equal(contenders.filter(x => x.status === 'fulfilled').length, 1)
+  await assert.rejects(checkImageAccess(store, 'staging', 'alice'), ReceiptTrialUsedError)
   await assert.rejects(trial(), { code: 'request-processed' })
   assert.equal(trialKeys.size, 13)
   assert.equal(trialCalls, 1)
