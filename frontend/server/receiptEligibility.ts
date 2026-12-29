@@ -30,8 +30,10 @@ export function createReceiptEligibility(runtime: Access) {
       if (validating && validationGrant !== null) {
         if (sample !== null || !runtime.validation) return reply(false, 403)
         const action = request.method === 'GET' ? 'status' : request.headers.get('X-EdenOS-Validation')
-        if (action !== 'status' && action !== 'open' && action !== 'approve' && action !== 'stop') return reply(false, 400)
-        const proof = action === 'approve' ? await until(request.text(), end) : undefined
+        if (action !== 'status' && action !== 'open' && action !== 'approve' && action !== 'review-failed' && action !== 'stop') return reply(false, 400)
+        const body = action === 'approve' || action === 'review-failed' ? await until(request.text(), end) : ''
+        if (action === 'review-failed' && !/^quality-miss-confirmed:[a-f0-9]{64}$/.test(body)) return reply(false, 400)
+        const proof = action === 'review-failed' ? body.slice('quality-miss-confirmed:'.length) : body || undefined
         if (action === 'approve' && !/^[a-f0-9-]{36}$/.test(proof ?? '')) return reply(false, 400)
         const validation = await until(runtime.validation(identity.uid, validationGrant, action, proof), end)
         // An eligible account can view the panel even while further sends are blocked.

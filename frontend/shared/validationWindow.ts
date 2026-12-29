@@ -5,6 +5,9 @@ export interface ValidationStatus {
   state: typeof validationStates[number]
   used: number
   approved: number
+  reviewed?: number
+  failed?: number
+  failureRef?: string
   expiresAt: number
 }
-export type ValidationAction = 'status' | 'open' | 'approve' | 'stop'
+export type ValidationAction = 'status' | 'open' | 'approve' | 'review-failed' | 'stop'

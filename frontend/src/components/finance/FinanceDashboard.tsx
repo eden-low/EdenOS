@@ -1,3 +1,4 @@
+import { usePrivacyLock } from '../../privacy/usePrivacyLock'
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Landmark, ReceiptText, Target, WalletCards } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { goalProgress } from '../../domain/financePlanning'
@@ -49,10 +50,11 @@ export function RecentTransactionsCard({ transactions, monthLabel, onSelect, onV
 }
 
 function TransactionRow({ transaction, onSelect }: { transaction: FinanceTransaction; onSelect: (transaction: FinanceTransaction) => void }) {
+  const { locked } = usePrivacyLock()
   const income = transaction.direction === 'income'
   return <button type="button" onClick={() => onSelect(transaction)} className="finance-transaction-row grid min-h-[4.35rem] w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-5 py-2.5 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-[var(--focus)]">
     <span className={`grid size-9 place-items-center rounded-xl ${income ? 'bg-[var(--positive-wash)] text-[var(--positive)]' : 'bg-[var(--accent-blue-wash)] text-[var(--accent-blue)]'}`}>{income ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span>
-    <span className="min-w-0"><strong className="block break-words text-sm">{transaction.description}</strong><span className="mt-0.5 block break-words text-sm text-[var(--text-muted)]">{transaction.category} · {formatLongDate(transaction.date)}</span></span>
+    <span className="min-w-0"><strong className="block break-words text-sm">{locked ? (income ? 'Income' : 'Expense') : transaction.description}</strong><span className="mt-0.5 block break-words text-sm text-[var(--text-muted)]">{transaction.category} · {formatLongDate(transaction.date)}</span></span>
     <FinancialAmount amountSen={transaction.amountSen} prefix={income ? '+' : '-'} interactive={false} className={`finance-transaction-amount text-sm font-semibold ${income ? 'text-[var(--positive)]' : 'text-[var(--text-primary)]'}`} />
   </button>
 }

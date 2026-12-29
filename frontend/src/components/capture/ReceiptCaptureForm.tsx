@@ -400,8 +400,9 @@ function ReceiptCaptureForAccount({
           if (update.trial) setTrial(update.trial)
         })
       if (controller.signal.aborted || abortRef.current !== controller) return
-      const completed = finishRead('gemini')
       const checked = checkCloudFields(candidate, result)
+      const completed = { ...finishRead('gemini'), diagnostics: checked.diagnostics }
+      setRecognition(completed)
       if (!checked.amountSen) {
         if (key) flagged.current.add(key)
         releasePhoto()
@@ -542,7 +543,12 @@ function ReceiptCaptureForAccount({
   if (worksheet) return <>
     {privacy.concealed ? <p role="status">Receipt details hidden.</p> :
       recognition && <ReceiptRecognitionInfo recognition={recognition} />}
-    <ReceiptCheck fields={worksheet} concealed={privacy.concealed} />
+    <ReceiptCheck fields={worksheet} concealed={privacy.concealed}
+      onPaid={!localOnly && recognition?.engine === 'gemini' && onContinue ? confirmed => {
+        if (privacy.concealed || document.hidden) return
+        clearImage()
+        onContinue(confirmed, 'gemini', { ...recognition, paymentConfirmedByUser: true })
+      } : undefined} />
     {privacy.locked ? <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button> :
       !privacy.concealed && <div className="grid gap-2">
         <Button type="button" variant="secondary" onClick={clearImage}>Discard check</Button>

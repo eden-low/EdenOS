@@ -151,6 +151,19 @@ describe('PrivacyLockProvider', () => {
     expect(screen.getByText('locked')).toBeTruthy()
   })
 
+  it('rejects a late successful PIN check after dismissal', async () => {
+    storeDevicePin()
+    let finish!: (ok: boolean) => void
+    vi.mocked(lockService.verifyPrivacyPin).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    render(<PrivacyLockProvider><Harness /></PrivacyLockProvider>)
+    fireEvent.click(screen.getByText('Open unlock dialog'))
+    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '123456' } })
+    fireEvent.submit(screen.getByLabelText('PIN').closest('form')!)
+    fireEvent.click(screen.getByLabelText('Close dialog'))
+    await act(async () => finish(true))
+    expect(screen.getByText('locked')).toBeTruthy()
+  })
+
   it('locks after the app returns from an extended background period', async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-09-20T10:00:00Z'))
     storeDevicePin()

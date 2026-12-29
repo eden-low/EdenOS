@@ -1,3 +1,4 @@
+import { FinancialShield } from '../privacy/FinancialShield'
 import { CalendarClock, Pencil, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { expenseCategoryLabels } from '../../domain/expense'
@@ -10,7 +11,7 @@ import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog'
 import { InlineError } from '../ui/InlineError'
 import { FinancialAmount } from '../privacy/FinancialAmount'
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 
 type RecordStep = 'view' | 'edit' | 'delete'
 
@@ -22,7 +23,7 @@ export function ExpenseRecordDialog({
   onClose: () => void
 }) {
   const { updateExpense, deleteExpense } = useRecords()
-  const privacy = usePrivacyLock()
+  const privacy = useCapturePrivacy()
   const [step, setStep] = useState<RecordStep>('view')
   const [isSaving, setIsSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -30,7 +31,7 @@ export function ExpenseRecordDialog({
   const operationInFlight = useRef(false)
 
   async function handleSave(data: ExpenseData) {
-    if (!record || operationInFlight.current) return
+    if (privacy.concealed || !record || operationInFlight.current) return
 
     operationInFlight.current = true
     setIsSaving(true)
@@ -47,7 +48,7 @@ export function ExpenseRecordDialog({
   }
 
   async function handleDelete() {
-    if (!record || operationInFlight.current) return
+    if (privacy.concealed || !record || operationInFlight.current) return
 
     operationInFlight.current = true
     setIsDeleting(true)
@@ -69,7 +70,12 @@ export function ExpenseRecordDialog({
         closeDisabled={isSaving || isDeleting}
         className="sm:w-[min(38rem,calc(100vw-2rem))]"
       >
-        {record && step === 'view' && (
+        {record && privacy.concealed && step !== 'edit' && <>
+          <DialogTitle>Financial record</DialogTitle>
+          <DialogDescription>Unlock to continue.</DialogDescription>
+          <FinancialShield />
+        </>}
+        {record && !privacy.concealed && step === 'view' && (
           <>
             <DialogTitle className="pr-12 text-xl font-semibold text-[var(--text-primary)]">
               Expense record
@@ -118,8 +124,7 @@ export function ExpenseRecordDialog({
               </Button>
               <Button type="button" variant="secondary" onClick={() => {
                 setOperationError(null)
-                if (privacy.locked) privacy.requestUnlock()
-                else setStep('edit')
+                setStep('edit')
               }}>
                 <Pencil aria-hidden="true" size={17} />
                 Edit expense
@@ -136,7 +141,9 @@ export function ExpenseRecordDialog({
             <DialogDescription className="mt-2 mb-6 text-sm text-[var(--text-secondary)]">
               Changes update Today as soon as they are saved.
             </DialogDescription>
+            <FinancialShield />
             <ExpenseForm
+              concealed={privacy.concealed}
               initialData={record}
               submitLabel="Save changes"
               onSubmit={handleSave}
@@ -150,7 +157,7 @@ export function ExpenseRecordDialog({
           </>
         )}
 
-        {record && step === 'delete' && (
+        {record && !privacy.concealed && step === 'delete' && (
           <>
             <DialogTitle className="pr-12 text-xl font-semibold text-[var(--text-primary)]">
               Delete expense?

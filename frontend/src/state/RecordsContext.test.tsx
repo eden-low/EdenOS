@@ -1,3 +1,4 @@
+import { PrivacyLockContext, unlockedPrivacyLock } from '../privacy/privacyLockContext'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -216,4 +217,29 @@ describe('Records provider mutations', () => {
     expect(exerciseRepository.deleteExercise).not.toHaveBeenCalled()
     expect(records.drafts).toHaveLength(2)
   })
+})
+
+it('revokes captured finance writers across a lock, unlock and unmount while exercise stays available', async () => {
+  const view = (locked: boolean) => <PrivacyLockContext.Provider value={{ ...unlockedPrivacyLock, enabled: true, locked }}>
+    <RecordsProvider><Observer /></RecordsProvider>
+  </PrivacyLockContext.Provider>
+  const app = render(view(false))
+  await waitFor(() => expect(records.expenseStatus).toBe('loaded'))
+  const old = records
+  app.rerender(view(true))
+  expect(() => records.createExpenseDraft(expenseData)).toThrow(/locked/)
+  expect(() => old.updateExpenseDraft('x', expenseData)).toThrow(/locked/)
+  for (const attempt of [old.confirmExpenseDraft('x'), old.createExpense(expenseData), records.deleteExpense('x'),
+    records.updateExpense('x', expenseData), old.createIncome(incomeData), records.updateIncome('x', incomeData),
+    records.deleteIncome('x')]) await expect(attempt).rejects.toThrow(/locked/)
+  await records.createExercise(exerciseData)
+  expect(exerciseRepository.createExercise).toHaveBeenCalledOnce()
+  app.rerender(view(false))
+  await expect(old.createIncome(incomeData)).rejects.toThrow(/locked/)
+  const resumed = records
+  app.unmount()
+  await expect(resumed.deleteExpense('x')).rejects.toThrow(/locked/)
+  expect(incomeRepository.createIncome).not.toHaveBeenCalled()
+  expect(expenseRepository.createExpense).not.toHaveBeenCalled()
+  expect(expenseRepository.deleteExpense).not.toHaveBeenCalled()
 })

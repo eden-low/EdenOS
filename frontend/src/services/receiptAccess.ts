@@ -29,7 +29,7 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
       const token = await user.getIdToken()
       if (!valid()) return denied
       const response = await fetch('/.netlify/functions/receipt-eligibility', {
-        ...(action !== 'status' ? { method: 'POST', body: action === 'approve' ? proof : undefined } : {}),
+        ...(action !== 'status' ? { method: 'POST', body: action === 'review-failed' ? 'quality-miss-confirmed:' + proof : action === 'approve' ? proof : undefined } : {}),
         headers: { ...(action !== 'status' ? { 'X-EdenOS-Validation': action } : {}), Authorization: 'Bearer ' + token, ...(stagingBuildInfo && sample ? { 'X-EdenOS-Sample': receiptTrialName } : {}) },
         signal: scope, redirect: 'error', cache: 'no-store',
       })
@@ -40,10 +40,14 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
       observe?.({ eligibility: true, ...(trial ? { trial } : {}) })
       if (!response.ok || !data.eligible) return { eligible: false, trial }
       if (!sample && stagingBuildInfo && data.validation) {
-        const { used, approved, state, expiresAt } = data.validation
+        const { used, approved, state, expiresAt, reviewed = approved, failed = 0, failureRef } = data.validation
         if (!Number.isInteger(used) || used < 0 || used > 8 || !Number.isInteger(approved) || approved < 0 ||
+          !Number.isInteger(reviewed) || !Number.isInteger(failed) || failed < 0 || approved + failed !== reviewed ||
+          reviewed > used || used - reviewed > 1 || (state === 'ready' && reviewed !== used) ||
+          (failureRef !== undefined && (state !== 'held' || reviewed + 1 !== used ||
+            typeof failureRef !== 'string' || !/^[a-f0-9]{64}$/.test(failureRef))) ||
           approved > used || !validationStates.includes(state) || !Number.isSafeInteger(expiresAt)) return denied
-        return { eligible: true, validation: { used, approved, state, expiresAt } }
+        return { eligible: true, validation: { used, approved, reviewed, failed, failureRef, state, expiresAt } }
       }
       if (!sample) return { eligible: true }
       if (!stagingBuildInfo || data.trial !== 'ready' || !Number.isSafeInteger(data.expiresAt) ||
@@ -60,7 +64,7 @@ export async function checkReceiptAccess(uid: string, signal: AbortSignal, obser
   const access = await inspectAccess(uid, signal, false, observe)
   if (index === undefined) return access.eligible
   const v = access.validation
-  return !!(v && v.state === 'ready' && v.approved === index && v.used === index && Date.now() < v.expiresAt)
+  return !!(v && v.state === 'ready' && v.reviewed === index && v.used === index && Date.now() < v.expiresAt)
 }
 
 export async function receiptValidation(uid: string, signal: AbortSignal, action: ValidationAction, proof?: string) {

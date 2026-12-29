@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useReducer, useState, type ReactNode } from 'react'
+import { usePrivacyLock } from '../privacy/usePrivacyLock'
+import { isBackgrounded } from '../privacy/captureVisibility'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { OfflineReceiptWorkspace } from '../components/capture/OfflineReceiptWorkspace'
 import { AppStatusScreen } from '../components/layout/AppStatusScreen'
 import { OfflineExerciseWriteError } from '../lib/exerciseWriteError'
@@ -110,6 +112,24 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
     })
   }, [exerciseRepository, exerciseSubscriptionVersion])
 
+  // Batch rows and delayed handlers can retain a writer across lock/unlock.
+  // Revoke that generation on lock, sign-out or account change.
+  const { locked } = usePrivacyLock()
+  const access = useRef<symbol | null>(null)
+  const requireAccess = useMemo(() => {
+    const generation = Symbol(uid)
+    return {
+      generation,
+      check() {
+        if (locked || access.current !== generation || isBackgrounded()) throw new Error('Financial values are locked.')
+      },
+    }
+  }, [uid, locked])
+  useLayoutEffect(() => {
+    access.current = locked ? null : requireAccess.generation
+    return () => { access.current = null }
+  }, [locked, requireAccess])
+
   const value = useMemo<RecordsContextValue>(
     () => ({
       ...state,
@@ -126,6 +146,7 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
         dispatch({ type: 'draft/discarded', draftId: id })
       },
       createExpenseDraft(data) {
+        requireAccess.check()
         const now = new Date().toISOString()
         const draft: ExpenseDraft = {
           id: createId('expense'),
@@ -139,9 +160,11 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
         return draft.id
       },
       updateExpenseDraft(id, data) {
+        requireAccess.check()
         dispatch({ type: 'expenseDraft/updated', id, data, updatedAt: new Date().toISOString() })
       },
       async confirmExpenseDraft(id) {
+        requireAccess.check()
         const draft = state.drafts.find(
           (item): item is ExpenseDraft => item.kind === 'expense' && item.id === id,
         )
@@ -152,26 +175,32 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
         dispatch({ type: 'expenseDraft/confirmed', draftId: id })
       },
       async createExpense(data) {
+        requireAccess.check()
         if (connectivity === 'offline') throw new OfflineExpenseWriteError()
         await expenseRepository.createExpense(createId('expense'), data)
       },
       async updateExpense(id, data) {
+        requireAccess.check()
         if (connectivity === 'offline') throw new OfflineExpenseWriteError()
         await expenseRepository.updateExpense(id, data)
       },
       async deleteExpense(id) {
+        requireAccess.check()
         if (connectivity === 'offline') throw new OfflineExpenseWriteError()
         await expenseRepository.deleteExpense(id)
       },
       async createIncome(data) {
+        requireAccess.check()
         if (connectivity === 'offline') throw new OfflineIncomeWriteError()
         await incomeRepository.createIncome(createId('income'), data)
       },
       async updateIncome(id, data) {
+        requireAccess.check()
         if (connectivity === 'offline') throw new OfflineIncomeWriteError()
         await incomeRepository.updateIncome(id, data)
       },
       async deleteIncome(id) {
+        requireAccess.check()
         if (connectivity === 'offline') throw new OfflineIncomeWriteError()
         await incomeRepository.deleteIncome(id)
       },
@@ -214,7 +243,7 @@ export function RecordsProvider({ children }: { children: ReactNode }) {
         await exerciseRepository.deleteExercise(id)
       },
     }),
-    [connectivity, exerciseRepository, expenseRepository, incomeRepository, state],
+    [requireAccess, connectivity, exerciseRepository, expenseRepository, incomeRepository, state],
   )
 
   const statuses = [state.expenseStatus, state.incomeStatus, state.exerciseStatus]

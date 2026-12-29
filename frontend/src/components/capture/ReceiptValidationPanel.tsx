@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import type { ValidationStatus } from '../../../shared/validationWindow'
+import type { ValidationAction, ValidationStatus } from '../../../shared/validationWindow'
 import { receiptValidation } from '../../services/receiptAccess'
 import { readCloudOnce } from '../../ocr/hybridReceipt'
 import { editPhoto, prepareCaptureImage, receiptImageError, uncropped } from '../../ocr/photo'
@@ -42,6 +42,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
   const [review, setReview] = useState<ReceiptCandidate>()
   const [recognition, setRecognition] = useState<ReceiptRecognition>()
   const [paused, setPaused] = useState(false)
+  const [failureConfirmed, setFailureConfirmed] = useState(false)
   const [verified, setVerified] = useState(false)
   const [changed, setChanged] = useState(false)
   const [sent, setSent] = useState(false)
@@ -82,6 +83,11 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     if (url.current) URL.revokeObjectURL(url.current)
   }, [])
   const protect = useEffectEvent(() => {
+    setFailureConfirmed(false)
+    setVerified(false)
+    if (job.current && stage === 'Checking validation status…') {
+      job.current.abort(); job.current = null; setStage(''); setPaused(true)
+    }
     if (photo || stage === 'Preparing receipt…') {
       clear()
       if (sentOnce.current) setPaused(true)
@@ -105,14 +111,23 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     document.addEventListener('visibilitychange', expire)
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', expire) }
   }, [status])
-  async function access(action: 'status' | 'open' | 'approve' | 'stop') {
-    if (job.current) return
+  async function access(action: ValidationAction) {
+    if (job.current || (action !== 'status' && privacy.concealed)) return
+    const failing = action === 'review-failed'
+    if (failing && (!failureConfirmed || !status?.failureRef || status.state !== 'held' || paused ||
+        Date.now() >= status.expiresAt || document.hidden)) return
     const task = begin()
     setStage(action === 'status' ? 'Checking account and window…' : 'Checking validation status…')
     try {
-      const next = await receiptValidation(uid, task.signal, action, review?.validationProof)
+      const next = await receiptValidation(uid, task.signal, action, failing ? status?.failureRef : review?.validationProof)
       if (!active(task)) return
-      if (action === 'approve' && next.approved !== (status?.used ?? -1) + 1) throw Error()
+      if (action === 'approve' && next.approved !== (status?.approved ?? -1) + 1) throw Error()
+      if (failing) {
+        setFailureConfirmed(false)
+        if (!['expired', 'halted'].includes(next.state) && (next.used !== status?.used ||
+          next.approved !== status.approved || next.reviewed !== next.used ||
+          next.failed !== (status.failed ?? 0) + 1 || next.expiresAt !== status.expiresAt)) throw Error()
+      }
       setStatus(next)
       if (action === 'stop' || action === 'approve') leave()
     } catch {
@@ -185,7 +200,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
           if (update.sent === null) setStage('Waiting for Gemini…')
         })
       if (!active(task)) return
-      setRecognition({ ...info, engine: 'gemini', elapsedMs: Math.round(performance.now() - start) })
+      setRecognition({ ...info, diagnostics: fields.diagnostics, engine: 'gemini', elapsedMs: Math.round(performance.now() - start) })
       setReview(fields)
       if (!fields.validationProof || info.http !== 200 || info.admission !== 'Accepted' || !info.correlation) setPaused(true)
     } catch (error) {
@@ -233,13 +248,29 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
       <section className="grid gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
         <p className="font-semibold text-[var(--accent-soft)]">Staging · Receipt validation</p>
         {status && <>
-          {index < 8 && status.approved === index && !['halted', 'expired'].includes(status.state) && <h3 className="text-xl font-semibold">{index + 1}. {names[index]}</h3>}
+          {index < 8 && status.reviewed === index && !['halted', 'expired'].includes(status.state) && <h3 className="text-xl font-semibold">{index + 1}. {names[index]}</h3>}
           {sent && recognition?.admission !== 'Accepted' ? <p>Usage pending verification</p> : <p>{index + Number(recognition?.admission === 'Accepted')} used · {8 - index - Number(recognition?.admission === 'Accepted')} remaining</p>}
+          <p>Attempted {index + Number(recognition?.admission === 'Accepted')} · Passed {status.approved} · Reviewed Failed {status.failed ?? 0}</p>
+          <p>Reviewed {status.reviewed} · Pending Review {index + Number(recognition?.admission === 'Accepted') - (status.reviewed ?? 0)}</p>
           <p className="break-all">{model}</p>
           <p>{status.state === 'unopened' ? 'Start by' : 'Closes'} {new Date(status.expiresAt).toLocaleString()}</p>
           {!sent && <p>{caption[status.state]}</p>}
         </>}
       </section>
+      {status?.state === 'held' && status.failureRef && !stage && !paused && !sent && (
+        <section aria-label="Review failed recognition" className="grid gap-3 rounded-xl border border-[var(--border-subtle)] p-3">
+          <h3 className="text-lg font-semibold">{index}. {names[index - 1]} · Pending Review</h3>
+          <p>Missing amount. This records a failed test. No pass, refund, upload or new attempt.</p>
+          <label className="flex items-start gap-2"><input type="checkbox" checked={failureConfirmed}
+            onChange={event => setFailureConfirmed(event.target.checked)} />
+            I saw a completed response with a blank amount. No incorrect prefill, wrong direction, timeout,
+            duplicate, privacy issue or uncertain charge. Otherwise leave paused.</label>
+          <Button type="button" disabled={!failureConfirmed} onClick={() => void access('review-failed')}>
+            Reviewed — Failed
+          </Button>
+          <p>Continue to the next sample only after review. A separate upload confirmation is required.</p>
+        </section>
+      )}
       {stage && <p role="status" className="font-semibold">{stage}</p>}
       {status?.state === 'unopened' && !stage && !paused &&
         <Button type="button" onClick={() => void access('open')}>Start 72-hour window</Button>}
@@ -263,7 +294,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
       <div ref={result}>{recognition && <ReceiptRecognitionInfo recognition={recognition} />}</div>
       {review && !local && <strong>{review.amountSen ? 'Ordinary expense suggested' : 'Separate review · No expense prefill'}</strong>}
     </>}
-    {review && <ReceiptCheck fields={review} concealed={hidden} onMoneyChange={() => setChanged(true)} />}
+    {review && <ReceiptCheck fields={review} concealed={hidden} validation onMoneyChange={() => setChanged(true)} />}
     {!hidden && <>
       {stopped && <p role="alert">Validation paused. Do not resend. Report the result and correlation ID if available.</p>}
       {safe && <label className="flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} />

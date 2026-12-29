@@ -20,7 +20,7 @@ function setup() {
   policy.scopes.staging.allowedUids = ['alice']
   store.docs.set(guardPath('policy'), { ...policy })
   const budget = createImageAiBudget(store)
-  const access = (action: 'status' | 'open' | 'approve' | 'stop', proof?: string) =>
+  const access = (action: 'status' | 'open' | 'approve' | 'review-failed' | 'stop', proof?: string) =>
     validationAccess(store, 'staging', 'alice', grant, action, proof)
   const send = async (index: number, image = String(index), key = store.now + '.' + randomUUID()) => {
     const proof = randomUUID()
@@ -28,8 +28,8 @@ function setup() {
       bodyHash: digest(image), receiptTrial: true as const, validation: { grant, index, proofHash: digest(proof) } }
     const owner = imageRequestOwner(input)
     const permit = await budget.admit(input, owner, receiptTrialModel, () => store.now + 20000)
-    const settle = (outcome: 'ended' | 'unknown') => budget.finish(owner, outcome === 'ended' ? 'done' : 'failed',
-      { latestAttempt: 1, confirmedAttempt: 1, outcome, admission: input })
+    const settle = (outcome: 'ended' | 'unknown', qualityMiss = false) => budget.finish(owner, outcome === 'ended' ? 'done' : 'failed',
+      { latestAttempt: 1, confirmedAttempt: 1, outcome, admission: input, qualityMiss })
     return { proof, owner, permit, settle, key }
   }
   return { store, policy, access, send, budget }
@@ -129,6 +129,28 @@ it('fences 8 ordered sends across keys and devices, verifies completion, daily r
   expect(store.docs.get(old)).toEqual({ state: 'done', started: 1 })
 })
 
+it('keeps a settled but unverified first result held without consuming or restoring a slot', async () => {
+  const { store, access, send } = setup()
+  store.now = grant + 5000
+  vi.spyOn(Date, 'now').mockImplementation(() => store.now)
+  const opened = await access('open')
+  const first = await send(0)
+  await first.settle('ended')
+  const docs = structuredClone(store.docs)
+  const held = { state: 'held', used: 1, approved: 0, expiresAt: opened.expiresAt }
+  for (const elapsed of [301000, 86400000]) {
+    store.now += elapsed
+    expect(await access('status')).toMatchObject(held)
+    expect(await access('open')).toMatchObject(held)
+    await expect(access('approve')).rejects.toThrow()
+    await expect(send(0, 'replacement')).rejects.toThrow()
+    await expect(send(1)).rejects.toThrow()
+  }
+  store.now = opened.expiresAt
+  expect(await access('status')).toMatchObject({ ...held, state: 'expired' })
+  expect(store.docs).toEqual(docs)
+})
+
 it('keeps unknown and unreviewed attempts closed after cooldown, stop or re-login', async () => {
   const { store, access, send } = setup()
   await access('open')
@@ -179,4 +201,89 @@ it('never forwards the management label, category or receipt A diagnostics to th
   expect(JSON.stringify(trace)).not.toMatch(/Synthetic|GrabFood|trialAmountMatch|trialMerchantMatch|trialMyrEvidence/)
   expect(JSON.stringify([...store.docs])).not.toMatch(/Synthetic|amountSen|GrabFood/)
   expect((await (await control('owner', 'approve', result.validationProof)).json()).validation.approved).toBe(1)
+})
+
+it('atomically reviews a settled omission across devices, never approves it or restores a send', async () => {
+  const { store, access, send } = setup()
+  const opened = await access('open')
+  const first = await send(0)
+  expect((await access('status')).failureRef).toBeUndefined()
+  await first.settle('ended', true)
+  const held = await access('status')
+  expect(held).toMatchObject({ state: 'held', used: 1, approved: 0, reviewed: 0, failed: 0 })
+  const ref = held.failureRef!
+  expect(ref).toMatch(/^[a-f0-9]{64}$/)
+  await expect(access('approve', first.proof)).rejects.toThrow()
+  await expect(access('review-failed', digest('other'))).rejects.toThrow()
+  await expect(validationAccess(store, 'staging', 'bob', grant, 'review-failed', ref)).rejects.toThrow()
+  await expect(validationAccess(store, 'production', 'alice', grant, 'review-failed', ref)).rejects.toThrow()
+  const docs = structuredClone(store.docs)
+  const outcomes = await Promise.all(Array.from({ length: 8 }, () => access('review-failed', ref)))
+  for (const result of outcomes) expect(result).toMatchObject({ state: 'ready', used: 1, reviewed: 1,
+    approved: 0, failed: 1, expiresAt: opened.expiresAt })
+  const key = guardPath('receipt_validation_446')
+  docs.delete(key)
+  for (const [id, data] of docs) expect(store.docs.get(id)).toEqual(data)
+  expect(store.docs.get(key)?.failures).toHaveLength(1)
+  await expect(send(0)).rejects.toThrow()
+  await expect(send(1, '0')).rejects.toThrow()
+  const next = await send(1)
+  await next.settle('ended')
+  expect(await access('review-failed', ref)).toMatchObject({ state: 'held', used: 2, approved: 0, reviewed: 1 })
+  await expect(access('approve', first.proof)).rejects.toThrow()
+  expect(await access('approve', next.proof)).toMatchObject({ used: 2, approved: 1, reviewed: 2, failed: 1 })
+})
+
+it.each([{ started: 2 }, { reserved: 1 }, { state: 'unknown' }, { inFlight: true }, { leaseRetiredAt: 1 },
+  { terminalOutcome: 'not-sent' }, { state: 'recovered' }, { bodyHash: digest('different') },
+  { correlation: randomUUID() }, { finishedAt: 0 }, { uidHash: digest('bob') }, { qualityMiss: false }])(
+  'rejects changed or unsafe receipt settlement %o', async change => {
+    const { store, access, send } = setup()
+    await access('open')
+    const first = await send(0)
+    await first.settle('ended', true)
+    const ref = (await access('status')).failureRef!
+    const key = guardPath('req_' + first.owner.requestId)
+    store.docs.set(key, { ...store.docs.get(key), ...change })
+    await expect(access('review-failed', ref)).rejects.toThrow()
+    expect(store.docs.get(guardPath('receipt_validation_446'))?.approved).toBe(0)
+  })
+
+it.each(['expired','halted','unknown','active','unverified'])('keeps %s closed to quality review', async state => {
+  const { store, access, send } = setup()
+  const { expiresAt } = await access('open')
+  const first = await send(0)
+  if (state !== 'active') await first.settle(state === 'unknown' ? 'unknown' : 'ended', state !== 'unverified')
+  const ref = (await access('status')).failureRef ?? digest('unavailable')
+  if (state === 'expired') store.now = expiresAt
+  if (state === 'halted') await access('stop')
+  const before = structuredClone(store.docs)
+  if (state === 'expired' || state === 'halted') expect((await access('review-failed', ref)).state).toBe(state)
+  else await expect(access('review-failed', ref)).rejects.toThrow()
+  expect(store.docs).toEqual(before)
+})
+
+it('requires a Google owner, the bound omission and explicit quality confirmation, even after proof loss', async () => {
+  const { store, send, access } = setup()
+  await access('open')
+  const attempt = await send(0)
+  await attempt.settle('ended', true)
+  const control = createReceiptEligibility({
+    configured: () => true, verifyToken: async token => ({ uid: token === 'other' ? 'bob' : 'alice', google: token !== 'guest' }),
+    checkAccess: async () => {}, validation: (uid, start, action, proof) =>
+      validationAccess(store, 'staging', uid, start, action, proof),
+  })
+  const post = (token: string, body: string) => control(new Request('https://example.test/', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'X-EdenOS-Validation': 'review-failed' }, body }))
+  const held = await access('status')
+  const body = 'quality-miss-confirmed:' + held.failureRef
+  for (const token of ['guest', 'other']) expect((await post(token, body)).status).toBe(403)
+  expect((await post('owner', attempt.proof)).status).toBe(400)
+  expect((await post('owner', 'quality-miss-confirmed:' + digest('wrong'))).status).toBe(403)
+  expect((await access('status')).state).toBe('held')
+  const response = await post('owner', body)
+  expect(response.headers.get('Cache-Control')).toContain('no-store')
+  const result = await response.json()
+  expect(result.validation).toMatchObject({ state: 'ready', used: 1, reviewed: 1, failed: 1, approved: 0 })
+  expect(JSON.stringify(result)).not.toContain(held.failureRef)
 })

@@ -1,7 +1,9 @@
+import type { ReceiptDiagnostics } from '../../shared/receiptDiagnostics'
 import type { ReceiptDecision } from '../../shared/receiptDecision'
 import type { ExpenseCategory } from './records'
 
 export interface ReceiptExtractionResponse {
+  diagnostics?: ReceiptDiagnostics
   validationProof?: string
   decision?: ReceiptDecision
   currency?: string
@@ -15,6 +17,7 @@ export interface ReceiptExtractionResponse {
 }
 
 export interface ReceiptCandidate {
+  diagnostics?: ReceiptDiagnostics & { clientAmountCleared?: boolean }
   validationProof?: string
   decision?: ReceiptDecision
   currency?: string

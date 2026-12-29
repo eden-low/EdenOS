@@ -1,8 +1,9 @@
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { imageAiFailureMessage, imageAiMessages } from '../../services/imageAiTransport'
 import { useImageAiRetry } from '../../hooks/useImageAiRetry'
 import { useImagePaste } from '../../hooks/useImagePaste'
 import { ImageUp, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { BatchScreenshotCandidateResult } from '../../domain/batchScreenshotTransactions'
 import { BatchScreenshotError, readBatchTransactionScreenshot } from '../../services/batchScreenshotService'
 import { prepareReceiptImage, ReceiptImageInputError } from '../../services/receiptImage'
@@ -37,12 +38,13 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
   const [error, setError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [failed, setFailed] = useState(false)
+  const privacy = useCapturePrivacy()
   const retry = useImageAiRetry()
   const previewRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const generationRef = useRef(0)
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     generationRef.current += 1
     abortRef.current?.abort()
     if (previewRef.current) URL.revokeObjectURL(previewRef.current)
@@ -81,7 +83,7 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
   }
 
   async function extract() {
-    if (!image || abortRef.current || retry.isWaiting()) return
+    if (privacy.concealed || !image || abortRef.current || retry.isWaiting()) return
     const controller = new AbortController()
     abortRef.current = controller
     setReading(true)
@@ -109,6 +111,7 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
     <input id="batch-screenshot-file" aria-label="Choose transaction screenshot" type="file"
       accept="image/jpeg,image/png,image/webp,image/*" className="sr-only"
       onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void receiveImage(file) }} />
+    {!privacy.concealed && <>
     <div className="mt-5 flex flex-wrap items-center gap-3">
       <Button asChild variant="secondary"><label htmlFor="batch-screenshot-file"><ImageUp size={17} />{image ? 'Replace screenshot' : 'Choose screenshot'}</label></Button>
       <Button type="button" variant="secondary" onClick={pasteImage} disabled={reading || pasting}>{pasting ? 'Waiting for Paste…' : 'Paste Image / 粘贴图片'}</Button>
@@ -126,5 +129,6 @@ export function BatchScreenshotInput({ onContinue, onCancel }: {
         {reading ? 'Reading screenshot...' : retry.needsNewRequest ? 'Start new request' : failed ? 'Retry extraction' : 'Extract Transactions'}
       </Button>
     </div>
+    </>}
   </div>
 }

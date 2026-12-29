@@ -1,10 +1,11 @@
+import { FinancialShield } from '../privacy/FinancialShield'
 import { useState, type FormEvent } from 'react'
 import { parseRinggitToSen } from '../../lib/format'
 import { useUserSettings } from '../../state/useUserSettings'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '../ui/dialog'
 import { InlineError } from '../ui/InlineError'
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 
 function amountInput(amountSen: number | null) {
   if (amountSen === null) return ''
@@ -13,7 +14,7 @@ function amountInput(amountSen: number | null) {
 
 export function MoneySettingsDialog({ kind }: { kind: 'budget' | 'savings' }) {
   const { settings, status, saveMonthlyBudget, saveSavingsGoal } = useUserSettings()
-  const privacy = usePrivacyLock()
+  const privacy = useCapturePrivacy()
   const isBudget = kind === 'budget'
   const label = isBudget ? 'Budget' : 'Savings Goal'
   const amountSen = isBudget ? settings.monthlyBudgetSen : settings.savingsGoalSen
@@ -24,17 +25,17 @@ export function MoneySettingsDialog({ kind }: { kind: 'budget' | 'savings' }) {
 
   function handleOpen(nextOpen: boolean) {
     if (saving) return
-    if (nextOpen && privacy.locked) {
-      privacy.requestUnlock()
-      return
-    }
-    setOpen(nextOpen)
-    if (nextOpen) setInput(amountInput(amountSen))
-    setError(null)
+    if (!nextOpen) { setOpen(false); setError(null); return }
+    privacy.enter(() => {
+      setOpen(true)
+      setInput(amountInput(amountSen))
+      setError(null)
+    })
   }
 
   async function save(event: FormEvent) {
     event.preventDefault()
+    if (privacy.concealed) return
     const parsed = parseRinggitToSen(input)
     if (parsed === null) {
       setError('Enter an amount above RM 0 with no more than two decimal places.')
@@ -66,7 +67,7 @@ export function MoneySettingsDialog({ kind }: { kind: 'budget' | 'savings' }) {
       <DialogDescription className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">
         {isBudget ? 'Set one monthly spending limit for this account.' : 'Set one target amount to save. No deadline or progress tracking is attached.'}
       </DialogDescription>
-      <form onSubmit={(event) => void save(event)} className="mt-6" noValidate>
+      {privacy.concealed ? <FinancialShield /> : <form onSubmit={(event) => void save(event)} className="mt-6" noValidate>
         <label htmlFor={`${kind}-amount`} className="form-label">{label} amount (RM)</label>
         <input id={`${kind}-amount`} className="form-control" type="text" inputMode="decimal" autoFocus
           value={input} onChange={(event) => setInput(event.target.value)} aria-invalid={Boolean(error)} />
@@ -75,7 +76,7 @@ export function MoneySettingsDialog({ kind }: { kind: 'budget' | 'savings' }) {
           <Button type="button" variant="ghost" disabled={saving} onClick={() => handleOpen(false)}>Cancel</Button>
           <Button type="submit" disabled={saving}>{saving ? 'Saving…' : `Save ${label}`}</Button>
         </div>
-      </form>
+      </form>}
     </DialogContent>
   </Dialog>
 }

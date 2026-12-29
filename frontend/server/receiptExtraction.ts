@@ -15,6 +15,7 @@ export interface ReceiptExtractionProvider {
 }
 
 export interface ValidatedReceiptExtraction {
+  diagnostics?: ReceiptExtractionResponse['diagnostics']
   decision?: ReceiptDecision
   currency?: string
   originalAmount?: string
@@ -86,12 +87,25 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
   const line = typeof fields.amountEvidence === 'string' && fields.amountEvidence.length <= 120 ? fields.amountEvidence : ''
   const context = [purchaseContext, typeof fields.dateEvidence === 'string' && fields.dateEvidence.length <= 120
     ? fields.dateEvidence : null].filter(Boolean).join('\n')
-  const { decision, currency, digits } = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid)
+  const assessment = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid)
+  const { decision, currency, digits, modelCurrencyPresent, finalAmountEvidencePresent, directionConflict,
+    currencyConflict, manualConfirmationRequired } = assessment
+  const modelAmountPresent = fields.amountSen != null
   if (merchant && platformHeading.test(merchant)) merchant = null
   if (!ordinaryExpense(decision, amountSen)) amountSen = null
   const amountIssue = amountSen ? null : decision.evidence === 'missing' ? 'missing' : 'ambiguous'
   const originalAmount = amountSen && currency && currency !== 'MYR' ? digits : undefined
-  return { decision, ...(currency ? { currency } : {}), ...(originalAmount ? { originalAmount } : {}), merchant, amountSen, receiptDate,
+  const diagnostics: ReceiptExtractionResponse['diagnostics'] = {
+    modelAmountPresent, modelCurrencyPresent, finalAmountEvidencePresent,
+    paymentStatusDetected: decision.status, serverReviewAmountPresent: !!decision.reviewSen,
+    directionConflict, currencyConflict, manualConfirmationRequired,
+    amountRejectedReason: amountSen ? 'none' : currencyConflict ? 'currency-conflict' :
+      !modelAmountPresent ? 'model-missing' : decision.evidence === 'missing' ? 'evidence-missing' :
+      decision.evidence === 'conflict' ? 'evidence-conflict' : decision.evidence === 'unsafe' ? 'unsafe-line' :
+      manualConfirmationRequired ? 'confirm-payment' : ['pending', 'failed', 'cancelled'].includes(decision.status)
+        ? 'payment-state' : decision.direction !== 'expense' ? 'direction' : 'review-only',
+  }
+  return { diagnostics, decision, ...(currency ? { currency } : {}), ...(originalAmount ? { originalAmount } : {}), merchant, amountSen, receiptDate,
     category: decision.direction === 'expense' || decision.direction === 'unknown' ? category : null, amountIssue,
     usableAmount: amountSen !== null && schemaValid, schemaValid }
 }
@@ -125,7 +139,7 @@ export async function extractSingleReceipt(
   if (!result.merchant && !result.amountSen && !result.receiptDate && !result.decision?.reviewSen) {
     throw new ReceiptExtractionUnavailableError()
   }
-  return { ...normalized(result, false), decision: result.decision }
+  return { ...normalized(result, false), decision: result.decision, diagnostics: result.diagnostics }
 }
 
 export async function extractReceipt(
