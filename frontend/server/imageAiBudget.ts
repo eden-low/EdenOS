@@ -1,3 +1,4 @@
+import { staging } from './imageAiBuildFeatures'
 import { validationCount, validationMs, type ValidationAction, type ValidationStatus } from '../shared/validationWindow'
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -23,7 +24,8 @@ export const digest = (value: string | Uint8Array) => createHash('sha256').updat
 const retentionMs = 35 * 86400_000
 export const leaseCooldownMs = 5 * 60_000
 export const applicationLeaseMs = 90_000
-export const receiptTrialModel = 'gemini-3.5-flash-lite'
+export const singleReceiptModel = 'gemini-3.5-flash-lite'
+export { singleReceiptModel as receiptTrialModel }
 const dateFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Kuching', year: 'numeric', month: '2-digit', day: '2-digit',
 })
@@ -73,7 +75,7 @@ function authorize(policy: ImagePolicy, scope: ImageScope, uidHash: string) {
 }
 
 // 只检查当前身份的资格。上传后的原子准入仍须复核策略、额度、并发和幂等键。
-const trialRequestId = digest('staging:phase441:receipt-a')
+const trialRequestId = () => staging?.priorRequest() ?? fail()
 export class ReceiptTrialUsedError extends ImageAiError {
   constructor() { super('ai-forbidden', 403) }
 }
@@ -83,7 +85,7 @@ export async function checkImageAccess(store: GuardStore, scope: ImageScope, uid
     authorize(policy, scope, digest(uid))
     if (scope === 'staging') {
       if (policy.scopes.staging.allowedUids.length !== 1) throw new ImageAiError('ai-forbidden', 403)
-      if ((await tx.get(guardPath(`req_${trialRequestId}`))).data) throw new ReceiptTrialUsedError()
+      if ((await tx.get(guardPath(`req_${trialRequestId()}`))).data) throw new ReceiptTrialUsedError()
     }
   }, { readOnly: true })
 }
@@ -118,6 +120,7 @@ export interface DispatchPermit {
 }
 export interface ImageAdmission {
   uid: string; scope: ImageScope; operation: ImageOperation; key: string; bodyHash: string; correlation?: string
+  singleReceipt?: true
   receiptTrial?: true
   receiptTrialUntilMs?: number
   validation?: { index: number; grant: number; proofHash: string }
@@ -127,7 +130,7 @@ export function imageRequestOwner(input: ImageAdmission): ImageRequestOwner {
   // The browser key must still pass the original UUID and freshness checks at admission.
   if (input.receiptTrial && (input.scope !== 'staging' || input.operation !== 'receipt-ocr')) fail()
   if (input.validation && !input.receiptTrial) fail()
-  const requestId = input.validation ? validationRequest(input.validation.index) : input.receiptTrial ? trialRequestId : digest(`${input.uid}\0${input.operation}\0${input.key}`)
+  const requestId = input.validation ? staging?.validationRequest(input.validation.index) ?? fail() : input.receiptTrial ? trialRequestId() : digest(`${input.uid}\0${input.operation}\0${input.key}`)
   return { requestId, owner: randomUUID(), uidHash: digest(input.uid),
     scope: input.scope, operation: input.operation }
 }
@@ -216,8 +219,8 @@ function dispatchPermit(r: Ledger, now: number): DispatchPermit {
     cooldownRemainingMs: r.leaseUntil + leaseCooldownMs - now }
 }
 // Independent of deploy aliases, session identifiers, request keys and the historical Receipt A fence.
-const campaignPath = guardPath('receipt_validation_446')
-function validationRequest(index: number) {
+const campaignPath = () => staging?.campaignDocument() ?? fail()
+export function validationRequest(index: number) {
   if (!Number.isInteger(index) || index < 0 || index >= validationCount) fail()
   return digest('staging:phase446:slot:' + index)
 }
@@ -255,7 +258,7 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
   if (scope !== 'staging') closed()
   const uidHash = digest(uid)
   return store.transact(async tx => {
-    const [pdoc, record] = await tx.getAll([guardPath('policy'), campaignPath])
+    const [pdoc, record] = await tx.getAll([guardPath('policy'), campaignPath()])
     const now = pdoc.time, policy = readImagePolicy(pdoc.data)
     authorize(policy, scope, uidHash)
     if (policy.scopes.staging.allowedUids.length !== 1) closed()
@@ -274,13 +277,13 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       const state = await availability()
       if (state === 'waiting') return result(state)
       c = { openedAt: now, uidHash, used: 0, approved: 0, halted: false, images: [], keys: [], proofHash: '' }
-      tx.set(campaignPath, { ...c })
+      tx.set(campaignPath(), { ...c })
       return result('ready')
     }
     if (!c) return result('unopened')
     if (c.halted) return result('halted')
     if (action === 'stop') {
-      tx.set(campaignPath, { ...c, halted: true })
+      tx.set(campaignPath(), { ...c, halted: true })
       return result('halted')
     }
     const failing = action === 'review-failed'
@@ -296,7 +299,7 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       const started = req.data?.lastAttemptAt, finished = req.data?.finishedAt
       const settled = r.requestId === id && r.uidHash === uidHash && r.scope === scope && r.operation === 'receipt-ocr' &&
         r.state === 'done' && r.started === 1 && r.reserved === 0 && !r.inFlight && r.terminalOutcome === 'ended' &&
-        r.leaseRetiredAt === undefined && req.data?.lastModel === receiptTrialModel && r.bodyHash === c.images[cursor] &&
+        r.leaseRetiredAt === undefined && req.data?.lastModel === singleReceiptModel && r.bodyHash === c.images[cursor] &&
         typeof started === 'number' && Number.isSafeInteger(started) && started >= c.openedAt &&
         typeof finished === 'number' && Number.isSafeInteger(finished) && finished >= started && finished <= now &&
         finished < r.deadline && finished < r.leaseUntil && typeof r.correlation === 'string' &&
@@ -321,13 +324,29 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       }
       const next = c.used === validationCount ? 'complete' : await availability()
       c.proofHash = ''
-      tx.set(campaignPath, { ...c })
+      tx.set(campaignPath(), { ...c })
       return result(next)
     }
     if (failing || action === 'approve') closed()
     if (c.used === validationCount) return result('complete')
     return result(await availability())
   }, action === 'status' ? { readOnly: true } : undefined)
+}
+
+export function isValidationRequest(id: string) {
+  return Array.from({ length: validationCount }, (_, i) => validationRequest(i)).includes(id)
+}
+
+export function claimSample(input: ImageAdmission, data: GuardData | undefined, uidHash: string, now: number, requestId: string): Campaign {
+  if (!input.validation) closed()
+  const { grant, index, proofHash } = input.validation
+  const c = campaign(data, uidHash, now, grant)
+  const keyHash = digest(input.key)
+  if (!c || c.halted || now >= c.openedAt + validationMs || !input.receiptTrial || input.scope !== 'staging' ||
+    input.operation !== 'receipt-ocr' || requestId !== validationRequest(index) || c.used !== index ||
+    reviewed(c) !== index || c.images.includes(input.bodyHash) || c.keys.includes(keyHash) ||
+    !/^[a-f0-9]{64}$/.test(proofHash) || !/^[a-f0-9]{64}$/.test(input.bodyHash)) closed()
+  return { ...c, used: index + 1, images: [...c.images, input.bodyHash], keys: [...c.keys, keyHash], proofHash }
 }
 
 export function createImageAiBudget(store: GuardStore) {
@@ -344,22 +363,13 @@ export function createImageAiBudget(store: GuardStore) {
         return deadline
       }
       const [policyDoc, prior, batch] = await tx.getAll([guardPath('policy'), guardPath(`req_${requestId}`),
-        ...(input.validation ? [campaignPath] : [])])
+        ...(input.validation ? [campaignPath()] : [])])
       const now = policyDoc.time
       const policy = readImagePolicy(policyDoc.data)
       authorize(policy, input.scope, uidHash)
-      if (input.receiptTrial && (policy.scopes.staging.allowedUids.length !== 1 || model !== receiptTrialModel)) fail()
-      let next: Campaign | undefined
-      if (input.validation) {
-        const { grant, index, proofHash } = input.validation
-        const c = campaign(batch.data, uidHash, now, grant)
-        const keyHash = digest(input.key)
-        if (!c || c.halted || now >= c.openedAt + validationMs || !input.receiptTrial || input.scope !== 'staging' ||
-          input.operation !== 'receipt-ocr' || requestId !== validationRequest(index) || c.used !== index ||
-          reviewed(c) !== index || c.images.includes(input.bodyHash) || c.keys.includes(keyHash) ||
-          !/^[a-f0-9]{64}$/.test(proofHash) || !/^[a-f0-9]{64}$/.test(input.bodyHash)) closed()
-        next = { ...c, used: index + 1, images: [...c.images, input.bodyHash], keys: [...c.keys, keyHash], proofHash }
-      }
+      if (input.singleReceipt && (input.operation !== 'receipt-ocr' || model !== singleReceiptModel)) fail()
+      if (input.receiptTrial && (policy.scopes.staging.allowedUids.length !== 1 || model !== singleReceiptModel)) fail()
+      const next = input.validation ? staging?.claimSample(input, batch.data, uidHash, now, requestId) ?? closed() : undefined
       checkPreflight(now)
       if (prior.data) {
         const r = ledger(prior.data)
@@ -454,7 +464,7 @@ export function createImageAiBudget(store: GuardStore) {
       if (next) r.deadline = Math.min(r.deadline, next.openedAt + validationMs)
       const permit = dispatchPermit(r, now)
       if (startsNow && permit.validForMs <= 0) throw new ImageAiError('ai-timeout', 504)
-      if (next) tx.set(campaignPath, { ...next })
+      if (next) tx.set(campaignPath(), { ...next })
       for (const path of dirty) tx.set(path, asData(valuesByPath.get(path)!))
       for (const { slot, old, cooled, reclaimed } of retirements) {
         tx.set(guardPath(`req_${old.requestId}`), asData(old))
@@ -488,7 +498,7 @@ export function createImageAiBudget(store: GuardStore) {
         const slot = active.find((s) => s.requestId === r.requestId && s.owner === r.owner)
         const fallback = previous !== undefined
         if (fallback && r.scope === 'staging' && r.operation === 'receipt-ocr' &&
-          Array.from({ length: validationCount }, (_, i) => validationRequest(i)).includes(r.requestId)) closed()
+          (!staging || staging.isValidationRequest(r.requestId))) closed()
         if (r.state !== 'active' || r.leaseRetiredAt !== undefined || r.inFlight !== fallback ||
           !slot || !ownsSlot(r, slot) || slot.inFlight !== fallback || slot.quarantined ||
           (fallback && (r.started !== 1 || r.reserved !== 0 || previous.attempt !== r.started ||

@@ -1,6 +1,6 @@
 import { createImageAiRuntime } from '../../server/imageAiRuntime'
 import { createNetlifyLegacyHandler } from '../../server/netlifyLegacyAdapter'
-import { createReceiptEligibility } from '../../server/receiptEligibility'
+import { createReceiptEligibility } from '../../server/imageAiBuildFeatures'
 
 const guard = createImageAiRuntime()
 export const handler = createNetlifyLegacyHandler(createReceiptEligibility({

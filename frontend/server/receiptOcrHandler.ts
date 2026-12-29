@@ -1,8 +1,6 @@
-import { readReceiptDiagnostics } from '../shared/receiptDiagnostics'
-import { validationGrant } from './validationBuild'
+import { staging } from './imageAiBuildFeatures'
 import { randomUUID } from 'node:crypto'
-import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName, receiptTrialEnd } from '../shared/receiptTrial'
-import { imageAiBuildScope, imageAiReceiptTrialStart } from './imageAiBuildContext'
+import { imageAiBuildScope } from './imageAiBuildContext'
 import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptExtraction'
 import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageRequestState, type ImageScope } from './imageAiBudget'
 import { createImageExecution, imageAiErrorType, until, type ImageExecution } from './imageAiExecution'
@@ -13,6 +11,7 @@ import type { ImageAiTimingTrace } from './imageAiTimingTrace'
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 const responseHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }
 export interface ReceiptOcrDependencies<T = ReceiptExtractionResult> {
+  singleReceipt?: true
   verifyToken: (token: string) => Promise<ImageIdentity | null>
   isConfigured: () => boolean
   getBudget: () => { budget: ImageAiBudget; scope: ImageScope }
@@ -59,18 +58,8 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
         if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
         const trial = imageAiBuildScope === 'staging'
-        const validating = trial && validationGrant !== null
-        const marker = request.headers.get(receiptTrialHeader) ?? ''
-        const index = /^phase446-([0-7])$/.exec(marker)?.[1]
-        if (validating && (index === undefined || operation !== 'receipt-ocr' ||
-          request.headers.get('X-EdenOS-Consent') !== 'redacted-single-upload')) return json(403, { code: 'ai-forbidden' })
-        const trialUntil = trial && !validating ? receiptTrialEnd(imageAiReceiptTrialStart) : null
-        // Legacy Staging builds accept only the original time-bound synthetic trial.
-        // A marker is not authorization. Google verification and transactional admission still apply.
-        if (trial && !validating && (operation !== 'receipt-ocr' || request.headers.get(receiptTrialHeader) !== receiptTrialName ||
-          !trialUntil)) {
-          return json(403, { code: 'ai-forbidden' })
-        }
+        const sample = trial ? staging?.openSample(request, operation) : undefined
+        if (trial && !sample) return json(403, { code: 'ai-forbidden' })
         if (trace) trace.requestMs.bodyStart = trace.elapsedMs()
         stage = 'body'
         const key = request.headers.get('Idempotency-Key') ?? ''
@@ -95,40 +84,20 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         const bytes = new Uint8Array(await until(image.arrayBuffer(), imageDeadline)), mimeType = imageType(bytes)
         if (!mimeType || mimeType !== image.type) return json(400, { code: 'invalid' })
         const imageDigest = digest(bytes)
-        if (trial && matchesTrialReceipt(mimeType, bytes.byteLength, imageDigest) === validating) return json(403, { code: 'ai-forbidden' })
+        if (sample && !sample.accepts(mimeType, bytes.byteLength, imageDigest)) return json(403, { code: 'ai-forbidden' })
         if (trace) trace.requestMs.bodyEnd = trace.elapsedMs()
         stage = 'extraction'
         const { budget, scope } = dependencies.getBudget()
-        const proof = validating ? randomUUID() : null
         execution = createImageExecution(budget, { uid: identity.uid, scope, operation, key,
           bodyHash: digest(`${mimeType}\0${imageDigest}`), correlation,
-          ...(validating && proof && validationGrant !== null ? { receiptTrial: true, validation: {
-            index: Number(index), grant: validationGrant, proofHash: digest(proof),
-          } } : trialUntil ? { receiptTrial: true, receiptTrialUntilMs: trialUntil } : {}) }, requestTime, trace)
+          ...(dependencies.singleReceipt ? { singleReceipt: true } : {}),
+          ...sample?.admission }, requestTime, trace)
         const result = await dependencies.extract({ image: bytes, mimeType }, execution)
-        if (validating && result && typeof result === 'object') {
-          const fields = result as Partial<ReceiptExtractionResult>
-          const flags = readReceiptDiagnostics(fields.diagnostics)
-          if (flags && trace) trace.receipt = flags
-          // No suggested money, no contradictory direction and no risky payment state.
-          // Any incorrect prefill or uncertain outcome still needs independent review.
-          qualityMiss = !!flags && !flags.directionConflict && !flags.currencyConflict &&
-            !flags.modelAmountPresent && flags.amountRejectedReason === 'model-missing' &&
-            !flags.serverReviewAmountPresent && fields.amountSen === null && fields.amountIssue === 'missing' &&
-            fields.decision?.evidence === 'missing' && !fields.decision.reviewSen &&
-            ['unknown', 'expense'].includes(fields.decision.direction) &&
-            ['unknown', 'paid'].includes(fields.decision.status)
-        }
-        if (trial && !validating && trace && result && typeof result === 'object') {
-          const fields = result as Partial<ReceiptExtractionResult>
-          trace.trialMerchantMatch = fields.merchant?.trim().toUpperCase() === 'SYNTHETIC CAFE'
-          trace.trialAmountMatch = fields.amountSen === 1470
-          trace.trialMyrEvidence = fields.currency === 'MYR'
-        }
+        if (sample) qualityMiss = sample.assess(result, trace)
         if (trace) trace.requestMs.extractionEnd = trace.elapsedMs()
         outcome = 'done'
         // The proof is returned only if the settlement and HTTP deadline below both succeed.
-        return json(200, proof ? { ...result, validationProof: proof } : result)
+        return json(200, sample ? sample.response(result) : result)
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
       // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。
       if (execution) {

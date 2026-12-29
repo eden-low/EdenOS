@@ -74,7 +74,19 @@ export function imageAiBuildFiles(env: NodeJS.ProcessEnv, readCommit?: () => str
   }
 }
 
+// Keep trial operations outside the Production import graph, including
+// diagnostics, quality review, request binding and the synthetic fixture.
+export function imageFeatureExports(env: NodeJS.ProcessEnv) {
+  if (isStagingDiagnosticsBuild(env) || env.NETLIFY !== 'true') return `// Selected by the trusted build. Local tests keep the full synthetic harness.
+export { createImageAiFunction } from './imageAiFunction'
+export { createReceiptEligibility } from './receiptEligibility'
+export * as staging from './stagingImageTools'
+`
+  return "export { createImageAiFunction, createReceiptEligibility, staging } from './publicImageSite'\n"
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  writeFileSync(new URL('../server/imageAiBuildFeatures.ts', import.meta.url), imageFeatureExports(process.env))
   const files = imageAiBuildFiles(process.env)
   writeFileSync(new URL('../server/validationBuild.ts', import.meta.url), files.validation)
   writeFileSync(new URL('../server/imageAiBuildContext.ts', import.meta.url), files.context)

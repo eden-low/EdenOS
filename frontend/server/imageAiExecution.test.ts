@@ -32,6 +32,24 @@ describe('single permit and actual SDK transport', () => {
     ['Batch', createGeminiBatchTransactionProvider(syntheticKey)],
   ] as const
 
+  it('requires a single guarded receipt dispatch under the production account and request key', async () => {
+    const budget = createImageAiBudget(store)
+    const fallback = vi.spyOn(budget, 'start')
+    const input = { uid: 'alice', scope: 'production', operation: 'receipt-ocr', singleReceipt: true,
+      key: store.now + '.' + randomUUID(), bodyHash: 'synthetic' } as const
+    const execute = () => createImageExecution(budget, input, createImageRequestTime(() => 30000)!)
+    const execution = execute()
+    const run = vi.fn(async () => 'synthetic')
+    await expect(execution.attempt('gemini-3.6-flash', run)).rejects.toMatchObject({ code: 'request-conflict' })
+    await expect(execution.attempt('gemini-3.5-flash-lite', run)).resolves.toBe('synthetic')
+    await expect(execution.attempt('gemini-3.5-flash-lite', run)).rejects.toMatchObject({ code: 'request-conflict' })
+    await execution.finish('done')
+    await expect(execute().attempt('gemini-3.5-flash-lite', run)).rejects.toMatchObject({ code: 'request-processed' })
+    expect(run).toHaveBeenCalledOnce()
+    expect(fallback).not.toHaveBeenCalled()
+    expect(store.docs.get(guardPath('leases'))?.slots).toEqual([])
+  })
+
   it('blocks a different trial model and all fallback attempts before another debit or provider callback', async () => {
     const policy = testImagePolicy()
     policy.scopes.staging.allowedUids = ['alice']

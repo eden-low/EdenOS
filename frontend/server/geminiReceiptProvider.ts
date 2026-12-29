@@ -1,5 +1,5 @@
 import type { ModelCallOptions } from './imageAiExecution'
-import { receiptTrialModel } from './imageAiBudget'
+import { singleReceiptModel } from './imageAiBudget'
 import { safeImageModelVersion } from './imageAiTimingTrace'
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai'
 import type { ReceiptExtractionInput, ReceiptExtractionProvider } from './receiptExtraction'
@@ -27,13 +27,13 @@ const schema = {
 export type ReceiptProfile = 'A' | 'B' | 'C' | 'D'
 const geminiOrigin = 'https://generativelanguage.googleapis.com'
 
-// 验收时仅允许固定型号的标准非流式端点，且只能经已获授权的单次传输器发出。
-function receiptTrialTransport(model: string, options?: ModelCallOptions): typeof fetch {
-  if (model !== receiptTrialModel || !options?.fetch) throw Error('Receipt trial requires a guarded Flash-Lite request')
+// 固定路由仅允许固定型号的标准非流式端点，且只能经已获授权的单次传输器发出。
+function singleReceiptTransport(model: string, options?: ModelCallOptions): typeof fetch {
+  if (model !== singleReceiptModel || !options?.fetch) throw Error('Receipt requires a guarded Flash-Lite request')
   return (request, init) => {
     const url = request instanceof Request ? request.url : String(request)
-    if (url !== geminiOrigin + '/v1beta/models/' + receiptTrialModel + ':generateContent' || init?.method !== 'POST') {
-      throw Error('Unexpected receipt trial endpoint')
+    if (url !== geminiOrigin + '/v1beta/models/' + singleReceiptModel + ':generateContent' || init?.method !== 'POST') {
+      throw Error('Unexpected receipt endpoint')
     }
     return options.fetch(request, init)
   }
@@ -70,12 +70,12 @@ export function createGeminiReceiptProvider(apiKey: string, profile?: ReceiptPro
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
           ...(compact ? { maxOutputTokens: 512 } : {}),
           abortSignal: options?.signal, httpOptions: { retryOptions: { attempts: 1 },
-            fetch: profile === 'C' ? receiptTrialTransport(model, options) : options?.fetch } },
+            fetch: profile === 'C' ? singleReceiptTransport(model, options) : options?.fetch } },
       })
       options?.markSdkDecoded?.(response.usageMetadata, response.modelVersion)
       // 缺失版本时保留未观测状态。若上游明确报告其他型号或畸形版本，不把结果用于验收。
       if (profile === 'C' && response.modelVersion != null &&
-          !safeImageModelVersion(response.modelVersion)?.startsWith(receiptTrialModel)) return null
+          !safeImageModelVersion(response.modelVersion)?.startsWith(singleReceiptModel)) return null
       if (profile && response.candidates?.[0]?.finishReason !== 'STOP') return null
       let text: string | undefined
       try {

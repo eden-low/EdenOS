@@ -44,7 +44,7 @@ export async function readCloudOnce(image: Blob, uid: string, signal: AbortSigna
     const join = early && mode === 'retry' && early.uid === uid && !stagingBuildInfo && navigator.onLine &&
       performance.now() - early.started < 5000 && Date.now() - early.wall < 5000
     const access = join ? early.result :
-      checkReceiptAccess(uid, attempt.signal, observe, typeof mode === 'object' ? mode.validationIndex : undefined)
+      checkReceiptAccess(uid, attempt.signal, observe, stagingBuildInfo && typeof mode === 'object' ? mode.validationIndex : undefined)
     const eligible = await Promise.race([access, stopped]).finally(endAccess)
     attempt.signal.throwIfAborted()
     if (!eligible) throw new ReceiptOcrError('ai-forbidden')

@@ -1,4 +1,4 @@
-import { ImageAiError, imageRequestOwner, receiptTrialModel, retrySeconds, type DispatchPermit, type ImageAdmission, type ImageAiBudget, type ImageRequestState } from './imageAiBudget'
+import { ImageAiError, imageRequestOwner, singleReceiptModel, retrySeconds, type DispatchPermit, type ImageAdmission, type ImageAiBudget, type ImageRequestState } from './imageAiBudget'
 import { remainingUntil, type ImageRequestTime } from './imageAiTiming'
 import { imageTokenCounts, safeImageModelVersion, type ImageAiTimingTrace, type ImageTokenCounts } from './imageAiTimingTrace'
 
@@ -87,7 +87,7 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
     get failure() { return failure },
     async attempt<T>(model: string, call: (options: ModelCallOptions) => Promise<T>) {
       if (closed || running || latestAttempt >= 2 || (latestAttempt > 0 && outcome !== 'ended') ||
-          (input.receiptTrial && (latestAttempt >= 1 || model !== receiptTrialModel))) {
+          ((input.singleReceipt || input.receiptTrial) && (latestAttempt >= 1 || model !== singleReceiptModel))) {
         throw new ImageAiError('request-conflict', 409)
       }
       const fallback = latestAttempt === 1
