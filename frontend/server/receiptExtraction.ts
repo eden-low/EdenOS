@@ -1,5 +1,5 @@
 import { mayFallback, type ImageExecution, type ModelCallOptions } from './imageAiExecution'
-import { assessReceipt, ordinaryExpense, platformHeading, type ReceiptDecision } from '../shared/receiptDecision'
+import { assessReceipt, ordinaryExpense, platformHeading, type BlankIssue, type ReceiptDecision } from '../shared/receiptDecision'
 import { combineLocalDateTime } from '../src/lib/date'
 import type { ReceiptExtractionResponse } from '../src/types/receipt'
 import type { ExpenseCategory } from '../src/types/records'
@@ -29,6 +29,12 @@ export interface ValidatedReceiptExtraction {
 }
 
 export type ReceiptExtractionResult = ReceiptExtractionResponse
+
+// A local object identity, never a response flag, client claim or durable receipt field.
+const blankResults = new WeakMap<object, BlankIssue>()
+export function blankIssueFor(result: unknown) {
+  return typeof result === 'object' && result !== null ? blankResults.get(result) : undefined
+}
 
 const blank: ValidatedReceiptExtraction = {
   merchant: null, amountSen: null, receiptDate: null, category: null,
@@ -79,6 +85,14 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
     ? null : typeof fields.purchaseContext === 'string' && fields.purchaseContext.length <= 120
       ? fields.purchaseContext : null
   if (fields.purchaseContext !== null && fields.purchaseContext !== undefined && purchaseContext === null) schemaValid = false
+  const quote = (value: unknown, limit: number) => {
+    if (value === null || value === undefined) return ''
+    if (typeof value === 'string' && value.length <= limit) return value.trim()
+    schemaValid = false
+    return ''
+  }
+  const transaction = quote(fields.transactionEvidence, 80)
+  const status = quote(fields.statusEvidence, 48)
   const category = receiptCategory(merchant, purchaseContext, fields.category)
 
   if (fields.dateEvidence !== null &&
@@ -97,9 +111,10 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
   } else schemaValid = false
 
   const line = typeof fields.amountEvidence === 'string' && fields.amountEvidence.length <= 120 ? fields.amountEvidence : ''
-  const context = [purchaseContext, typeof fields.dateEvidence === 'string' && fields.dateEvidence.length <= 120
-    ? fields.dateEvidence : null].filter(Boolean).join('\n')
-  const assessment = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid)
+  const date = quote(fields.dateEvidence, 120)
+  const context = [purchaseContext, date].filter(Boolean).join('\n')
+  const assessment = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid,
+    { transaction, status, date, purchase: purchaseContext ?? '' })
   if (dateIssue) {
     schemaValid = false
     if (assessment.decision.reviewSen) assessment.decision.evidence = 'review'
@@ -122,9 +137,13 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
       manualConfirmationRequired ? 'confirm-payment' : ['pending', 'failed', 'cancelled'].includes(decision.status)
         ? 'payment-state' : decision.direction !== 'expense' ? 'direction' : 'review-only',
   }
-  return { diagnostics, decision, ...(currency ? { currency } : {}), ...(originalAmount ? { originalAmount } : {}), merchant, amountSen, receiptDate,
+  const validated: ValidatedReceiptExtraction = { diagnostics, decision, ...(currency ? { currency } : {}), ...(originalAmount ? { originalAmount } : {}), merchant, amountSen, receiptDate,
     category: decision.direction === 'expense' || decision.direction === 'unknown' ? category : null, amountIssue,
     usableAmount: amountSen !== null && schemaValid, schemaValid }
+  if (assessment.blankIssue && schemaValid && !ambiguous && !amountSen && !decision.reviewSen) {
+    blankResults.set(validated, assessment.blankIssue)
+  }
+  return validated
 }
 
 export interface ReceiptModelConfig {
@@ -156,7 +175,10 @@ export async function extractSingleReceipt(
   if (!result.merchant && !result.amountSen && !result.receiptDate && !result.decision?.reviewSen) {
     throw new ReceiptExtractionUnavailableError()
   }
-  return { ...normalized(result, false), decision: result.decision, diagnostics: result.diagnostics }
+  const response = { ...normalized(result, false), decision: result.decision, diagnostics: result.diagnostics }
+  const blankIssue = blankIssueFor(result)
+  if (blankIssue) blankResults.set(response, blankIssue)
+  return response
 }
 
 export async function extractReceipt(

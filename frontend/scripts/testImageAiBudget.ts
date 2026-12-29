@@ -157,7 +157,7 @@ try {
       validation: { grant, index: 0, proofHash: digest(proof) } }, createImageRequestTime(() => 30000, undefined, true)!)
     try { await execution.attempt('gemini-3.5-flash-lite', async () => { attempted++ }) }
     catch (error) { await execution.finish('failed'); throw error }
-    await execution.finish('done')
+    await execution.finish('done', 'candidate')
     return proof
   }))
   const validationWinners = race.filter(item => item.status === 'fulfilled')
@@ -178,7 +178,7 @@ try {
     validation: { grant, index: 1, proofHash: digest(randomUUID()) },
   }, createImageRequestTime(() => 30000, undefined, true)!)
   await omission.attempt('gemini-3.5-flash-lite', async () => undefined)
-  await omission.finish('done', true)
+  await omission.finish('done', 'model-missing')
   const held = await validationAccess(store, 'staging', 'alice', grant, 'status')
   assert(held.failureRef)
   const entries = async () => (await db.collection('_imageAiGuard').get()).docs

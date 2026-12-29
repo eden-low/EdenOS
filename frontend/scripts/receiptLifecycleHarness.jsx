@@ -65,6 +65,7 @@ URL.createObjectURL = blob => {
 URL.revokeObjectURL = url => { activeUrls.delete(url); return revoke(url) }
 
 window.confirm = message => {
+  if (__EDEN_VALIDATION_446__ && message.startsWith('Stop validation for this entire window?')) return !lab.declineStop
   if (!message.includes('Gemini') || !/charg|cost|bill/i.test(message)) throw Error('Unexpected fixture prompt')
   counts.consent++
   return !lab.decline
@@ -78,27 +79,47 @@ window.fetch = async (url, init = {}) => {
     if (url === '/.netlify/functions/receipt-eligibility') {
       counts.checks++
       const action = headers.get('X-EdenOS-Validation')
+      lab.closes ??= Date.now() + 259200000
+      if (action ? init.method !== 'POST' : (init.method || 'GET') !== 'GET' || init.body) return invalidRequest()
       if (options.has('held')) {
+        const withheld = options.has('withheld'), unknown = options.has('unverified')
         const ref = 'b'.repeat(64)
         if (action) {
-          if (action !== 'review-failed' || init.body !== 'quality-miss-confirmed:' + ref || lab.failed) return invalidRequest()
+          if (unknown || lab.failed || action !== (withheld ? 'review-withheld' : 'review-failed') ||
+            init.body !== (withheld ? 'withheld-checked:' : 'quality-miss-confirmed:') + ref) return invalidRequest()
           lab.failed = true
         }
-        lab.closes ??= Date.now() + 200000
+        const used = withheld || unknown ? 2 : 1
+        const reviewed = used - Number(!lab.failed)
         return Response.json({ eligible: true, validation: {
-          state: lab.failed ? 'ready' : 'held', used: 1, approved: 0, reviewed: Number(!!lab.failed),
-          failed: Number(!!lab.failed), expiresAt: lab.closes, failureRef: lab.failed ? undefined : ref,
+          state: lab.failed ? 'ready' : 'held', used, approved: 0, reviewed, failed: reviewed, expiresAt: lab.closes,
+          ...(lab.failed ? {} : unknown ? { holdReason: 'unverified' } : withheld ?
+            { withheldRef: ref, holdReason: 'withheld' } : { failureRef: ref, holdReason: 'missing' }),
         } })
       }
       if (action === 'open') lab.opened = true
       if (action === 'approve') {
-        if (init.body !== correlation) return invalidRequest()
+        if (lab.approved || lab.failed || init.body !== 'confirm-passed:' + correlation) return invalidRequest()
         lab.approved = true
+      }
+      if (options.has('blank') && counts.sends > 0) {
+        const ref = 'c'.repeat(64)
+        if (!action) return Response.json({ eligible: true, validation: {
+          state: 'held', used: 1, approved: 0, reviewed: 0, failed: 0, expiresAt: lab.closes,
+          holdReason: 'evidence', withheldRef: ref,
+        } })
+        if (lab.failed || action !== 'review-withheld' || init.body !== 'withheld-checked:' + ref) return invalidRequest()
+        lab.failed = action
+      }
+      if (['review-category', 'review-merchant', 'review-date'].includes(action)) {
+        if (lab.failed || lab.approved || !options.has(action) || init.body !== action + ':' + correlation) return invalidRequest()
+        lab.failed = action
       }
       if (action === 'stop') lab.stopped = true
       const state = lab.stopped ? 'halted' : options.has('expired') ? 'expired' : lab.opened ? 'ready' : 'unopened'
-      const n = lab.approved ? 1 : 0
-      return Response.json({ eligible: true, validation: { state, used: n, approved: n, expiresAt: Date.now() + 259200000 } })
+      const approved = Number(!!lab.approved), failed = Number(!!lab.failed)
+      return Response.json({ eligible: true, validation: { state, used: approved + failed, approved, failed,
+        reviewed: approved + failed, expiresAt: lab.closes } })
     }
     const image = init.body?.get('image')
     if (url !== '/.netlify/functions/receipt-ocr' || init.method !== 'POST' || image?.type !== 'image/jpeg' ||
@@ -107,6 +128,11 @@ window.fetch = async (url, init = {}) => {
     counts.sends++
     await new Promise(resolve => { lab.release = resolve })
     if (options.has('timeout')) return Response.json({ code: 'ai-timeout' }, {status: 504})
+    if (options.has('blank')) return Response.json({
+      merchant: 'Synthetic Cafe', amountSen: null, currency: 'MYR', receiptDate: '2026-12-18',
+      validationProof: correlation, category: 'food', amountIssue: 'ambiguous', fallbackUsed: false,
+      decision: { direction: 'expense', status: 'unknown', platform: 'Grab', service: 'GrabFood', evidence: 'missing' },
+    }, { headers: { 'X-EdenOS-Admission': 'accepted', 'X-EdenOS-Correlation': correlation } })
     return Response.json({ merchant: 'Synthetic Cafe', amountSen: 1470, currency: 'MYR', receiptDate: '2026-12-18',
       validationProof: correlation, category: 'food', amountIssue: null, fallbackUsed: false,
       decision: { direction: 'expense', status: 'paid', platform: 'Grab', service: 'GrabFood', evidence: 'matched', reviewSen: 1470 }

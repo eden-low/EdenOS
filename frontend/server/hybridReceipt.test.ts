@@ -81,7 +81,7 @@ async function measure(profile?: ReceiptProfile, modelVersion?: string) {
 
 describe('offline hybrid receipt profiles with real SDK serialization', () => {
   it('pins C to the Developer API, ignoring model, fallback, backend and base URL overrides', async () => {
-    const baseline = await measure()
+    const baseline = await measure('C')
     vi.stubEnv('RECEIPT_GEMINI_PRIMARY_MODEL', 'unrelated')
     vi.stubEnv('RECEIPT_GEMINI_FALLBACK_MODEL', 'unrelated-fallback')
     vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', 'true')
@@ -90,7 +90,7 @@ describe('offline hybrid receipt profiles with real SDK serialization', () => {
     expect(result.url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent')
     expect(result.payload).toEqual(baseline.payload)
     expect(result.payload.contents).toEqual([{ role: 'user', parts: [
-      { inlineData: { mimeType: 'image/png', data: png } }, { text: expect.stringContaining('Read this purchase receipt image.') },
+      { inlineData: { mimeType: 'image/png', data: png } }, { text: expect.stringContaining('Read one receipt or wallet transaction.') },
     ] }])
     expect(result.trace.attempts[0]).toMatchObject({ requestedModel: 'gemini-3.5-flash-lite',
       modelVersion: 'gemini-3.5-flash-lite-001', jsonParseOk: true, upstreamStatus: 200,
@@ -184,7 +184,7 @@ describe('offline hybrid receipt profiles with real SDK serialization', () => {
     expect(trace.attempts[0].atMs.jsonParseStart).toBeUndefined()
     expect(fetch).toHaveBeenCalledOnce()
   })
-  it('preserves the baseline wire, isolates MINIMAL to B, and keeps D bounded without dropping evidence', async () => {
+  it('preserves A, isolates MINIMAL to B, adds only optional evidence to C and keeps D bounded', async () => {
     const legacy = await measure(), a = await measure('A'), b = await measure('B'), c = await measure('C'), d = await measure('D')
     expect(a.payload).toEqual(legacy.payload)
     expect(a.url).toEqual(legacy.url)
@@ -193,13 +193,44 @@ describe('offline hybrid receipt profiles with real SDK serialization', () => {
     expect(b.payload).toEqual({ ...a.payload,
       generationConfig: { ...a.payload.generationConfig, thinkingConfig: { thinkingLevel: 'MINIMAL' } } })
     expect(c.url).toContain('gemini-3.5-flash-lite:')
-    expect(c.payload).toEqual(a.payload)
+    const original = a.payload.generationConfig.responseJsonSchema as {
+      properties: Record<string, unknown>; propertyOrdering: string[]
+    }
+    expect(c.payload.generationConfig).toEqual({ ...a.payload.generationConfig,
+      responseJsonSchema: { ...original, properties: { ...original.properties,
+        transactionEvidence: original.properties.amountEvidence, statusEvidence: original.properties.amountEvidence },
+      propertyOrdering: [...original.propertyOrdering, 'transactionEvidence', 'statusEvidence'] } })
+    const parts = (c.payload.contents as { parts: [{ inlineData: unknown }, { text: string }] }[])[0].parts
+    expect(parts[0]).toEqual({ inlineData: { mimeType: 'image/png', data: png } })
+    for (const rule of ['transaction principal', 'balance, fee', 'ambiguousAmount=true, amountSen=null',
+      'sign, currency and number', 'direction labels only', 'including negation', 'omit personal names']) {
+      expect(parts[1].text).toContain(rule)
+    }
+    expect(parts[1].text).not.toMatch(/DuitNow|GrabFood|ShopeePay|TNG|validationIndex|sampleIndex/i)
     expect(d.url).toEqual(c.url)
     expect(d.payload.generationConfig).toMatchObject({ maxOutputTokens: 512, responseMimeType: 'application/json',
       responseJsonSchema: { additionalProperties: false, required: expect.arrayContaining(Object.keys(receipt)) } })
     expect(d.bytes).toBeLessThan(c.bytes)
     vi.stubEnv('RECEIPT_GEMINI_PRIMARY_MODEL', 'synthetic-unsupported')
     expect((await measure('B')).payload).toEqual(a.payload)
+  })
+  it('keeps original transaction and status quotes out of the API, trace and persisted guard records', async () => {
+    const store = setup()
+    const trace = createImageAiTimingTrace('synthetic')
+    const details = { ...receipt, amountEvidence: 'Transfer amount -RM12.70', category: null, purchaseContext: null,
+      transactionEvidence: 'Transaction type: Transfer', statusEvidence: 'Status: Pending' }
+    const transport = vi.fn(async () => answer(JSON.stringify(details)))
+    vi.stubGlobal('fetch', transport)
+    const response = await createReceiptOcrHandler(createHybridReceiptOcrRuntime('C'))(request(),
+      createImageRequestTime(() => 30000, trace, true), trace)
+    expect(response.status).toBe(200)
+    const result = await response.json()
+    expect(result).toMatchObject({ amountSen: null, decision: { direction: 'transfer', status: 'pending' } })
+    const visible = JSON.stringify([result, trace, [...store.docs]])
+    for (const quote of [details.transactionEvidence, details.statusEvidence, details.amountEvidence]) {
+      expect(visible).not.toContain(quote)
+    }
+    expect(transport).toHaveBeenCalledOnce()
   })
   it.each(profiles)('never sends twice even on a confirmed Google 404 (%s)', async profile => {
     const store = setup()
@@ -213,6 +244,17 @@ describe('offline hybrid receipt profiles with real SDK serialization', () => {
     expect(transport).toHaveBeenCalledOnce()
     expect([...store.docs].find(([k]) => k.startsWith(guardPath('day_')))?.[1]).toMatchObject({ spent: 1, reserved: 0 })
     expect(store.docs.get(guardPath('leases'))?.slots).toEqual([])
+  })
+  it('rejects truncated C evidence even when the returned JSON parses, without retry', async () => {
+    setup()
+    const synthetic = { ...receipt, transactionEvidence: 'Retail', statusEvidence: 'Paid' }
+    const transport = vi.fn(async () => answer(JSON.stringify(synthetic), 'MAX_TOKENS'))
+    vi.stubGlobal('fetch', transport)
+    const response = await createReceiptOcrHandler(createHybridReceiptOcrRuntime('C'))(request(),
+      createImageRequestTime(() => 30000, undefined, true))
+    expect(response.status).toBe(503)
+    expect(response.headers.get('X-Image-AI-Request-State')).toBe('ended')
+    expect(transport).toHaveBeenCalledOnce()
   })
   it.each([['{bad', 'STOP'], [JSON.stringify(receipt), 'MAX_TOKENS'], ['{}', 'STOP']])(
     'rejects unusable model output without another call', async (text, reason) => {

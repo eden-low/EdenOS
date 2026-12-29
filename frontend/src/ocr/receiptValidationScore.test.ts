@@ -24,6 +24,29 @@ it.each([[1, 'transfer'], [2, 'refund']] as const)('requires an independently ve
   expect(canVerifyOriginal(0, row)).toBe(false)
 })
 
+it('does not let a held principal or inconsistent diagnostics become a validation pass', () => {
+  const ok: ReceiptCandidate = {
+    title: 'Synthetic account', amountIssue: 'ambiguous', currency: 'MYR',
+    decision: { direction: 'transfer', status: 'unknown', service: 'Unknown', platform: 'DuitNow',
+      evidence: 'review', reviewSen: 971 },
+    diagnostics: {
+      modelCurrencyPresent: true, modelAmountPresent: true, finalAmountEvidencePresent: false,
+      amountRejectedReason: 'direction', paymentStatusDetected: 'unknown', serverReviewAmountPresent: true,
+      manualConfirmationRequired: false, currencyConflict: false, directionConflict: false,
+    },
+  }
+  expect(canVerifyOriginal(1, checkCloudFields(ok))).toBe(true)
+  expect(canVerifyOriginal(1, { ...ok, currency: '???' })).toBe(false)
+  for (const override of [
+    { amountRejectedReason: 'unsafe-line' }, { modelAmountPresent: false }, { modelCurrencyPresent: false },
+    { manualConfirmationRequired: true }, { serverReviewAmountPresent: false }, { paymentStatusDetected: 'paid' },
+  ] as const) {
+    const candidate = { ...ok, diagnostics: { ...ok.diagnostics!, ...override } }
+    expect(canVerifyOriginal(1, candidate)).toBe(false)
+    expect(checkCloudFields(candidate).decision?.reviewSen).toBeUndefined()
+  }
+})
+
 it('keeps a manual answer out of the original score', () => {
   const decision = { direction: 'expense', status: 'unknown', service: 'GrabFood', platform: 'Grab',
     evidence: 'review', reviewSen: 845 } as const

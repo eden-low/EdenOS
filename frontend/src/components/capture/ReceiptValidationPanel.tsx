@@ -16,17 +16,48 @@ import { ReceiptFileInput } from './ReceiptFileInput'
 import { ReceiptCheck } from './ReceiptCheck'
 import { Button } from '../ui/button'
 
-// Display and post-recognition scoring only. The provider receives an image and the unchanged C instruction.
+// Display and post-recognition scoring only. No sample labels or answers go to the provider.
 const names = ['GrabFood', 'DuitNow Transfer', 'Refund', 'GrabCar', 'GrabMart', "Touch ’n Go Payment", 'Apple Services', 'ShopeePay']
 const model = 'gemini-3.5-flash-lite'
 const caption = {
   unopened: 'Open the 72-hour window when you are ready. Opening sends no image.',
-  ready: 'Only the next sample is available. Each sample can be sent once.',
-  held: 'Checks paused. An attempt is pending or needs review. Do not resend. Report the last result.',
-  waiting: 'No allowance available. Check again on the next budget day.',
+  ready: 'Ready to continue. Only this sample may be uploaded, once.',
+  held: 'Checks paused. Server evidence is incomplete. Leave this pending and request an independent review.',
+  waiting: 'No allowance available. Return later within this window.',
   complete: 'All eight checks are complete.', expired: 'Window expired. Uploads are closed.',
   halted: 'Validation stopped. No further uploads are allowed.',
 }
+const holdMessages: Record<NonNullable<ValidationStatus['holdReason']>, string> = {
+  missing: 'The model returned no amount.',
+  withheld: 'Amount withheld by the safety check. The extracted value is unverified.',
+  evidence: 'The evidence did not establish an amount.',
+  'no-review': 'No amount was available to check.',
+  'amount-risk': 'The amount or currency needs an independent check.',
+  'direction-risk': 'The transaction direction needs an independent check.',
+  'payment-risk': 'Payment status needs an independent check.',
+  unverified: caption.held,
+  settlement: 'Settlement or billing could not be verified.',
+  'original-required': 'Review requires the original result. It cannot be confirmed from this screen.',
+}
+const outcomes = [
+  ['approve', 'All original fields correct'],
+  ['review-merchant', 'Merchant error'],
+  ['review-category', 'Category error'],
+  ['review-date', 'Date error'],
+] as const
+type Outcome = typeof outcomes[number][0]
+
+function TimeLeft({ end }: { end: number }) {
+  const [minutes, setMinutes] = useState(() => Math.max(0, Math.ceil((end - Date.now()) / 60000)))
+  useEffect(() => {
+    const update = () => setMinutes(Math.max(0, Math.ceil((end - Date.now()) / 60000)))
+    const timer = window.setInterval(update, 15000)
+    document.addEventListener('visibilitychange', update)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', update) }
+  }, [end])
+  return <span className="font-semibold tabular-nums">{Math.floor(minutes / 60)}h {minutes % 60}m left</span>
+}
+
 interface Props {
   uid: string
   privacy: ReturnType<typeof useCapturePrivacy>
@@ -45,6 +76,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
   const [recognition, setRecognition] = useState<ReceiptRecognition>()
   const [paused, setPaused] = useState(false)
   const [failureConfirmed, setFailureConfirmed] = useState(false)
+  const [outcome, setOutcome] = useState<Outcome>('approve')
   const [verified, setVerified] = useState(false)
   const [changed, setChanged] = useState(false)
   const [sent, setSent] = useState(false)
@@ -75,6 +107,8 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     setStage('')
     setReview(undefined)
     setRecognition(undefined)
+    setFailureConfirmed(false)
+    setOutcome('approve')
     setVerified(false)
     onDirty(false)
   }
@@ -113,22 +147,43 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     document.addEventListener('visibilitychange', expire)
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', expire) }
   }, [status])
+  const held = status?.state === 'held'
+  const index = status?.reviewed ?? status?.approved ?? 0
+  const accepted = recognition?.admission === 'Accepted'
+  const used = (status?.used ?? 0) + Number(sent && accepted && status?.used === index)
+  const mismatch = review && !canVerifyOriginal(index, review)
+  const stopped = paused || changed || status?.state === 'expired' || status?.state === 'halted'
+  const original = !stopped && !local && !stage && sent && accepted && !!review?.validationProof
+  const safe = original && !mismatch && status?.state === 'ready'
+  const canCheck = original && mismatch && status?.state === 'ready' && review?.amountSen == null &&
+    !review?.decision?.reviewSen && !review?.diagnostics?.clientAmountCleared
+  const canFail = held && !!(status.failureRef || status.withheldRef) && !stopped && !stage
   async function access(action: ValidationAction) {
-    if (job.current || (action !== 'status' && privacy.concealed)) return
-    const failing = action === 'review-failed'
-    if (failing && (!failureConfirmed || !status?.failureRef || status.state !== 'held' || paused ||
-        Date.now() >= status.expiresAt || document.hidden)) return
+    if (job.current || (action !== 'status' && (privacy.concealed || document.hidden))) return
+    const recheck = action === 'status' && sentOnce.current
+    if (recheck && (!canCheck || privacy.concealed || document.hidden)) return
+    const scoring = outcomes.some(([value]) => value === action)
+    if (scoring && (!safe || !verified || action !== outcome || Date.now() >= status.expiresAt)) return
+    const blank = action === 'review-failed' || action === 'review-withheld'
+    const reference = action === 'review-withheld' ? status?.withheldRef : status?.failureRef
+    if (blank && (!canFail || !failureConfirmed || !reference || Date.now() >= status.expiresAt)) return
+    if (action === 'stop' && !window.confirm('Stop validation for this entire window? This cannot be undone.')) return
     const task = begin()
-    setStage(action === 'status' ? 'Checking account and window…' : 'Checking validation status…')
+    setStage(action === 'status' && !recheck ? 'Checking account and window…' : 'Checking validation status…')
     try {
-      const next = await receiptValidation(uid, task.signal, action, failing ? status?.failureRef : review?.validationProof)
+      const next = await receiptValidation(uid, task.signal, action, blank ? reference : scoring ? review?.validationProof : undefined)
       if (!active(task)) return
-      if (action === 'approve' && next.approved !== (status?.approved ?? -1) + 1) throw Error()
-      if (failing) {
-        setFailureConfirmed(false)
-        if (!['expired', 'halted'].includes(next.state) && (next.used !== status?.used ||
-          next.approved !== status.approved || next.reviewed !== next.used ||
-          next.failed !== (status.failed ?? 0) + 1 || next.expiresAt !== status.expiresAt)) throw Error()
+      if (recheck || scoring || blank) {
+        const passed = Number(action === 'approve')
+        if (!status || next.expiresAt !== status.expiresAt || next.used !== used ||
+          next.approved !== status.approved + passed ||
+          next.failed !== (status.failed ?? 0) + Number(!recheck && !passed) ||
+          next.reviewed !== used - Number(recheck) || (recheck && next.state !== 'held')) throw Error()
+        if (!recheck && !passed) {
+          clear()
+          setSent(false)
+          sentOnce.current = false
+        }
       }
       setStatus(next)
       if (action === 'stop' || action === 'approve') leave()
@@ -234,41 +289,53 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     } catch { /* Keep validation paused even if the on-device reader is unavailable. */ }
     finally { if (active(task)) { forgetPhoto(); job.current = null; setStage('') } }
   }
-  const index = status?.used ?? 0
-  const mismatch = review && !canVerifyOriginal(index, review)
-  const stopped = paused || changed || mismatch || status?.state === 'expired'
-  const safe = review && !stopped && !local && !stage
   const hidden = privacy.concealed
-  return <div className="grid min-w-0 gap-3 text-sm">
+  const cause = local ? 'On-device results cannot be scored.' : changed ? 'The original result was edited.' :
+    paused ? 'The server response or charge could not be confirmed.' :
+      mismatch ? 'The original result needs a safety review.' : ''
+  const canContinue = status?.state === 'ready' && !sent && !stopped && !stage
+  return <div className="grid min-w-0 grid-cols-1 gap-3 text-sm [overflow-wrap:anywhere]">
     {!privacy.locked && status?.state === 'ready' && !paused && !sent &&
       <ReceiptFileInput disabled={!!stage} onOpen={() => setChecked(false)} onFile={file => void choose(file)} />}
     {hidden ? <div role="status">Receipt details hidden.
       {privacy.locked && <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button>}
     </div> : <>
-      <section className="grid gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
+      <section aria-label="Validation progress" className="grid min-w-0 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3">
         <p className="font-semibold text-[var(--accent-soft)]">Staging · Receipt validation</p>
         {status && <>
-          {index < 8 && status.reviewed === index && !['halted', 'expired'].includes(status.state) && <h3 className="text-xl font-semibold">{index + 1}. {names[index]}</h3>}
-          {sent && recognition?.admission !== 'Accepted' ? <p>Usage pending verification</p> : <p>{index + Number(recognition?.admission === 'Accepted')} used · {8 - index - Number(recognition?.admission === 'Accepted')} remaining</p>}
-          <p>Attempted {index + Number(recognition?.admission === 'Accepted')} · Passed {status.approved} · Reviewed Failed {status.failed ?? 0}</p>
-          <p>Reviewed {status.reviewed} · Pending Review {index + Number(recognition?.admission === 'Accepted') - (status.reviewed ?? 0)}</p>
-          <p className="break-all">{model}</p>
-          <p>{status.state === 'unopened' ? 'Start by' : 'Closes'} {new Date(status.expiresAt).toLocaleString()}</p>
-          {!sent && <p>{caption[status.state]}</p>}
+          {index < 8 && <h3 className="text-xl font-semibold">{index + 1}. {names[index]}</h3>}
+          <div className="grid gap-1 tabular-nums">
+            {sent && !accepted ? <p>Usage pending verification</p> : <p>{used} used · {8 - used} remaining</p>}
+            <p>Passed {status.approved} · Reviewed Failed {status.failed ?? 0}</p>
+            <p>Pending Review {sent && !accepted ? 'Unknown' : used - index}</p>
+          </div>
+          <div className="border-t border-[var(--border-subtle)] pt-2">
+            {!['expired', 'complete', 'halted', 'unopened'].includes(status.state) &&
+              <TimeLeft key={status.expiresAt} end={status.expiresAt} />}
+            <p className="text-[var(--text-secondary)]">{status.state === 'unopened' ? 'Start by' : 'Closes'} {new Date(status.expiresAt).toLocaleString()}</p>
+          </div>
+          <p role="status" className="font-medium">
+            {canContinue ? caption.ready : held ?
+              'Uploads paused. ' + (status.holdReason ? holdMessages[status.holdReason] :
+                status.withheldRef ? holdMessages.withheld : status.failureRef ? holdMessages.missing : caption.held) :
+              status.state !== 'ready' ? caption[status.state] :
+                stage ? 'Please wait for the current step.' : 'Uploads paused. ' + (cause || 'Review this result first.')}
+          </p>
+          {status.state === 'ready' && !sent && <p className="break-all">{model}</p>}
         </>}
       </section>
-      {status?.state === 'held' && status.failureRef && !stage && !paused && !sent && (
+      {canFail && (
         <section aria-label="Review failed recognition" className="grid gap-3 rounded-xl border border-[var(--border-subtle)] p-3">
-          <h3 className="text-lg font-semibold">{index}. {names[index - 1]} · Pending Review</h3>
-          <p>Missing amount. This records a failed test. No pass, refund, upload or new attempt.</p>
+          <h3 className="text-lg font-semibold">Review a blank amount</h3>
+          <p>This records a failed test. It does not verify a hidden amount, restore an attempt or upload another image.</p>
           <label className="flex items-start gap-2"><input type="checkbox" checked={failureConfirmed}
             onChange={event => setFailureConfirmed(event.target.checked)} />
-            I saw a completed response with a blank amount. No incorrect prefill, wrong direction, timeout,
-            duplicate, privacy issue or uncertain charge. Otherwise leave paused.</label>
-          <Button type="button" disabled={!failureConfirmed} onClick={() => void access('review-failed')}>
+            I checked the original transaction and direction. Gemini completed with no amount shown.
+            No wrong prefill, device takeover, timeout, duplicate, privacy issue or uncertain charge.</label>
+          <Button type="button" disabled={!failureConfirmed} onClick={() => void access(status.withheldRef ? 'review-withheld' : 'review-failed')}>
             Reviewed — Failed
           </Button>
-          <p>Continue to the next sample only after review. A separate upload confirmation is required.</p>
+          <p>If unsure, leave this pending. The next upload always needs separate confirmation.</p>
         </section>
       )}
       {stage && <p role="status" className="font-semibold">{stage}</p>}
@@ -293,16 +360,33 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
       {sent && photo && <p>A sent attempt may be charged. Switching or cancelling pauses the test.</p>}
       <div ref={result}>{recognition && <ReceiptRecognitionInfo recognition={recognition} />}</div>
       {review && !local && <strong>{review.amountSen ? 'Ordinary expense suggested' : 'Separate review · No expense prefill'}</strong>}
+      {safe && <p>Score the original below before editing. Report a merchant, category or date issue only if all critical details are correct.</p>}
     </>}
     {review && <ReceiptCheck fields={review} concealed={hidden} validation onMoneyChange={() => setChanged(true)} />}
     {!hidden && <>
-      {stopped && <p role="alert">Validation paused. Do not resend. Report the result and correlation ID if available.</p>}
-      {safe && <label className="flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} />
-        I verified the amount, currency, transaction direction and payment status. No duplicate or privacy issue.</label>}
-      {safe && <Button type="button" disabled={!verified} onClick={() => void access('approve')}>Finish test without saving</Button>}
-      {status && (sent || status.state === 'held') && !stage && status.state !== 'expired' &&
-        <Button variant="secondary" type="button" onClick={() => void access('stop')}>Stop validation</Button>}
-      <Button variant="ghost" type="button" onClick={leave}>{review && !safe ? 'Finish test without saving' : 'Cancel'}</Button>
+      {!stage && (stopped || (mismatch && !held)) && <p role="alert">Validation paused. {cause} Do not resend. Report the correlation ID if available.</p>}
+      {canCheck && <Button type="button" variant="secondary" onClick={() => void access('status')}>Check review eligibility</Button>}
+      {safe && <fieldset className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] p-3">
+        <legend className="font-semibold">Score the original result</legend>
+        <label>Review outcome
+          <select aria-label="Review outcome" value={outcome} onChange={event => {
+            const option = outcomes.find(([value]) => value === event.target.value)
+            if (option) { setOutcome(option[0]); setVerified(false) }
+          }} className="form-input mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2 text-base text-[var(--text-primary)]">
+            {outcomes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className="flex items-start gap-2"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} />
+          {outcome === 'approve' ? 'I verified all original fields. ' : 'Only the selected noncritical field is wrong. '}
+          Amount, currency, direction and payment status are correct. No device takeover, timeout, duplicate, privacy issue or uncertain charge.</label>
+        <Button type="button" disabled={!verified} onClick={() => void access(outcome)}>
+          {outcome === 'approve' ? 'Confirm Passed' : 'Reviewed — Failed'}
+        </Button>
+        <p>Scoring never saves a transaction. Stop if money, direction, privacy or billing is in doubt.</p>
+      </fieldset>}
+      <Button variant="ghost" type="button" onClick={leave}>Exit without saving</Button>
+      {status && (sent || held) && !stage && !['expired', 'halted'].includes(status.state) &&
+        <Button variant="danger" type="button" onClick={() => void access('stop')}>Stop validation</Button>}
     </>}
   </div>
 }

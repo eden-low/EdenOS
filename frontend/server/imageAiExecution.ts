@@ -1,4 +1,4 @@
-import { ImageAiError, imageRequestOwner, singleReceiptModel, retrySeconds, type DispatchPermit, type ImageAdmission, type ImageAiBudget, type ImageRequestState } from './imageAiBudget'
+import { ImageAiError, imageRequestOwner, singleReceiptModel, retrySeconds, type DispatchPermit, type ImageAdmission, type ImageAiBudget, type ValidationAssessment, type ImageRequestState } from './imageAiBudget'
 import { remainingUntil, type ImageRequestTime } from './imageAiTiming'
 import { imageTokenCounts, safeImageModelVersion, type ImageAiTimingTrace, type ImageTokenCounts } from './imageAiTimingTrace'
 
@@ -210,7 +210,7 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
         controller.abort()
       }
     },
-    async finish(state: 'done' | 'failed', qualityMiss = false): Promise<ImageRequestState | undefined> {
+    async finish(state: 'done' | 'failed', assessment?: ValidationAssessment): Promise<ImageRequestState | undefined> {
       closed = true
       if (running) throw new ImageAiError('budget-unavailable')
       if (!settlementNeeded) {
@@ -219,7 +219,7 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
       }
       // 只有收到记账事务的确认，才能区分已结束、未发送和未知。超时丢失确认时不猜测。
       if (trace) trace.settlementState = 'unconfirmed'
-      await until(budget.finish(owner, state, { latestAttempt, confirmedAttempt: permit?.attempt ?? 0, outcome, admission: input, ...(qualityMiss ? { qualityMiss: true } : {}) }),
+      await until(budget.finish(owner, state, { latestAttempt, confirmedAttempt: permit?.attempt ?? 0, outcome, admission: input, ...(assessment ? { assessment } : {}) }),
         time.deadline('response'))
       const result = outcome === 'unsent' ? 'not-sent' : outcome
       if (trace) trace.settlementState = result

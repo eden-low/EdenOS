@@ -2,7 +2,7 @@ import { staging } from './imageAiBuildFeatures'
 import { randomUUID } from 'node:crypto'
 import { imageAiBuildScope } from './imageAiBuildContext'
 import type { ReceiptExtractionInput, ReceiptExtractionResult } from './receiptExtraction'
-import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ImageRequestState, type ImageScope } from './imageAiBudget'
+import { digest, ImageAiError, type ImageAiBudget, type ImageOperation, type ValidationAssessment, type ImageRequestState, type ImageScope } from './imageAiBudget'
 import { createImageExecution, imageAiErrorType, until, type ImageExecution } from './imageAiExecution'
 import type { ImageIdentity } from './imageAiRuntime'
 import type { ImageRequestTime } from './imageAiTiming'
@@ -42,7 +42,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
     const entered = performance.now()
     let execution: ReturnType<typeof createImageExecution> | undefined
     let requestState: ImageRequestState | undefined
-    let qualityMiss = false
+    let assessment: ValidationAssessment | undefined
     let stage = 'auth', outcome: 'done' | 'failed' = 'failed'
     async function work() {
       const result = await (async () => {
@@ -93,7 +93,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
           ...(dependencies.singleReceipt ? { singleReceipt: true } : {}),
           ...sample?.admission }, requestTime, trace)
         const result = await dependencies.extract({ image: bytes, mimeType }, execution)
-        if (sample) qualityMiss = sample.assess(result, trace)
+        if (sample) assessment = sample.assess(result, trace)
         if (trace) trace.requestMs.extractionEnd = trace.elapsedMs()
         outcome = 'done'
         // The proof is returned only if the settlement and HTTP deadline below both succeed.
@@ -105,7 +105,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         stage = 'settlement'
         try {
           if (trace) trace.requestMs.settlementStart = trace.elapsedMs()
-          requestState = await execution.finish(outcome, qualityMiss)
+          requestState = await execution.finish(outcome, assessment)
           if (trace) trace.requestMs.settlementEnd = trace.elapsedMs()
         }
         catch { throw new ImageAiError('budget-unavailable') }

@@ -1,11 +1,13 @@
 import { currencyCodes, detectCurrency } from '../src/domain/currencyConversion'
 import { parseRinggitToSen } from '../src/lib/format'
+import { misplacedMoney, nonPrincipalContext, standaloneMoney, successLabel, walletContext, withoutBalanceMethod } from './walletEvidence'
 
 const directions = ['expense', 'income', 'transfer', 'refund', 'top-up', 'repayment', 'reversal', 'unknown'] as const
 const statuses = ['paid', 'pending', 'failed', 'cancelled', 'unknown'] as const
 const services = ['GrabFood', 'GrabCar', 'GrabMart', 'Apple Services', 'Merchant payment', 'Retail', 'Unknown'] as const
 const platforms = ['Grab', 'TNG', 'ShopeePay', 'DuitNow', 'Apple', 'Unknown'] as const
 const evidenceTypes = ['matched', 'review', 'missing', 'conflict', 'unsafe'] as const
+export type BlankIssue = 'amount-withheld' | 'insufficient-evidence' | 'no-review'
 export interface ReceiptDecision {
   direction: typeof directions[number]
   status: typeof statuses[number]
@@ -17,10 +19,10 @@ export interface ReceiptDecision {
 
 const events: [ReceiptDecision['direction'], RegExp][] = [
   ['reversal', /\b(?:revers(?:al|ed)|chargeback)\b|冲正|沖正|撤销|撤銷/iu],
-  ['refund', /\b(?:refund(?:ed|s)?|money back|bayaran balik)\b|退款|退费|退費|退货|退貨|退回款项|退回款項|款項退回|款项退回/iu],
+  ['refund', /\b(?:refund(?:ed|s)?|money back|bayaran balik|pemulangan wang)\b|退款|退费|退費|退货|退貨|退回款项|退回款項|款項退回|款项退回/iu],
   ['repayment', /\b(?:repay(?:ment|ments|ing)?|loan payment|bill settlement|instal+ment payment)\b|还款|還款/iu],
   ['top-up', /\b(?:top[\s-]?up|reload|recharge|tambah nilai)\b|充值|储值|儲值/iu],
-  ['transfer', /\b(?:transfer(?:red|s)?|sent to|received from|pindahan|remittance)\b|[转轉][账帳帐]|汇款|匯款|转入|轉入|转出|轉出/iu],
+  ['transfer', /\b(?:transfer(?:red|s)?|sent to|received from|pindahan|pemindahan|remittance)\b|[转轉][账帳帐]|汇款|匯款|转入|轉入|转出|轉出/iu],
   ['income', /\b(?:income|salary|received|credited|cashback|payout|deposit)\b|收入|已收款|入账|入賬/iu],
 ]
 
@@ -28,8 +30,8 @@ export function paymentRisks(text: string) {
   const normalized = text.normalize('NFKC').replace(/[\t ]+/gu, ' ').replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, '')
   const status: ReceiptDecision['status'] =
     /\b(?:cancel(?:led|ed)?|void(?:ed)?|dibatalkan)\b|取消|作废|作廢/iu.test(normalized) ? 'cancelled' :
-    /\b(?:fail(?:ed|ure)?|declined|unsuccessful|rejected|gagal|not (?:yet )?successful|tidak berjaya)\b|失败|失敗|拒绝|拒絕/iu.test(normalized) ? 'failed' :
-    /\b(?:pending|processing|in progress|incomplete|unsettled|unpaid|not (?:yet )?(?:paid|charged|completed?|confirmed|settled|processed|debited|deducted)|payment required|awaiting|outstanding|due|draft|pre[\s-]?auth(?:orization)?|belum (?:di)?bayar|belum selesai)\b|未(?:完成|成功|实际|實際)?(?:支付|付款|扣款|实付|實付)|(?:支付|付款|交易)(?:尚|仍)?未(?:完成|成功|确认|確認|结算|結算)|等待(?:付款|支付)|待处理|待處理|暂未扣|暫未扣|待结算|待結算|待扣款|支付中|付款中|待付|未付|处理中|處理中|待支|待确认|待確認/iu.test(normalized) ? 'pending' :
+    /\b(?:fail(?:ed|ure)?|declined|unsuccessful|rejected|gagal|not (?:yet )?successful|tidak berjaya|not (?:a )?success)\b|失败|失敗|不成功|拒绝|拒絕/iu.test(normalized) ? 'failed' :
+    /\b(?:pending|processing(?! fees?\b)|sedang diproses|menunggu|in progress|incomplete|unsettled|unpaid|not (?:yet )?(?:paid|charged|completed?|confirmed|settled|processed|debited|deducted)|payment required|awaiting|outstanding|due|draft|pre[\s-]?auth(?:orization)?|belum (?:di)?bayar|belum selesai)\b|未成功|未完成|未处理|未處理|未(?:完成|成功|实际|實際)?(?:支付|付款|扣款|实付|實付)|(?:支付|付款|交易)(?:尚|仍)?未(?:完成|成功|确认|確認|结算|結算)|等待(?:付款|支付)|待处理|待處理|暂未扣|暫未扣|待结算|待結算|待扣款|支付中|付款中|待付|未付|处理中|處理中|待支|待确认|待確認/iu.test(normalized) ? 'pending' :
     /\b(?:paid|charged|payment (?:successful|completed|confirmed)|dibayar)\b|实付|實付|实际支付|實際支付|实际付款|實際付款|已支付|已付|支付成功|付款成功/iu.test(normalized) ? 'paid' : 'unknown'
   const hits = events.filter(([, pattern]) => pattern.test(normalized))
   // "Transfer received" still describes a transfer.
@@ -55,8 +57,8 @@ const currencyPattern = new RegExp('(?<![A-Z])(?:' + currencyCodes.join('|') + '
 
 export const platformHeading = /^(?:grab(?:\s*(?:food|car|pay|mart))?|shopee\s*pay|(?:tng|touch\s*['’]?\s*n\s*go)(?:\s*e[\s-]?wallet)?|duit\s*now)$/iu
 
-// 资金流类型只说明方向。只有明确的对应金额标签才允许把数字带入独立审阅。
-const eventAmount = /^(?:(?:duit\s*now |bank )?(?:transfer(?:red)?|refund(?:ed)?|repayment|top[ -]?up|income|reversal)(?: amount)?|amount (?:transferred|refunded|credited|received|sent)|(?:[转轉][账帳帐]|退款|还款|還款|充值|收入|入账|入賬)(?:金额|金額)?)$/iu
+// Explicit event labels and independently corroborated wallet amounts use separate gates.
+const eventAmount = /^(?:(?:duit\s*now |bank )?(?:transfer(?:red)?|refund(?:ed)?|repayment|top[ -]?up|income|reversal)(?: amount)?|jumlah (?:pindahan|bayaran balik)|amount (?:transferred|refunded|credited|received|sent)|(?:[转轉][账帳帐]|退款|还款|還款|充值|收入|入账|入賬)(?:金额|金額)?)$/iu
 const orderContext = /\b(?:order|delivery|delivered|booking|quote|quotation|invoice|checkout|cart|purchase summary|payment details?)\b|订单|訂單|送达|送達|已配送|预订|預訂|支付详情|支付詳情/iu
 const mixedLabel = /^(?:(?:grand total|total(?: paid)?|paid|amount paid|final amount) (?:实付|實付|已支付|已付|合计|合計|总计|總計|总价|總價)(?:金额|金額)?|(?:实付|實付|已支付|已付|合计|合計|总计|總計|总价|總價)(?:金额|金額)? (?:grand total|total(?: paid)?|paid|amount paid|final amount))$/iu
 
@@ -70,9 +72,14 @@ function competingFinal(context: string, amount: number | null) {
   return false
 }
 
-export function assessReceipt(merchant: string | null, context: string, line: string, amount: number | null, uncertain: boolean) {
+export function assessReceipt(merchant: string | null, context: string, line: string, amount: number | null, uncertain: boolean,
+  quotes?: { transaction: string; status: string; purchase: string; date: string }) {
   const text = line.normalize('NFKC').replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, '').trim()
   context = context.normalize('NFKC')
+  // Date, merchant and status fragments may disclose risks but never prove the event type.
+  const eventText = (quotes ? [quotes.purchase, quotes.transaction] : [context]).join('\n').normalize('NFKC')
+  const statusText = [quotes?.status, eventText].join('\n').normalize('NFKC')
+  context = [context, quotes?.transaction, quotes?.status].filter(Boolean).join('\n').normalize('NFKC')
   const summary = [merchant, context, text].join('\n')
   const risk = paymentRisks(summary)
   if (risk.status === 'paid' && paymentRisks(context + '\n' + text).status !== 'paid') risk.status = 'unknown'
@@ -90,13 +97,21 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const label = text.replace(currencyPattern, ' ').replace(/[\d.,]+/g, ' ').replace(/[:|：\s]+/g, ' ').trim()
   const final = finalLabel.test(label) || mixedLabel.test(label)
   const flowLabel = label.replace(/^[+−-]\s*|\s*[+−-]$/u, '').trim()
-  const flowAmount = risk.direction && risk.direction !== 'unknown' && eventAmount.test(flowLabel) &&
+  const wallet = risk.direction === 'transfer' || risk.direction === 'refund'
+    ? walletContext(eventText, risk.direction, amount) : null
+  const independent = wallet?.anchor && symbols.length === 1 && standaloneMoney(text, symbols[0])
+  const flowAmount = independent || risk.direction && risk.direction !== 'unknown' && eventAmount.test(flowLabel) &&
     (text.match(/[+−-]/gu)?.length ?? 0) <= 1 && !/[+−-]\s*$/u.test(text)
-  const conflictingNumber = !!amount && competingFinal(context, amount)
+  const misplaced = (quotes && misplacedMoney(quotes.date, quotes.status, quotes.transaction)) ||
+    (!wallet && nonPrincipalContext(context))
+  const conflictingNumber = misplaced || wallet?.conflict || (!!amount && competingFinal(context, amount))
+  const strongEvent = wallet && (wallet.anchor || (flowAmount && eventAmount.test(flowLabel)))
+  if (strongEvent && risk.status === 'unknown' && successLabel(statusText, quotes?.status)) risk.status = 'paid'
   // Discounts and loyalty counters in separate context can explain a
   // difference, but cannot qualify a total for payment or supply its value.
-  const contextExcluded = excluded.test(context)
-  const reviewableContext = !contextExcluded || !excluded.test(context.replace(
+  const guardedContext = wallet ? wallet.remaining : risk.status === 'paid' ? withoutBalanceMethod(context) : context
+  const contextExcluded = excluded.test(guardedContext)
+  const reviewableContext = !contextExcluded || !excluded.test(guardedContext.replace(
     /\b(?:discount|subtotal|sub total|grab\s*coins?|points?|rewards?)\b|折扣|优惠|優惠|小计|小計|积分|積分/giu, ' '))
   const unsafe = excluded.test(merchant ?? '') || excluded.test(text) || (!flowAmount && /[-−–—+()]/u.test(text)) ||
     /(?:[$€£¥]|\b(?:RM|MYR|USD|SGD)\s*\d)/iu.test(label)
@@ -112,7 +127,16 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const status = risk.status
   const decision: ReceiptDecision = { ...labels, direction, status, evidence }
   if (amount && reviewableContext && (evidence === 'matched' || evidence === 'review')) decision.reviewSen = amount
-  return { decision, currency, digits, modelCurrencyPresent: symbols.length > 0,
+  // A failed quality review needs proof of *absence*, not permission to use
+  // an untrusted number. These predicates cannot contribute money or success.
+  const safeBlank = !decision.reviewSen && !uncertain && !conflictingNumber && !inconsistentCurrency &&
+    (!numbers.length || exact) && !excluded.test(text) && !nonPrincipalContext(text) && !excluded.test(merchant ?? '')
+  const withheld = safeBlank && evidence === 'unsafe' && !!symbols[0] && exact && !contextExcluded &&
+    !/[+−-].*[+−-]|[()]/u.test(text) && !/cashback|loyalty|rebate|返[现現]/iu.test(text)
+  const blankIssue: BlankIssue | undefined = withheld ? 'amount-withheld' :
+    safeBlank && amount && evidence === 'missing' ? 'insufficient-evidence' :
+    safeBlank && exact && final && evidence === 'review' ? 'no-review' : undefined
+  return { decision, currency, digits, blankIssue, modelCurrencyPresent: symbols.length > 0,
     currencyConflict: inconsistentCurrency || symbols.length > 1,
     directionConflict: risk.direction === 'unknown',
     finalAmountEvidencePresent: final && exact && !unsafe,

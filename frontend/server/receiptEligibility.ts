@@ -1,5 +1,5 @@
 import { validationGrant } from './validationBuild'
-import type { ValidationStatus } from '../shared/validationWindow'
+import { reviewDetails, type ValidationStatus } from '../shared/validationWindow'
 import type { createImageAiRuntime } from './imageAiRuntime'
 import { until } from './imageAiExecution'
 import { ReceiptTrialUsedError } from './imageAiBudget'
@@ -29,12 +29,20 @@ export function createReceiptEligibility(runtime: Access) {
       if (!identity?.google) return reply(false, 403)
       if (validating && validationGrant !== null) {
         if (sample !== null || !runtime.validation) return reply(false, 403)
-        const action = request.method === 'GET' ? 'status' : request.headers.get('X-EdenOS-Validation')
-        if (action !== 'status' && action !== 'open' && action !== 'approve' && action !== 'review-failed' && action !== 'stop') return reply(false, 400)
-        const body = action === 'approve' || action === 'review-failed' ? await until(request.text(), end) : ''
-        if (action === 'review-failed' && !/^quality-miss-confirmed:[a-f0-9]{64}$/.test(body)) return reply(false, 400)
-        const proof = action === 'review-failed' ? body.slice('quality-miss-confirmed:'.length) : body || undefined
-        if (action === 'approve' && !/^[a-f0-9-]{36}$/.test(proof ?? '')) return reply(false, 400)
+        const header = request.headers.get('X-EdenOS-Validation')
+        const detail = reviewDetails.find(value => value === header)
+        const action = request.method === 'GET' ? 'status' : detail ?? header
+        if (action !== 'status' && action !== 'open' && action !== 'approve' && action !== 'review-failed' && action !== 'review-withheld' && action !== 'stop' &&
+          action !== 'review-merchant' && action !== 'review-category' && action !== 'review-date') return reply(false, 400)
+        const prefix = action === 'review-failed' ? 'quality-miss-confirmed:' :
+          action === 'review-withheld' ? 'withheld-checked:' : undefined
+        // A legacy "finish without saving" request must never count as explicit approval.
+        const intent = prefix ?? (action === 'approve' ? 'confirm-passed:' : action === detail ? action + ':' : undefined)
+        const body = intent ? await until(request.text(), end) : ''
+        const proof = intent && body.startsWith(intent) ? body.slice(intent.length) : undefined
+        if (intent && (!proof || !(prefix ? /^[a-f0-9]{64}$/ : /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/).test(proof))) {
+          return reply(false, 400)
+        }
         const validation = await until(runtime.validation(identity.uid, validationGrant, action, proof), end)
         // An eligible account can view the panel even while further sends are blocked.
         return reply(true, 200, { validation })
