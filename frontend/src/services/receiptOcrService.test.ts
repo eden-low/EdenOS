@@ -19,8 +19,8 @@ beforeEach(() => {
 describe('receipt OCR browser boundary', () => {
   it('sends a Firebase ID token and image to the same-origin endpoint', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
-      JSON.stringify({ merchant: 'SHOP', amountSen: 123, receiptDate: null, category: 'shopping',
-        amountIssue: null, fallbackUsed: false }), { status: 200 },
+      JSON.stringify({ merchant: 'SHOP', currency: 'MYR', amountSen: 123, receiptDate: null, category: 'shopping',
+        decision: { direction: 'expense', status: 'paid', platform: 'Unknown', service: 'Retail', evidence: 'matched', reviewSen: 123 }, amountIssue: null, fallbackUsed: false }), { status: 200 },
     ))
     const result = await readReceiptImage(new Blob(['image'], { type: 'image/png' }))
     expect(result).toMatchObject({ title: 'SHOP', amountSen: 123, category: 'shopping' })

@@ -20,7 +20,7 @@ export const imageAiCodes = Object.keys(imageAiMessages) as ImageAiCode[]
 const requestKeys = new WeakMap<Blob, Map<string, string>>()
 const requestStates = ['not-sent', 'ended', 'running', 'unknown', 'retired'] as const
 export type ImageAiRequestState = typeof requestStates[number]
-export type ImageAiRequestMode = 'retry' | 'new'
+export type ImageAiRequestMode = 'retry' | 'new' | { validationIndex: number }
 export interface ImageAiResponse {
   ok: boolean; status: number; value: unknown
   retryAfter?: number; requestState?: ImageAiRequestState
@@ -65,7 +65,10 @@ export async function requestImageAi(operation: string, image: Blob,
   user: { uid: string; getIdToken(): Promise<string> }, parentSignal?: AbortSignal,
   mode: ImageAiRequestMode = 'retry', observe?: ObserveCloud): Promise<ImageAiResponse> {
   if (!user.uid) throw new Error('Missing image request identity')
-  if (stagingBuildInfo) {
+  const validation = typeof mode === 'object'
+  if (validation && (!stagingBuildInfo || operation !== 'receipt-ocr' || !Number.isInteger(mode.validationIndex) ||
+    mode.validationIndex < 0 || mode.validationIndex >= 8)) throw Error('Unavailable')
+  if (stagingBuildInfo && !validation) {
     const denied = { ok: false, status: 403, value: { code: 'ai-forbidden' } }
     if (operation !== 'receipt-ocr' || !globalThis.crypto?.subtle) return denied
     const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await image.arrayBuffer()))
@@ -95,10 +98,11 @@ export async function requestImageAi(operation: string, image: Blob,
       if (controller.signal.aborted) throw new DOMException('Image request interrupted', 'AbortError')
       const body = new FormData(); body.append('image', image, operation)
       // Calling fetch alone does not prove that any bytes reached the server.
-      if (stagingBuildInfo && operation === 'receipt-ocr') observe?.({ sent: null })
+      if (operation === 'receipt-ocr') observe?.({ sent: null })
       const response = await fetch(`/.netlify/functions/${operation}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
-          ...(stagingBuildInfo ? trialHeaders() : {}) },
+          ...(stagingBuildInfo ? trialHeaders() : {}),
+          ...(validation ? { [receiptTrialHeader]: 'phase446-' + mode.validationIndex, 'X-EdenOS-Consent': 'redacted-single-upload' } : {}) },
         body, cache: 'no-store', redirect: 'error', signal: controller.signal,
       })
       if (stagingBuildInfo && operation === 'receipt-ocr' && !controller.signal.aborted) observe?.(receiptResponseEvidence(response))

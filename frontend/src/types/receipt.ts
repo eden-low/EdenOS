@@ -1,6 +1,9 @@
+import type { ReceiptDecision } from '../../shared/receiptDecision'
 import type { ExpenseCategory } from './records'
 
 export interface ReceiptExtractionResponse {
+  validationProof?: string
+  decision?: ReceiptDecision
   currency?: string
   originalAmount?: string
   merchant: string | null
@@ -12,6 +15,8 @@ export interface ReceiptExtractionResponse {
 }
 
 export interface ReceiptCandidate {
+  validationProof?: string
+  decision?: ReceiptDecision
   currency?: string
   originalAmount?: string
   title: string

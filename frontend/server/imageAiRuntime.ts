@@ -1,8 +1,9 @@
+import type { ValidationAction } from '../shared/validationWindow'
 import { cert, getApps, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
 import { imageAiBuildScope } from './imageAiBuildContext'
-import { checkImageAccess, createImageAiBudget, ImageAiError } from './imageAiBudget'
+import { validationAccess, checkImageAccess, createImageAiBudget, ImageAiError } from './imageAiBudget'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
 import { inspectImageAiAdmin } from './imageAiAdminDiagnostics'
 
@@ -39,6 +40,10 @@ export function createImageAiRuntime(env: NodeJS.ProcessEnv = process.env) {
     async checkAccess(uid: string) {
       if (!configured() || !scope) throw new ImageAiError('ai-disabled')
       await checkImageAccess(createFirestoreImageAiStore(getFirestore(app())), scope, uid)
+    },
+    async validation(uid: string, grant: number, action: ValidationAction, proof?: string) {
+      if (!configured() || scope !== 'staging') throw new ImageAiError('ai-disabled')
+      return validationAccess(createFirestoreImageAiStore(getFirestore(app())), scope, uid, grant, action, proof)
     },
     getBudget() {
       if (!configured() || !scope) throw new ImageAiError('ai-disabled')

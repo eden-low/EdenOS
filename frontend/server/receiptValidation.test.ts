@@ -1,0 +1,159 @@
+// @vitest-environment node
+import { randomUUID } from 'node:crypto'
+import { afterEach, expect, it, vi } from 'vitest'
+import { validationMs } from '../shared/validationWindow'
+import { imageAiBuildFiles } from '../scripts/prepareCosmosDiagnostics'
+import { createImageAiBudget, digest, guardPath, imageRequestOwner, receiptTrialModel, validationAccess } from './imageAiBudget'
+import { createReceiptOcrHandler } from './receiptOcrHandler'
+import { createReceiptEligibility } from './receiptEligibility'
+import { createImageRequestTime } from './imageAiTiming'
+import { createImageAiTimingTrace } from './imageAiTimingTrace'
+import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
+
+const grant = vi.hoisted(() => Date.now() - 10000)
+vi.mock('./validationBuild', () => ({ validationGrant: grant }))
+vi.mock('./imageAiBuildContext', () => ({ imageAiBuildScope: 'staging', imageAiReceiptTrialStart: null }))
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+function setup() {
+  const store = new MemoryGuardStore(), policy = testImagePolicy()
+  policy.scopes.staging.allowedUids = ['alice']
+  store.docs.set(guardPath('policy'), { ...policy })
+  const budget = createImageAiBudget(store)
+  const access = (action: 'status' | 'open' | 'approve' | 'stop', proof?: string) =>
+    validationAccess(store, 'staging', 'alice', grant, action, proof)
+  const send = async (index: number, image = String(index), key = store.now + '.' + randomUUID()) => {
+    const proof = randomUUID()
+    const input = { uid: 'alice', scope: 'staging' as const, operation: 'receipt-ocr' as const, key,
+      bodyHash: digest(image), receiptTrial: true as const, validation: { grant, index, proofHash: digest(proof) } }
+    const owner = imageRequestOwner(input)
+    const permit = await budget.admit(input, owner, receiptTrialModel, () => store.now + 20000)
+    const settle = (outcome: 'ended' | 'unknown') => budget.finish(owner, outcome === 'ended' ? 'done' : 'failed',
+      { latestAttempt: 1, confirmedAttempt: 1, outcome, admission: input })
+    return { proof, owner, permit, settle, key }
+  }
+  return { store, policy, access, send, budget }
+}
+
+it('only enables the marked Staging merge and excludes both the old sample and old trial start', () => {
+  const sha = 'a'.repeat(40)
+  const env = { NETLIFY: 'true', BRANCH: 'staging', CONTEXT: 'branch-deploy', COMMIT_REF: sha }
+  const mark = 'EdenOS-Receipt-Validation-446: ' + grant
+  const commit = (line: string) => sha + ' commit 200\ntree ' + sha + '\nparent ' + sha + '\nparent ' + sha + '\n\nMerge\n' + line + '\n'
+  const files = imageAiBuildFiles(env, () => commit(mark + '\nEdenOS-Receipt-A-Trial: ' + grant))
+  expect(files.validation).toContain('= ' + grant)
+  expect(files.context).toContain('imageAiReceiptTrialStart: number | null = null')
+  expect(files.sample).not.toContain('iVBOR')
+  for (const context of ['production', 'deploy-preview']) {
+    expect(imageAiBuildFiles({ ...env, CONTEXT: context }, () => commit(mark)).validation).toContain('= null')
+  }
+  expect(imageAiBuildFiles(env, () => commit(mark + '\n' + mark)).validation).toContain('= null')
+})
+
+it('requires the only listed Google owner, explicit opening and the immutable original window', async () => {
+  const { store, access, policy, send } = setup()
+  await expect(validationAccess(store, 'production', 'alice', grant, 'open')).rejects.toThrow()
+  await expect(validationAccess(store, 'staging', 'bob', grant, 'open')).rejects.toThrow()
+  expect((await access('status')).state).toBe('unopened')
+  expect(store.writes).toBe(0)
+  await expect(send(0)).rejects.toThrow()
+  const first = await access('open')
+  store.now += 60000
+  expect(await access('open')).toEqual(first)
+  store.now = first.expiresAt
+  expect((await access('open')).state).toBe('expired')
+  await expect(send(0)).rejects.toThrow()
+  expect((await validationAccess(store, 'staging', 'alice', store.now, 'status')).state).toBe('expired')
+  policy.scopes.staging.allowedUids.push('bob')
+  store.docs.set(guardPath('policy'), { ...policy })
+  await expect(access('status')).rejects.toThrow()
+})
+
+it('fences 8 ordered sends across keys and devices, verifies completion, daily rollover and the old ledger', async () => {
+  const { store, access, send, budget } = setup()
+  store.now = grant + 5000
+  vi.spyOn(Date, 'now').mockImplementation(() => store.now)
+  const old = guardPath('req_' + digest('staging:phase441:receipt-a'))
+  store.docs.set(old, { state: 'done', started: 1 })
+  const opened = await access('open')
+  expect(opened.expiresAt).toBe(store.now + validationMs)
+  await expect(send(1)).rejects.toThrow()
+  const race = await Promise.allSettled(Array.from({ length: 12 }, () => send(0)))
+  const winners = race.filter(result => result.status === 'fulfilled')
+  expect(winners).toHaveLength(1)
+  const first = winners[0].value
+  await expect(budget.start(first.owner, receiptTrialModel, first.permit)).rejects.toThrow()
+  await expect(access('approve', first.proof)).rejects.toThrow()
+  await first.settle('ended')
+  await expect(send(1)).rejects.toThrow()
+  await expect(access('approve', randomUUID())).rejects.toThrow()
+  await access('approve', first.proof)
+  await expect(send(1, '0')).rejects.toThrow()
+  await expect(send(1, '1', first.key)).rejects.toThrow()
+  for (let i = 1; i < 8; i++) {
+    if (i === 4) {
+      expect((await access('status')).state).toBe('waiting')
+      await expect(send(i)).rejects.toMatchObject({ code: 'ai-quota' })
+      store.now += 86400000
+    }
+    const next = await send(i)
+    await next.settle('ended')
+    await access('approve', next.proof)
+  }
+  expect(await access('status')).toMatchObject({ used: 8, approved: 8, state: 'complete' })
+  await expect(send(0)).rejects.toThrow()
+  await expect(send(8)).rejects.toThrow()
+  expect(store.docs.get(old)).toEqual({ state: 'done', started: 1 })
+})
+
+it('keeps unknown and unreviewed attempts closed after cooldown, stop or re-login', async () => {
+  const { store, access, send } = setup()
+  await access('open')
+  const first = await send(0)
+  await first.settle('unknown')
+  store.now += 400000
+  await expect(access('approve', first.proof)).rejects.toThrow()
+  expect((await access('open')).state).toBe('held')
+  await expect(send(1)).rejects.toThrow()
+  await access('stop')
+  expect((await access('open')).state).toBe('halted')
+})
+
+it('never forwards the management label, category or receipt A diagnostics to the model or logs', async () => {
+  const { store, budget } = setup()
+  const verifyToken = async (token: string) => ({ uid: token === 'other' ? 'bob' : 'alice', google: token !== 'guest' })
+  const status = createReceiptEligibility({ configured: () => true, verifyToken, checkAccess: async () => {},
+    validation: (uid, start, action, proof) => validationAccess(store, 'staging', uid, start, action, proof) })
+  const control = (token: string, action?: string, proof?: string) => status(new Request('https://example.test/', {
+    method: action ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token,
+      ...(action ? { 'X-EdenOS-Validation': action } : {}) }, body: proof }))
+  for (const token of ['guest', 'other']) expect((await control(token, 'open')).status).toBe(403)
+  expect((await control('owner', 'open')).status).toBe(200)
+  const model = vi.fn(async () => ({ merchant: 'Synthetic', amountSen: 123 }))
+  const handler = createReceiptOcrHandler({ verifyToken, isConfigured: () => true, getBudget: () => ({ budget, scope: 'staging' }),
+    extract: (input, execution) => {
+      expect(Object.keys(input).sort()).toEqual(['image', 'mimeType'])
+      return execution.attempt(receiptTrialModel, model)
+    } })
+  const trace = createImageAiTimingTrace(randomUUID())
+  const request = (marker: string, consent: string, uid = 'owner') => {
+    const body = new FormData()
+    body.set('image', new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' }))
+    return handler(new Request('https://example.test/', { method: 'POST', body, headers: { Authorization: 'Bearer ' + uid,
+      'Idempotency-Key': Date.now() + '.' + randomUUID(), 'X-EdenOS-Receipt-Trial': marker, 'X-EdenOS-Consent': consent } }),
+      createImageRequestTime(() => 30000, trace, true), trace)
+  }
+  const consent = 'redacted-single-upload'
+  for (const marker of ['phase441-a', 'phase446-8', 'other']) expect((await request(marker, consent)).status).toBe(403)
+  expect((await request('phase446-0', '')).status).toBe(403)
+  expect((await request('phase446-0', consent, 'guest')).status).toBe(403)
+  expect(model).not.toHaveBeenCalled()
+  const response = await request('phase446-0', consent)
+  expect(response.status).toBe(200)
+  const result = await response.json()
+  expect(model).toHaveBeenCalledOnce()
+  expect(response.headers.get('Cache-Control')).toContain('no-store')
+  expect(JSON.stringify(trace)).not.toMatch(/Synthetic|GrabFood|trialAmountMatch|trialMerchantMatch|trialMyrEvidence/)
+  expect(JSON.stringify([...store.docs])).not.toMatch(/Synthetic|amountSen|GrabFood/)
+  expect((await (await control('owner', 'approve', result.validationProof)).json()).validation.approved).toBe(1)
+})

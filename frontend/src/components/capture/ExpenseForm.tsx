@@ -133,6 +133,10 @@ export function ExpenseForm({
   return (
     <form className={receiptCandidate || initialData?.source === 'photo' ? 'receipt-expense-editor' : undefined} onSubmit={handleSubmit} noValidate>
       {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
+      {receiptCandidate && <p className="text-sm font-semibold text-[var(--text-secondary)]">
+        Expense{receiptCandidate.decision && [receiptCandidate.decision.platform, receiptCandidate.decision.service]
+          .filter(value => value !== 'Unknown').map(value => <span key={value}> · {value}</span>)}
+      </p>}
       <div>
         <label htmlFor="expense-amount" className="form-label">Amount</label>
         <div className="relative">

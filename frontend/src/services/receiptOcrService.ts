@@ -1,3 +1,4 @@
+import { checkCloudFields } from '../ocr/receiptReview'
 import type { ObserveCloud } from '../ocr/receiptRecognition'
 import { imageAiCodes, ImageAiTransportTimeout, requestImageAi, type ImageAiCode, type ImageAiRequestMode, type ImageAiResponse } from './imageAiTransport'
 import { firebaseInitialization } from '../lib/firebase'
@@ -75,13 +76,16 @@ export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?:
   const occurredAt = extracted.receiptDate
     ? combineLocalDateTime(extracted.receiptDate, toLocalTimeInput(new Date()))
     : null
-  return {
+  return checkCloudFields({
+    ...(typeof mode === 'object' && typeof extracted.validationProof === 'string' &&
+      /^[0-9a-f-]{36}$/.test(extracted.validationProof) ? { validationProof: extracted.validationProof } : {}),
+    decision: extracted.decision,
     currency: typeof extracted.currency === 'string' && /^[A-Z]{3}$/.test(extracted.currency) ? extracted.currency : undefined,
     originalAmount: typeof extracted.originalAmount === 'string' && /^\d+(?:\.\d+)?$/.test(extracted.originalAmount) ? extracted.originalAmount : undefined,
-    title: extracted.merchant ?? '',
+    title: extracted.merchant?.trim().slice(0, 80) ?? '',
     category: extracted.category ?? undefined,
     amountSen: extracted.amountSen ?? undefined,
     occurredAt: occurredAt ?? undefined,
     amountIssue: extracted.amountIssue ?? undefined,
-  }
+  })
 }

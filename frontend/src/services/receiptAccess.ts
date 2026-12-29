@@ -1,3 +1,4 @@
+import { validationStates, type ValidationAction, type ValidationStatus } from '../../shared/validationWindow'
 import { firebaseInitialization } from '../lib/firebase'
 import type { ObserveCloud, TrialState } from '../ocr/receiptRecognition'
 import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
@@ -9,10 +10,12 @@ interface ReceiptAccess {
   trial?: TrialState
   expiresAt?: number
   sample?: Blob
+  validation?: ValidationStatus
 }
 
 // No image in the request, no reservation, no reused authorization.
-async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, observe?: ObserveCloud): Promise<ReceiptAccess> {
+async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, observe?: ObserveCloud,
+  action: ValidationAction = 'status', proof?: string): Promise<ReceiptAccess> {
   const denied = { eligible: false }
   if (!uid || !navigator.onLine || signal.aborted || firebaseInitialization.status !== 'ready') return denied
   const auth = firebaseInitialization.services.auth
@@ -26,7 +29,8 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
       const token = await user.getIdToken()
       if (!valid()) return denied
       const response = await fetch('/.netlify/functions/receipt-eligibility', {
-        headers: { Authorization: 'Bearer ' + token, ...(stagingBuildInfo && sample ? { 'X-EdenOS-Sample': receiptTrialName } : {}) },
+        ...(action !== 'status' ? { method: 'POST', body: action === 'approve' ? proof : undefined } : {}),
+        headers: { ...(action !== 'status' ? { 'X-EdenOS-Validation': action } : {}), Authorization: 'Bearer ' + token, ...(stagingBuildInfo && sample ? { 'X-EdenOS-Sample': receiptTrialName } : {}) },
         signal: scope, redirect: 'error', cache: 'no-store',
       })
       const data = await response.json()
@@ -35,6 +39,12 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
         (data.trial === 'expired' || data.trial === 'used') ? data.trial : undefined
       observe?.({ eligibility: true, ...(trial ? { trial } : {}) })
       if (!response.ok || !data.eligible) return { eligible: false, trial }
+      if (!sample && stagingBuildInfo && data.validation) {
+        const { used, approved, state, expiresAt } = data.validation
+        if (!Number.isInteger(used) || used < 0 || used > 8 || !Number.isInteger(approved) || approved < 0 ||
+          approved > used || !validationStates.includes(state) || !Number.isSafeInteger(expiresAt)) return denied
+        return { eligible: true, validation: { used, approved, state, expiresAt } }
+      }
       if (!sample) return { eligible: true }
       if (!stagingBuildInfo || data.trial !== 'ready' || !Number.isSafeInteger(data.expiresAt) ||
         data.expiresAt <= Date.now() || typeof data.sampleBase64 !== 'string' || data.sampleBase64.length !== 51032) return denied
@@ -46,8 +56,18 @@ async function inspectAccess(uid: string, signal: AbortSignal, sample: boolean, 
   } catch { return denied }
 }
 
-export async function checkReceiptAccess(uid: string, signal: AbortSignal, observe?: ObserveCloud) {
-  return (await inspectAccess(uid, signal, false, observe)).eligible
+export async function checkReceiptAccess(uid: string, signal: AbortSignal, observe?: ObserveCloud, index?: number) {
+  const access = await inspectAccess(uid, signal, false, observe)
+  if (index === undefined) return access.eligible
+  const v = access.validation
+  return !!(v && v.state === 'ready' && v.approved === index && v.used === index && Date.now() < v.expiresAt)
+}
+
+export async function receiptValidation(uid: string, signal: AbortSignal, action: ValidationAction, proof?: string) {
+  if (!stagingBuildInfo) throw Error('Unavailable')
+  const { validation } = await inspectAccess(uid, signal, false, undefined, action, proof)
+  if (!validation) throw Error('Check unavailable')
+  return validation
 }
 
 export function loadTrialReceipt(uid: string, signal: AbortSignal) {

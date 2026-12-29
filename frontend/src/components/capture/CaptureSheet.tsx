@@ -470,6 +470,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               recognition={recognition}
               concealed={privacy.concealed}
               receiptCandidate={receiptCandidate}
+              startWithEmptyDate={!receiptCandidate.occurredAt}
               submitLabel={stagingReceipt ? 'Finish test without saving' : 'Review'}
               onSubmit={handleExpenseReview}
               onCancel={() => {

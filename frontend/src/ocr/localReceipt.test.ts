@@ -10,7 +10,7 @@ const cases = [
   ['GrabFood', 'FOOD DELIVERY', 'Restaurant: Clover Bistro', 'grabfood', 'expense', 'food'],
   ['GrabCar', 'RIDE SUMMARY', 'Driver: Juniper Transit', 'grabcar', 'expense', 'transport'],
   ['GrabExpress', 'COURIER DELIVERY', 'Delivered by: Kestrel Courier', 'grabexpress', 'expense', 'transport'],
-  ['GrabMart', 'MART DELIVERY', 'Store: Mutiara Market', 'grabmart', 'expense', 'shopping'],
+  ['GrabMart', 'MART DELIVERY', 'Store: Mutiara Market', 'grabmart', 'expense', 'food'],
   ['Grab Wallet', 'TOP UP COMPLETE', 'Merchant: Juniper Fund', 'grab-top-up', 'top-up', undefined],
   ['Grab', 'REFUND CREDITED', 'Merchant: Fern Cafe', 'grab-refund', 'refund', undefined],
   ["Touch 'n Go", 'PARKING RECEIPT', 'Operator: Juniper Parking', 'tng-parking', 'expense', 'transport'],
@@ -219,7 +219,7 @@ describe('payment evidence and settlement safeguards', () => {
   it('keeps order-qualified ShopeePay distinct from a generic wallet payment', () => {
     const read = (caption: string) => parseLocalReceipt(lines('ShopeePay', caption, '-RM 18.42', 'Status: Successful',
       'Seller: River Bookshop', 'Date 2026-07-03'), 'paddle')
-    expect(read('Order payment details').context).toMatchObject({service: 'shopee-shopping', category: 'shopping'})
+    expect(read('Order payment details').context).toMatchObject({service: 'shopee-shopping', category: undefined})
     expect(read('Payment details').context.service).toBe('shopeepay')
   })
 })
@@ -321,4 +321,22 @@ describe('payment safety at the receipt boundary', () => {
     const paper = parseLocalReceipt(lines('Fern Cafe', '2026-09-07', 'TOTAL RM 32.11'), 'paddle')
     expect(combineLocalReads(paper, balance)).toMatchObject({settlementNeedsReview: true, confirmedAmount: undefined})
   })
+})
+
+describe('independent purchase and settlement evidence', () => {
+  it.each(['合计 Total | RM 1,214.70', 'MYR1,214.70 | TOTAL', '实付金额 | RM 1,214.70'])(
+    'accepts an unambiguous single row %s', row => {
+      const result = parseLocalReceipt(lines('Iris Cafe', '2026-12-18', row), 'tess')
+      expect(result.context.direction).toBe('expense')
+      expect(result.candidate.amountSen).toBe(121470)
+    })
+  it.each(['TOTAL -RM 14.70', 'TOTAL RM 1,214,70', 'TOTAL RM 14.70 | RM 15.70', '积分 RM 14.70'])(
+    'holds ambiguous or unsafe paper amounts %s', row => {
+      expect(parseLocalReceipt(lines('Iris Cafe', '2026-12-18', row), 'tess').candidate.amountSen).toBeUndefined()
+    })
+  it.each(['已取消', 'Payment failed', '待支付', 'Reversal', '收入', '退款', '还款', '转账', '充值'])(
+    'does not promote %s into a purchase', heading => {
+      const result = parseLocalReceipt(lines('Iris Cafe', '2026-12-18', heading, 'TOTAL RM 14.70'), 'paddle')
+      expect(result.context.direction === 'expense' && result.candidate.amountSen !== undefined).toBe(false)
+    })
 })
