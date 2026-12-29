@@ -17,7 +17,7 @@ import { ExpenseRecordDialog } from '../components/records/ExpenseRecordDialog'
 import { Button } from '../components/ui/button'
 import { useLocalReferenceDate } from '../hooks/useLocalReferenceDate'
 import { financeModuleCopy } from '../lib/financeModuleCopy'
-import { usePrivacyLock } from '../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../privacy/useCapturePrivacy'
 import { selectFinanceSummary } from '../selectors/financeSelectors'
 import { useFinancePlanning } from '../state/useFinancePlanning'
 import { useGoalAllocations } from '../state/useGoalAllocations'
@@ -40,7 +40,7 @@ export function ExpensesPage({ onOpenRecords }: { onOpenRecords: () => void }) {
   const { settings } = useUserSettings()
   const planning = useFinancePlanning()
   const referenceDate = useLocalReferenceDate()
-  const privacy = usePrivacyLock()
+  const privacy = useCapturePrivacy()
   const finance = financeModuleCopy()
   const [selectedMonth, setSelectedMonth] = useState(() => new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1, 12))
   const [entryKind, setEntryKind] = useState<EntryKind | null>(null)
@@ -58,13 +58,11 @@ export function ExpensesPage({ onOpenRecords }: { onOpenRecords: () => void }) {
   const selectedIncome = selection?.kind === 'income' ? records.incomes.find((record) => record.id === selection.id) : undefined
 
   function openEntry(kind: EntryKind) {
-    if (privacy.locked) privacy.requestUnlock()
-    else setEntryKind(kind)
+    privacy.enter(() => setEntryKind(kind))
   }
 
   function openBatchImport() {
-    if (privacy.locked) privacy.requestUnlock()
-    else setBatchImportOpen(true)
+    privacy.enter(() => setBatchImportOpen(true))
   }
 
   return <Page>
@@ -95,7 +93,7 @@ export function ExpensesPage({ onOpenRecords }: { onOpenRecords: () => void }) {
     </div>
 
     <div className="finance-details mt-4 grid min-w-0 gap-4 md:grid-cols-2">
-      <RecentTransactionsCard transactions={summary.transactions} monthLabel={summary.monthLabel} onSelect={(transaction) => setSelection({ kind: transaction.direction, id: transaction.id })} onViewAll={onOpenRecords} />
+      <RecentTransactionsCard transactions={summary.transactions} monthLabel={summary.monthLabel} onSelect={(transaction) => privacy.enter(() => setSelection({ kind: transaction.direction, id: transaction.id }))} onViewAll={onOpenRecords} />
       <div className="finance-story"><MonthStory summary={summary} /></div>
     </div>
 

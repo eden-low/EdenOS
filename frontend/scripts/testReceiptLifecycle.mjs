@@ -15,6 +15,7 @@ const frontend = fileURLToPath(new URL('..', import.meta.url))
 const baseline = process.argv.includes('--baseline')
 const staging = process.argv.includes('--staging')
 const validation = process.argv.includes('--validation')
+const privacyOnly = process.argv.includes('--privacy')
 const uxOnly = process.argv.includes('--ux-only')
 const traceThreshold = process.argv.includes('--trace-threshold')
 assert(!baseline || !uxOnly)
@@ -244,10 +245,8 @@ async function restart(device, stage) {
   await session.click('#capture')
   await wait('document.querySelector(\'[aria-label="Expense Receipt"]\')', 'open fresh capture after restart')
   await session.click('[aria-label="Expense Receipt"]')
-  await wait('lab.inspect().unlockAction', 'locked receipt after restart')
-  const locked = await inspect()
-  await button('Unlock financial values')
   await wait('document.querySelector("#privacy-unlock-pin")', 'unlock restarted fixture')
+  const locked = await inspect()
   await evaluate('lab.fillPin()')
   await button('Unlock')
   await wait('!lab.locked && document.querySelector("#receipt-file")', 'empty fresh receipt picker')
@@ -648,6 +647,81 @@ async function routing(device, kind) {
   console.log(id, failed.length ? failed.join(',') : 'ok')
 }
 
+async function lockedEntries(device) {
+  const pin = 'document.querySelector("#privacy-unlock-pin")'
+  const controls = 'document.querySelector("#expense-amount,#expense-text,#receipt-file")'
+  const menu = 'document.querySelector(\'[aria-label="Expense Receipt"]\')'
+  const choose = kind => session.click('[aria-label="Expense ' + kind + '"]')
+  const start = async (finance = false) => {
+    await session.navigate(origin + '/?' + (mobile(device) ? 'standalone' : 'desktop') + (finance ? '&finance' : ''))
+    await wait('window.lab?.enable && document.querySelector("#capture")', 'capture ready')
+    await evaluate('lab.enable()')
+    await wait('lab.enabled && !lab.locked', 'PIN set')
+    await evaluate('lab.audit(); lab.lock()')
+    await wait('lab.locked', 'locked')
+    await session.click('#capture')
+    await wait(finance ? pin : menu, 'entry point')
+  }
+  const unlock = async () => {
+    await evaluate('lab.fillPin()')
+    await button('Unlock')
+    await wait('!lab.locked && !' + pin, 'PIN success')
+  }
+  const passed = async name => {
+    const { counts } = await inspect()
+    assert(!counts.sends && !counts.records && !counts.external && !counts.local)
+    results.push({ id: device + '-' + name, counts, failed: [] })
+    console.log(device, name, 'ok')
+  }
+  for (const [kind, id] of [['Manual', 'expense-amount'], ['Text', 'expense-text'], ['Receipt', 'receipt-file']]) {
+    await start()
+    await choose(kind)
+    await wait(pin, 'PIN before ' + kind)
+    assert(await evaluate('!' + controls))
+    await evaluate('lab.fillPin(true)')
+    await button('Unlock')
+    await wait(visibleText('That PIN is incorrect.'), 'wrong PIN')
+    assert(await evaluate('lab.locked && !' + controls))
+    await evaluate('document.querySelector("#privacy-unlock-pin").closest("[role=dialog]").querySelector("button[aria-label]").click()')
+    await wait('!' + pin + ' && ' + menu, 'cancel navigation')
+    assert(await evaluate('lab.locked && !' + controls))
+    await choose(kind)
+    await wait(pin, 'retry unlock')
+    await unlock()
+    await wait('document.getElementById("' + id + '")', 'resume ' + kind)
+    if (kind === 'Manual') {
+      await evaluate('lab.changeAmount()')
+      await wait('document.querySelector("#expense-amount").value === "19.87"', 'edited')
+      await evaluate('lab.event("hidden")')
+      await wait('!' + controls, 'draft concealed')
+      await evaluate('lab.event("visible",lab.threshold+1)')
+      await wait('lab.locked && !' + controls, 'timeout')
+      await button('Unlock financial values')
+      await wait(pin, 'restore PIN')
+      await unlock()
+      await wait('document.querySelector("#expense-amount")?.value === "19.87"', 'restored in memory')
+    }
+    await passed(kind)
+  }
+  await start()
+  await session.click('[aria-label="Exercise Manual"]')
+  await wait('lab.locked && document.querySelector("#exercise-activity") && !' + pin, 'exercise independent')
+  await passed('exercise')
+  await start(true)
+  assert(await evaluate('!' + menu))
+  await unlock()
+  await wait(menu, 'finance capture resumed')
+  await passed('finance')
+  await start()
+  await choose('Receipt')
+  await wait(pin, 'pending entry')
+  await evaluate('lab.switchAccount()')
+  await wait('!' + menu, 'previous sheet removed')
+  await unlock()
+  assert(await evaluate('!' + controls))
+  await passed('account')
+}
+
 export async function runReceiptLifecycle(createDriver = createChromeDriver) {
   try {
     session = await createDriver({ origin, output, reject: () => { blocked++ } })
@@ -655,6 +729,7 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
     for (const device of devices) {
       const [width, height] = { compact: [320, 690], standalone: [390, 844], desktop: [1440, 1000] }[device]
       await session.viewport({ width, height, deviceScaleFactor: 1, mobile: mobile(device) })
+      if (privacyOnly) { await lockedEntries(device); continue }
       if (validation) {
         for (const kind of ['return-first','change-first','lock','exit','account','cancel']) await validationPicker(device, kind)
         for (const kind of ['success','lock','switch','account','timeout','expired','cancel']) await controlled(device, kind)

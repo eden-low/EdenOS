@@ -183,7 +183,7 @@ export function Fixture() {
   }, [account, privacy])
   return <FirebaseAuthContext.Provider value={account}>
     <RecordsContext.Provider value={records}>
-      <CaptureSheet><button id="capture">Capture</button></CaptureSheet>
+      <CaptureSheet requireUnlock={options.has('finance')}><button id="capture">Capture</button></CaptureSheet>
     </RecordsContext.Provider>
   </FirebaseAuthContext.Provider>
 }
@@ -212,9 +212,9 @@ lab.changeAmount = () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(amount, '19.87')
   amount.dispatchEvent(new Event('input', { bubbles: true }))
 }
-lab.fillPin = () => {
+lab.fillPin = (wrong = false) => {
   const input = document.querySelector('#privacy-unlock-pin')
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, pin)
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, wrong ? (pin === '000000' ? '111111' : '000000') : pin)
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 lab.button = label => Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === label)

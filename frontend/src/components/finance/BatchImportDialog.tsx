@@ -16,7 +16,7 @@ import {
 import { expenseCategoryOptions } from '../../domain/expense'
 import { incomeCategoryOptions } from '../../domain/income'
 import { FinancialAmount } from '../privacy/FinancialAmount'
-import { usePrivacyLock } from '../../privacy/usePrivacyLock'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { confirmBatchTransactions, type BatchWriteResult } from '../../services/batchTransactionImport'
 import { useRecords } from '../../state/useRecords'
 import type { BatchTransactionCategory } from '../../domain/batchTransactions'
@@ -63,7 +63,7 @@ export function BatchImportDialog({ open, onClose }: { open: boolean; onClose: (
   const [route] = useReceiptRoute()
   const deviceOnly = Boolean(stagingBuildInfo) || route === 'manual' || route === 'local-only'
   const records = useRecords()
-  const privacy = usePrivacyLock()
+  const privacy = useCapturePrivacy()
   const [stage, setStage] = useState<Stage>('input')
   const [inputMode, setInputMode] = useState<InputMode>('text')
   const [input, setInput] = useState('')
@@ -115,7 +115,7 @@ export function BatchImportDialog({ open, onClose }: { open: boolean; onClose: (
   }
 
   async function confirm() {
-    if (submittingRef.current || invalidCount > 0 || candidates.length === 0 || complete) return
+    if (privacy.concealed || submittingRef.current || invalidCount > 0 || candidates.length === 0 || complete) return
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -138,7 +138,7 @@ export function BatchImportDialog({ open, onClose }: { open: boolean; onClose: (
           <>Paste text or upload one activity screenshot with up to {MAX_BATCH_TRANSACTIONS} rows. Extract Transactions sends the image to Gemini.</>} Review every disposition before anything is saved.
       </DialogDescription>
 
-      {privacy.locked ? <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-6 text-center">
+      {privacy.locked || (privacy.concealed && (stage !== 'input' || inputMode !== 'screenshot')) ? <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-6 text-center">
         <p className="text-sm font-semibold">Financial values are locked</p>
         <p className="mt-1 text-xs text-[var(--text-muted)]">Unlock to continue reviewing this batch.</p>
         <Button className="mt-4" onClick={privacy.requestUnlock}>Unlock financial values</Button>

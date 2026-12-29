@@ -7,6 +7,7 @@ import { Button } from '../ui/button'
 import { InlineError } from '../ui/InlineError'
 
 export function IncomeForm({
+  concealed = false,
   initialData,
   submitLabel,
   onSubmit,
@@ -14,6 +15,7 @@ export function IncomeForm({
   isSubmitting = false,
   submitError = null,
 }: {
+  concealed?: boolean
   initialData?: IncomeData
   submitLabel: string
   onSubmit: (data: IncomeData) => void | Promise<void>
@@ -32,6 +34,7 @@ export function IncomeForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (concealed) return
     const amountSen = parseRinggitToSen(amount)
     const occurredAt = combineLocalDateTime(date, time)
     const nextErrors: Record<string, string> = {}
@@ -50,6 +53,7 @@ export function IncomeForm({
     })
   }
 
+  if (concealed) return null
   return <form onSubmit={handleSubmit} noValidate>
     <div>
       <label htmlFor="income-amount" className="form-label">Amount</label>

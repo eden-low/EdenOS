@@ -1,3 +1,5 @@
+import { FinancialShield } from '../privacy/FinancialShield'
+import { useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { expenseCategoryOptions } from '../../domain/expense'
@@ -9,6 +11,7 @@ import type { FinanceRuleCategory, FinanceRuleDirection, FinanceRuleMatchType } 
 import { Button } from '../ui/button'
 
 export function FinanceRulesPanel() {
+  const privacy = useCapturePrivacy()
   const { expenses, incomes } = useRecords()
   const { rules, status, createRule, setRuleEnabled, deleteRule } = useFinanceRules()
   const [adding, setAdding] = useState(false)
@@ -21,12 +24,17 @@ export function FinanceRulesPanel() {
   const options = direction === 'expense' ? expenseCategoryOptions : incomeCategoryOptions
 
   async function submit(event: FormEvent) {
-    event.preventDefault(); setError('')
+    event.preventDefault()
+    if (privacy.concealed) return
+    setError('')
     if (!pattern.trim()) { setError('Enter a merchant or text pattern.'); return }
     try { await createRule({ direction, matchType, pattern, category, enabled: true }); setPattern(''); setAdding(false) }
     catch { setError('The rule could not be saved.') }
   }
 
+  if (privacy.concealed) return <section className="dashboard-card mt-4 p-5 sm:p-6" aria-label="Finance rules">
+    <FinancialShield />
+  </section>
   return <section className="dashboard-card mt-4 p-5 sm:p-6" aria-labelledby="finance-rules-heading">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="section-label">Organization</p><h2 id="finance-rules-heading" className="mt-1 text-lg font-semibold">Merchant & category rules</h2></div><Button variant="secondary" onClick={() => setAdding((value) => !value)}><Plus size={16} />Add rule</Button></div>
     <p className="mt-2 text-sm text-[var(--text-secondary)]">Rules suggest categories for new candidates. They never rewrite historical transactions.</p>

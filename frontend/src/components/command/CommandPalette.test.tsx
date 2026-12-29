@@ -1,3 +1,4 @@
+import { PrivacyLockContext, unlockedPrivacyLock } from '../../privacy/privacyLockContext'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRecords } from '../../state/useRecords'
@@ -23,6 +24,26 @@ describe('CommandPalette', () => {
     createExercise.mockResolvedValue(undefined)
     financeRuleState.rules = []
     vi.mocked(useRecords).mockReturnValue({ createExpense, createIncome, createExercise } as unknown as ReturnType<typeof useRecords>)
+  })
+
+  it('conceals partial finance commands and suspended reviews, and never saves on unlock', async () => {
+    const view = (locked: boolean) => <PrivacyLockContext.Provider value={{ ...unlockedPrivacyLock, enabled: true, locked }}>
+      <CommandPalette open onClose={vi.fn()} onNavigate={vi.fn()} onAnimeSearch={vi.fn()} />
+    </PrivacyLockContext.Provider>
+    const app = render(view(true))
+    fireEvent.change(screen.getByLabelText('EdenOS command'), { target: { value: 'Add expense RM18' } })
+    expect(screen.queryByDisplayValue(/RM18/)).toBeNull()
+    expect(screen.getByText('Financial details hidden.')).toBeTruthy()
+    app.rerender(view(false))
+    fireEvent.change(screen.getByLabelText('EdenOS command'), { target: { value: 'Add expense RM18 lunch' } })
+    fireEvent.click(screen.getByRole('button', { name: /Review expense/i }))
+    app.rerender(view(true))
+    expect(screen.queryByText('lunch')).toBeNull()
+    expect(screen.queryByText('Confirm expense')).toBeNull()
+    app.rerender(view(false))
+    expect(screen.getByText('Confirm expense')).toBeTruthy()
+    expect(createExpense).not.toHaveBeenCalled()
+    expect(animeRepository.searchTitles).not.toHaveBeenCalled()
   })
 
   it('applies a user rule only to the reviewed candidate', async () => {

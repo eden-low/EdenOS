@@ -3,7 +3,7 @@ import { Button } from '../components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { createPrivacyLockRecord, privacyAutoLockMs, privacyLockStorageKey, privacyRetryDelayMs, readPrivacyLockRecord, verifyPrivacyPin } from './privacyLock'
 import { PrivacyLockContext, type PrivacyLockContextValue } from './privacyLockContext'
-import { observeVisibility } from './captureVisibility'
+import { isBackgrounded, observeVisibility } from './captureVisibility'
 import { useGenesisLaunch } from '../boot/genesisLaunchContext'
 
 function readDevicePin() {
@@ -29,12 +29,22 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
   const hiddenAt = useRef<number | null>(null)
   const pinGeneration = useRef(0)
 
+  // A single navigation intent. Never queue payments, uploads or writes here.
+  const pendingEntry = useRef<((allowed: boolean) => void) | null>(null)
+  const settleEntry = useCallback((allowed: boolean) => {
+    pinGeneration.current += 1
+    const resolve = pendingEntry.current
+    pendingEntry.current = null
+    resolve?.(allowed)
+  }, [])
+  useEffect(() => () => settleEntry(false), [settleEntry])
+
   const unlock = useCallback(async (candidate: string) => {
     launch?.dismiss()
     if (!record || Date.now() < retryAt) return false
     const started = pinGeneration.current
     const valid = await verifyPrivacyPin(candidate, record)
-    if (started !== pinGeneration.current) return false
+    if (started !== pinGeneration.current || isBackgrounded()) return false
     if (valid) { setLocked(false); failures.current = 0; setRetryAt(0); return true }
     failures.current += 1
     const delay = privacyRetryDelayMs(failures.current)
@@ -45,7 +55,7 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     function refreshDevicePin(event: StorageEvent) {
       if (event.key !== null && event.key !== privacyLockStorageKey) return
-      pinGeneration.current += 1
+      settleEntry(false)
       const next = readDevicePin()
       setDevicePin(next)
       setLocked(next.record !== null)
@@ -54,7 +64,7 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
     }
     window.addEventListener('storage', refreshDevicePin)
     return () => window.removeEventListener('storage', refreshDevicePin)
-  }, [])
+  }, [settleEntry])
 
   useEffect(() => observeVisibility(background => {
     if (background) {
@@ -69,7 +79,7 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
     const changed = next.storageVerified !== storageVerified ||
       next.record?.verifier !== record?.verifier || next.record?.salt !== record?.salt
     if (changed || (expired && record)) {
-      pinGeneration.current += 1
+      settleEntry(false)
       if (changed) {
         setDevicePin(next)
         setUnlockOpen(false)
@@ -79,7 +89,7 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
       setPin('')
       setUnlockError('')
     }
-  }), [record, storageVerified])
+  }), [record, storageVerified, settleEntry])
 
   const value = useMemo<PrivacyLockContextValue>(() => ({
     enabled: record !== null || !storageVerified,
@@ -89,39 +99,56 @@ export function PrivacyLockProvider({ children }: { children: ReactNode }) {
     async setup(nextPin) {
       const next = await createPrivacyLockRecord(nextPin)
       localStorage.setItem(privacyLockStorageKey, JSON.stringify(next))
-      pinGeneration.current += 1
+      settleEntry(false)
       setDevicePin({ record: next, storageVerified: true }); setLocked(false); failures.current = 0; setRetryAt(0)
     },
     unlock,
-    lock() { if (record) { pinGeneration.current += 1; launch?.dismiss(); setLocked(true) } },
+    lock() { if (record) { settleEntry(false); launch?.dismiss(); setLocked(true) } },
     async changePin(currentPin, nextPin) {
       if (!record || !(await verifyPrivacyPin(currentPin, record))) return false
       const next = await createPrivacyLockRecord(nextPin)
       localStorage.setItem(privacyLockStorageKey, JSON.stringify(next))
-      pinGeneration.current += 1
+      settleEntry(false)
       setDevicePin({ record: next, storageVerified: true }); setLocked(false); failures.current = 0; setRetryAt(0)
       return true
     },
     async disable(currentPin) {
       if (!record || !(await verifyPrivacyPin(currentPin, record))) return false
       localStorage.removeItem(privacyLockStorageKey)
-      pinGeneration.current += 1
+      settleEntry(false)
       setDevicePin({ record: null, storageVerified: true }); setLocked(false); failures.current = 0; setRetryAt(0)
       return true
     },
-    requestUnlock() { if (!storageVerified || (record && locked)) { launch?.dismiss(); setPin(''); setUnlockError(''); setUnlockOpen(true) } },
-  }), [locked, record, storageVerified, retryAt, unlock, launch])
+    requestUnlock() {
+      if (!storageVerified || (record && locked)) {
+        settleEntry(false)
+        launch?.dismiss(); setPin(''); setUnlockError(''); setUnlockOpen(true)
+      }
+    },
+    requestEntry() {
+      if (storageVerified && (!record || !locked)) return Promise.resolve(true)
+      settleEntry(false)
+      launch?.dismiss(); setPin(''); setUnlockError(''); setUnlockOpen(true)
+      return new Promise<boolean>(resolve => { pendingEntry.current = resolve })
+    },
+  }), [locked, record, storageVerified, retryAt, unlock, launch, settleEntry])
 
   async function submitUnlock(event: FormEvent) {
     event.preventDefault()
     if (Date.now() < retryAt) { setUnlockError('Please wait briefly before trying again.'); return }
-    if (await unlock(pin)) { setUnlockOpen(false); setPin(''); setUnlockError('') }
+    const generation = pinGeneration.current
+    const valid = await unlock(pin)
+    if (generation !== pinGeneration.current) return
+    if (valid) { settleEntry(true); setUnlockOpen(false); setPin(''); setUnlockError('') }
     else setUnlockError('That PIN is incorrect.')
   }
 
   return <PrivacyLockContext.Provider value={value}>
     {children}
-    <Dialog open={unlockOpen} onOpenChange={setUnlockOpen}>
+    <Dialog open={unlockOpen} onOpenChange={open => {
+      if (!open) { settleEntry(false); setPin(''); setUnlockError('') }
+      setUnlockOpen(open)
+    }}>
       <DialogContent aria-describedby="privacy-unlock-description">
         <DialogTitle>Unlock financial values</DialogTitle>
         <DialogDescription id="privacy-unlock-description" className="mt-2 text-sm text-[var(--text-secondary)]">{storageVerified

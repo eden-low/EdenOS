@@ -11,6 +11,7 @@ export interface PrivacyLockContextValue {
   changePin: (currentPin: string, nextPin: string) => Promise<boolean>
   disable: (currentPin: string) => Promise<boolean>
   requestUnlock: () => void
+  requestEntry?: () => Promise<boolean>
 }
 
 export const unlockedPrivacyLock: PrivacyLockContextValue = {

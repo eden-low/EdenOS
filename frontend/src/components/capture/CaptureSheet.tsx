@@ -141,10 +141,13 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
 
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
-      if (requireUnlock && privacy.locked) { privacy.requestUnlock(); return }
-      clearCaptureState()
-      setSuccessMessage(null)
-      setOpen(true)
+      const showMenu = () => {
+        clearCaptureState()
+        setSuccessMessage(null)
+        setOpen(true)
+      }
+      if (requireUnlock) privacy.enter(showMenu)
+      else showMenu()
       return
     }
 
@@ -296,10 +299,10 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
                     type="button"
                     aria-label="Expense Manual"
                     className="capture-method capture-method-expense"
-                    onClick={() => {
+                    onClick={() => privacy.enter(() => {
                       setHasUnsavedFormChanges(false)
                       setStep('expense')
-                    }}
+                    })}
                   >
                     <Keyboard aria-hidden="true" size={20} strokeWidth={1.8} />
                     <span>Manual</span>
@@ -308,10 +311,10 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
                     type="button"
                     aria-label="Expense Text"
                     className="capture-method capture-method-expense"
-                    onClick={() => {
+                    onClick={() => privacy.enter(() => {
                       setHasUnsavedFormChanges(false)
                       setStep('expense-text')
-                    }}
+                    })}
                   >
                     <MessageSquareText aria-hidden="true" size={20} strokeWidth={1.8} />
                     <span>Text</span>
@@ -320,10 +323,10 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
                     type="button"
                     aria-label="Expense Receipt"
                     className="capture-method capture-method-expense"
-                    onClick={() => {
+                    onClick={() => privacy.enter(() => {
                       setHasUnsavedFormChanges(false)
                       setStep('expense-receipt')
-                    }}
+                    })}
                   >
                     <Camera aria-hidden="true" size={20} strokeWidth={1.8} />
                     <span>Receipt</span>
