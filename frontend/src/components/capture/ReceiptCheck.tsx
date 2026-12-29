@@ -56,7 +56,11 @@ export function ReceiptCheck({ fields, concealed, onMoneyChange, onPaid, validat
     {answer === 'unpaid' && <p role="status">{zh ? '你选择了尚未付款，未创建支出。' : 'You marked this unpaid. No expense created.'}</p>}
     {answer === 'paid' && validation && <p role="status">{zh ? '你确认已付款。原始识别评分不变。' : 'Paid according to you. Original score unchanged.'}</p>}
     {validation && <p>Original model result stays separate. Any corrections below are for this session only.</p>}
-    {!ask && decision.evidence === 'review' && decision.reviewSen && <p>Check this total against the final payment. Delivery alone does not confirm payment.</p>}
+    {!ask && decision.evidence === 'unsafe' && decision.reviewSen && <p role="status">
+      {zh ? '金额未经验证，请核对原始凭证。此处不能创建支出。' : 'Unverified amount. Check the original. This cannot create an expense.'}
+    </p>}
+    {!ask && decision.evidence === 'review' && decision.reviewSen && decision.direction === 'expense' &&
+      <p>{zh ? '请核对最终付款金额。配送完成不能证明已付款。' : 'Check this total against the final payment. Delivery alone does not confirm payment.'}</p>}
     {!ask && <p>{decision.evidence === 'conflict' ? 'The evidence conflicts. Check the original amount. ' : ''}
       This check stays in memory. It can’t create an expense. Manual entry starts fresh.</p>}
     <fieldset disabled={ask} className="grid min-w-0 gap-3">

@@ -43,7 +43,11 @@ export function checkCloudFields(fields: ReceiptCandidate, local?: LocalCheck | 
     currencyCodes.some(code => currency === code) && (currency === 'MYR' ? originalAmount === undefined :
       Boolean(originalAmount && parseRinggitToSen(originalAmount) === amountSen))
   if (verified) return { ...fields, diagnostics, decision }
-  const invalidReview = decision.reviewSen != null && (!['matched', 'review'].includes(decision.evidence) ||
+  // Older responses used "unsafe" for a non-expense worksheet total.
+  // Preserve it only as an unverified, non-scoring hint, never as a purchase.
+  const legacyHint = !info && decision.evidence === 'unsafe' && ['refund', 'transfer'].includes(decision.direction) &&
+    !unsafeState(decision.status)
+  const invalidReview = decision.reviewSen != null && ((!legacyHint && !['matched', 'review'].includes(decision.evidence)) ||
     amountSen != null || originalAmount != null || fields.amountIssue !== 'ambiguous' ||
     !currencyCodes.some(code => code === currency) || (risk.direction && risk.direction !== decision.direction))
   if (invalidReview || mismatch || decision.evidence === 'matched' && decision.direction === 'expense') {
