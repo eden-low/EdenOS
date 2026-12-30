@@ -27,7 +27,7 @@ export function checkCloudFields(fields: ReceiptCandidate, local?: LocalCheck | 
   const stateConflict = !!local && (local.settlementUncertain || (decision.status !== 'failed' && decision.status !== 'cancelled' &&
     decision.status !== 'pending' && (unsafeState(local.settlementStatus) || unsafeState(localRisk?.status))))
   // A non-expense worksheet never upgrades a denied or contradictory server amount.
-  const event = decision.direction === 'transfer' || decision.direction === 'refund'
+  const event = decision.direction === 'transfer' || decision.direction === 'refund' || decision.direction === 'cashback'
   const deniedEvent = event && decision.reviewSen != null && info &&
     (info.manualConfirmationRequired || info.amountRejectedReason !==
       (unsafeState(decision.status) ? 'payment-state' : 'direction'))
@@ -52,7 +52,8 @@ export function checkCloudFields(fields: ReceiptCandidate, local?: LocalCheck | 
   // Preserve it only as an unverified, non-scoring hint, never as a purchase.
   const legacyHint = !info && decision.evidence === 'unsafe' && ['refund', 'transfer'].includes(decision.direction) &&
     !unsafeState(decision.status)
-  const invalidReview = decision.reviewSen != null && ((!legacyHint && !['matched', 'review'].includes(decision.evidence)) ||
+  const invalidReview = decision.reviewSen != null && ((decision.direction === 'cashback' && (!info || currency !== 'MYR' || decision.evidence !== 'review')) ||
+    (!legacyHint && !['matched', 'review'].includes(decision.evidence)) ||
     amountSen != null || originalAmount != null || fields.amountIssue !== 'ambiguous' ||
     !currencyCodes.some(code => code === currency) || (risk.direction && risk.direction !== decision.direction))
   if (invalidReview || mismatch || decision.evidence === 'matched' && decision.direction === 'expense') {

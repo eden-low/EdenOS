@@ -51,7 +51,7 @@ export function takeoverLabel(reason: TakeoverReason) {
 }
 
 // Only retain bounded, presentation-safe observations from our own response headers.
-export function receiptResponseEvidence(response: Response): CloudObservation {
+export function receiptResponseEvidence(response: Response, complete = false): CloudObservation {
   const admission = response.headers.get('X-EdenOS-Admission')
   const id = response.headers.get('X-EdenOS-Correlation')
   return {
@@ -59,6 +59,6 @@ export function receiptResponseEvidence(response: Response): CloudObservation {
     ...(response.status >= 100 && response.status <= 599 ? { http: response.status } : {}),
     ...(admission === 'accepted' ? { admission: 'Accepted' } : admission === 'rejected' ? { admission: 'Rejected' } : {}),
     ...(id && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
-      ? { correlation: id.slice(0, 8) } : {}),
+      ? { correlation: complete ? id : id.slice(0, 8) } : {}),
   }
 }

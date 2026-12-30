@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { readReceiptDiagnostics } from '../shared/receiptDiagnostics'
 import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName, receiptTrialEnd } from '../shared/receiptTrial'
-import { validationGrant } from './validationBuild'
+import { diagnosticGrant, validationGrant } from './validationBuild'
+import { samples, type DiagnosticAction } from '../shared/diagnosticValidation'
+import { diagnosticAccess } from './diagnosticCampaign'
+import { scoreDiagnostic } from './diagnosticWorksheet'
+export { diagnosticRequest, diagnosticPath, isDiagnosticRequest, claimDiagnostic, settleDiagnostic } from './diagnosticCampaign'
+export { recordAmount, takeAmount } from './diagnosticWorksheet'
 import { imageAiReceiptTrialStart } from './imageAiBuildContext'
 import type { App } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
 import type { ValidationAction } from '../shared/validationWindow'
 import { digest, guardPath, validationAccess, ImageAiError, type ImageOperation, type ImageScope } from './imageAiBudget'
-import { blankIssueFor, type ReceiptExtractionResult } from './receiptExtraction'
+import { blankIssueFor, takeValidationAmount, type ReceiptExtractionResult } from './receiptExtraction'
 import { ordinaryExpense } from '../shared/receiptDecision'
 import type { ValidationAssessment } from './imageAiBudget'
 import type { ImageAiTimingTrace } from './imageAiTimingTrace'
@@ -17,6 +22,10 @@ export { validationRequest, claimSample, isValidationRequest } from './imageAiBu
 
 export function siteOperations(scope: ImageScope | null, configured: () => boolean, app: () => App, account: DeclaredImageAccount | null) {
   return {
+    async diagnostic(uid: string, grant: string, action: DiagnosticAction | 'status') {
+      if (!configured() || scope !== 'staging' || !diagnosticGrant || grant !== diagnosticGrant) throw new ImageAiError('ai-disabled')
+      return diagnosticAccess(createFirestoreImageAiStore(getFirestore(app())), scope, uid, grant, action)
+    },
     async validation(uid: string, grant: number, action: ValidationAction, proof?: string) {
       if (!configured() || scope !== 'staging') throw new ImageAiError('ai-disabled')
       return validationAccess(createFirestoreImageAiStore(getFirestore(app())), scope, uid, grant, action, proof)
@@ -45,23 +54,46 @@ export const campaignDocument = () => guardPath('receipt_validation_446')
 export function openSample(request: Request, operation: ImageOperation) {
   if (operation !== 'receipt-ocr') return
   const marker = request.headers.get(receiptTrialHeader)
+  if (diagnosticGrant) {
+    const index = /^phase4413-([0-4])$/.exec(marker ?? '')?.[1]
+    const sample = samples.find(name => name === request.headers.get('X-EdenOS-Sample-Type'))
+    if (index === undefined || !sample || request.headers.get('X-EdenOS-Consent') !== 'redacted-single-upload' ||
+        request.headers.get('X-EdenOS-Amount-View') !== 'session-only' ||
+        request.headers.has('X-EdenOS-Validation') || request.headers.has('X-EdenOS-Sample')) return
+    const proof = randomUUID()
+    const diagnostic = { index: Number(index), grant: diagnosticGrant, proofHash: digest(proof), sample }
+    return {
+      admission: { receiptTrial: true as const, diagnostic },
+      accepts: (mime: string, length: number, hash: string) => !matchesTrialReceipt(mime, length, hash),
+      assess: (result: unknown, trace?: ImageAiTimingTrace) => scoreDiagnostic(result, sample, trace),
+      response: <T>(result: T, trace?: ImageAiTimingTrace) => ({
+        ...result, validationProof: proof, validationAmount: takeValidationAmount(result),
+        actualModel: trace?.attempts[0]?.modelVersion,
+      }),
+    }
+  }
   if (validationGrant !== null) {
     const index = /^phase446-([0-7])$/.exec(marker ?? '')?.[1]
     if (index === undefined || request.headers.get('X-EdenOS-Consent') !== 'redacted-single-upload') return
     const proof = randomUUID()
-    return sampleEnvelope(proof, { index: Number(index), grant: validationGrant, proofHash: digest(proof) })
+    return sampleEnvelope(proof, { index: Number(index), grant: validationGrant, proofHash: digest(proof),
+      ...(request.headers.get('X-EdenOS-Amount-View') === 'session-only' ? { inspectAmounts: true } : {}) })
   }
   const until = receiptTrialEnd(imageAiReceiptTrialStart)
   return marker === receiptTrialName && until ? sampleEnvelope(null, until) : undefined
 }
 
-function sampleEnvelope(proof: string | null, binding: number | { index: number; grant: number; proofHash: string }) {
+function sampleEnvelope(proof: string | null, binding: number | { index: number; grant: number; proofHash: string; inspectAmounts?: true }) {
   const validating = typeof binding !== 'number'
   return {
     admission: { receiptTrial: true as const, ...(validating ? { validation: binding } : { receiptTrialUntilMs: binding }) },
     accepts: (mime: string, length: number, hash: string) => matchesTrialReceipt(mime, length, hash) !== validating,
     assess: (result: unknown, trace?: ImageAiTimingTrace) => scoreSample(result, validating ? binding.index : undefined, trace),
-    response: <T>(result: T) => proof ? { ...result, validationProof: proof } : result,
+    response: <T>(result: T) => {
+      if (!proof) return result
+      const diagnostic = validating && binding.inspectAmounts ? takeValidationAmount(result) : undefined
+      return { ...result, validationProof: proof, ...(diagnostic ? { validationAmount: diagnostic } : {}) }
+    },
   }
 }
 

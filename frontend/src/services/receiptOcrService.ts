@@ -2,6 +2,7 @@ import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
 import { readReceiptDiagnostics } from '../../shared/receiptDiagnostics'
 import { checkCloudFields } from '../ocr/receiptReview'
 import type { ObserveCloud } from '../ocr/receiptRecognition'
+import { evidenceDetails, type ValidationAmount } from '../../shared/validationWindow'
 import { imageAiCodes, ImageAiTransportTimeout, requestImageAi, type ImageAiCode, type ImageAiRequestMode, type ImageAiResponse } from './imageAiTransport'
 import { firebaseInitialization } from '../lib/firebase'
 import { combineLocalDateTime, toLocalTimeInput } from '../lib/date'
@@ -31,6 +32,23 @@ export class ReceiptOcrError extends Error {
 const serverCodes = new Set<ReceiptOcrErrorCode>([
   ...imageAiCodes, 'auth', 'unsupported', 'too-large', 'invalid', 'not-configured', 'provider',
 ])
+
+// An isolated, numeric worksheet. No candidate value may flow into a draft or score.
+function worksheet(result: ReceiptExtractionResponse & { validationAmount?: unknown }): ValidationAmount | undefined {
+  const raw = result.validationAmount
+  if (!raw || typeof raw !== 'object') return
+  const { candidateSen, currency, phase, serverReviewSen, serverExpenseSen } = raw as ValidationAmount
+  const positiveOrNull = (n: unknown) => n === null || typeof n === 'number' && Number.isSafeInteger(n) && n > 0
+  if ((candidateSen !== null && !Number.isSafeInteger(candidateSen)) ||
+    (phase !== 'extracted' && phase !== 'missing' && phase !== 'invalid') ||
+    (phase === 'extracted') !== (candidateSen !== null && candidateSen > 0) ||
+    (phase === 'missing' && candidateSen !== null) ||
+    (currency !== null && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) || currency !== result.currency)) ||
+    !positiveOrNull(serverReviewSen) || !positiveOrNull(serverExpenseSen) ||
+    serverReviewSen !== (result.decision?.reviewSen ?? null) || serverExpenseSen !== result.amountSen) return
+  const detail = evidenceDetails.find(value => value === (raw as ValidationAmount).detail)
+  return { candidateSen, currency, phase, serverReviewSen, serverExpenseSen, ...(detail ? { detail } : {}) }
+}
 
 export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?: ImageAiRequestMode, expectedUid?: string,
   observe?: ObserveCloud, expired?: () => boolean): Promise<ReceiptCandidate> {
@@ -75,6 +93,18 @@ export async function readReceiptImage(image: Blob, signal?: AbortSignal, mode?:
     throw new ReceiptOcrError('provider')
   }
   const extracted = result as ReceiptExtractionResponse
+  if (stagingBuildInfo && typeof mode === 'object' && mode.onDiagnostic && expectedUid === user.uid &&
+    !user.isAnonymous && !signal?.aborted && !expired?.() && response.status === 200 &&
+    extracted.fallbackUsed === false && typeof extracted.validationProof === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(extracted.validationProof)) {
+    const diagnostic = worksheet(extracted)
+    if (diagnostic) {
+      const model = 'actualModel' in extracted && typeof extracted.actualModel === 'string' &&
+        /^gemini-3\.5-flash-lite(?:-\d{3}|-\d{4}-\d{2}-\d{2})?$/.test(extracted.actualModel) ? extracted.actualModel : undefined
+      if (model) mode.onDiagnostic(diagnostic, model)
+      else mode.onDiagnostic(diagnostic)
+    }
+  }
   const occurredAt = extracted.receiptDate
     ? combineLocalDateTime(extracted.receiptDate, toLocalTimeInput(new Date()))
     : null

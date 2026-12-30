@@ -13,7 +13,7 @@ import { createImageAiTimingTrace } from './imageAiTimingTrace'
 import { MemoryGuardStore, testImagePolicy, unitImageExecution } from './testSupport/imageAi'
 
 const grant = vi.hoisted(() => Date.now() - 10000)
-vi.mock('./validationBuild', () => ({ validationGrant: grant }))
+vi.mock('./validationBuild', () => ({ validationGrant: grant, diagnosticGrant: null }))
 vi.mock('./imageAiBuildContext', () => ({ imageAiBuildScope: 'staging', imageAiReceiptTrialStart: null }))
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -37,13 +37,14 @@ function setup() {
   return { store, policy, access, send, budget }
 }
 
-it('only enables the marked Staging merge and excludes both the old sample and old trial start', () => {
+it('permanently rejects the retired 446 grant and any old trial marker', () => {
   const sha = 'a'.repeat(40)
   const env = { NETLIFY: 'true', BRANCH: 'staging', CONTEXT: 'branch-deploy', COMMIT_REF: sha }
   const mark = 'EdenOS-Receipt-Validation-446: ' + grant
   const commit = (line: string) => sha + ' commit 200\ntree ' + sha + '\nparent ' + sha + '\nparent ' + sha + '\n\nMerge\n' + line + '\n'
   const files = imageAiBuildFiles(env, () => commit(mark + '\nEdenOS-Receipt-A-Trial: ' + grant))
-  expect(files.validation).toContain('= ' + grant)
+  expect(files.validation).not.toContain(String(grant))
+  expect(files.validation).toContain('diagnosticGrant: string | null = null')
   expect(files.context).toContain('imageAiReceiptTrialStart: number | null = null')
   expect(files.sample).not.toContain('iVBOR')
   for (const context of ['production', 'deploy-preview']) {
@@ -52,7 +53,7 @@ it('only enables the marked Staging merge and excludes both the old sample and o
   expect(imageAiBuildFiles(env, () => commit(mark + '\n' + mark)).validation).toContain('= null')
 })
 
-it('carries the original grant across a new merge without restarting the open campaign', async () => {
+it('rejects carrying the retired grant while preserving the old campaign clock in historical simulations', async () => {
   const { store, access } = setup()
   const opened = await access('open')
   const docs = structuredClone(store.docs)
@@ -62,15 +63,15 @@ it('carries the original grant across a new merge without restarting the open ca
   const merge = sha + ' commit 200\ntree ' + sha + '\nparent ' + 'a'.repeat(40) + '\nparent ' + 'c'.repeat(40) + '\n\nPicker fix\n'
   expect(imageAiBuildFiles(env, () => merge).validation).toContain('= null')
   const build = imageAiBuildFiles(env, () => merge + 'EdenOS-Receipt-Validation-446: ' + grant + '\n')
-  const carried = Number(build.validation.match(/= (\d{13})/)?.[1])
-  expect(carried).toEqual(grant)
+  expect(build.validation).toContain('validationGrant: number | null = null')
+  expect(build.validation).toContain('diagnosticGrant: string | null = null')
   expect(build.context).toContain('imageAiRuntimeSampleGrant: string | null = null')
   // Past the original start-by deadline but still before the opened window expires.
   store.now = opened.expiresAt - 1
   expect(store.now).toBeGreaterThan(grant + validationMs)
-  expect(await validationAccess(store, 'staging', 'alice', carried, 'status')).toEqual(opened)
+  expect(await validationAccess(store, 'staging', 'alice', grant, 'status')).toEqual(opened)
   store.now++
-  expect((await validationAccess(store, 'staging', 'alice', carried, 'status')).state).toBe('expired')
+  expect((await validationAccess(store, 'staging', 'alice', grant, 'status')).state).toBe('expired')
   expect(store.docs).toEqual(docs)
   expect(store.writes).toBe(writes)
 })

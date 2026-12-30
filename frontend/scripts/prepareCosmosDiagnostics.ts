@@ -1,8 +1,6 @@
-import { readFileSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { matchesTrialReceipt } from '../shared/receiptTrial'
 
 export function isStagingDiagnosticsBuild(env: NodeJS.ProcessEnv): boolean {
   return env.NETLIFY === 'true' && env.CONTEXT === 'branch-deploy' && env.BRANCH === 'staging'
@@ -20,57 +18,65 @@ export function imageAiScopeForBuild(env: NodeJS.ProcessEnv): 'production' | 'st
   return isStagingDiagnosticsBuild(env) ? 'staging' : null
 }
 
-/** A checked-out Staging merge can carry a short-lived digest. The probe token is never part of the build. */
-export function receiptTimingGrantForBuild(env: NodeJS.ProcessEnv, readCommit = () => execFileSync('git',
-  ['cat-file', '--batch'], { input: 'HEAD\n', encoding: 'utf8', timeout: 2000, maxBuffer: 65536 }),
-  kind: 'receipt' | 'runtime' | 'trial' | 'validation' = 'receipt'): string | null {
-  if (!isStagingDiagnosticsBuild(env) || !env.COMMIT_REF || !/^[a-f0-9]{40}$/.test(env.COMMIT_REF)) return null
+// 仅从受信的 Netlify Staging 合并对象取授权，不读浏览器、分支标题或可选环境开关。
+function stagingMessage(env: NodeJS.ProcessEnv, readCommit = () => execFileSync('git',
+  ['cat-file', '--batch'], { input: 'HEAD\n', encoding: 'utf8', timeout: 2000, maxBuffer: 65536 })) {
+  if (!isStagingDiagnosticsBuild(env) || !env.COMMIT_REF || !/^[a-f0-9]{40}$/.test(env.COMMIT_REF)) return ''
   try {
     const record = readCommit()
-    if (!record.startsWith(`${env.COMMIT_REF} commit `)) return null
+    if (!record.startsWith(`${env.COMMIT_REF} commit `)) return ''
     const separator = record.indexOf('\n\n')
-    if (separator < 0) return null
-    const parents = record.slice(0, separator).match(/^parent [a-f0-9]{40}$/gm) ?? []
-    if (parents.length !== 2) return null
-    const message = record.slice(separator + 2)
-    const pattern = kind === 'validation' ? /^EdenOS-Receipt-Validation-446: (\d{13})\r?$/gm :
-      kind === 'trial' ? /^EdenOS-Receipt-A-Trial: (\d{13})\r?$/gm : kind === 'runtime'
-      ? /^EdenOS-Runtime-Sample-Grant: (\d{13}\.\d{13}\.[a-f0-9]{64})\r?$/gm
-      : /^EdenOS-Receipt-Timing-Grant: (\d{13}\.\d{13}\.[a-f0-9]{64})\r?$/gm
-    const matches = [...message.matchAll(pattern)]
-    return matches.length === 1 ? matches[0][1] : null
+    if (separator < 0) return ''
+    const parents = record.slice(0, separator).split('\n').filter(line => line.startsWith('parent '))
+    if (parents.length !== 2 || parents[0] === parents[1] || parents.some(p => !/^parent [a-f0-9]{40}$/.test(p))) return ''
+    return record.slice(separator + 2)
   } catch {
-    return null
+    return ''
   }
 }
 
-// 样本仅写入资格函数单独引用的服务端模块。其他构建必须覆盖前一次生成的内容。
-export function imageAiBuildFiles(env: NodeJS.ProcessEnv, readCommit?: () => string,
-  readFixture = () => readFileSync(new URL('../server/fixtures/receipt-a.png', import.meta.url))) {
+const diagnosticMarker = 'EdenOS-Diagnostic-Validation-4413: owner-five-v1'
+
+// 混用历史标记、重复标记、拼写歧义一律拒绝。这里仅允许部署入口，开窗仍需 Owner 单独确认。
+function diagnosticFrom(message: string) {
+  const markers = message.split(/\r?\n/).filter(line =>
+    /^\s*EdenOS-(?:Diagnostic-Validation|Receipt-Validation|Receipt-A-Trial|Receipt-Timing-Grant|Runtime-Sample-Grant)/i.test(line))
+  return markers.length === 1 && markers[0] === diagnosticMarker ? 'owner-five-v1' : null
+}
+
+export function diagnosticGrantForBuild(env: NodeJS.ProcessEnv, readCommit?: () => string) {
+  return diagnosticFrom(stagingMessage(env, readCommit))
+}
+
+function timingFrom(message: string, kind: 'receipt' | 'runtime') {
+  if (/^\s*EdenOS-(?:Diagnostic-Validation|Receipt-Validation|Receipt-A-Trial)/im.test(message)) return null
+  const pattern = kind === 'runtime'
+    ? /^EdenOS-Runtime-Sample-Grant: (\d{13}\.\d{13}\.[a-f0-9]{64})\r?$/gm
+    : /^EdenOS-Receipt-Timing-Grant: (\d{13}\.\d{13}\.[a-f0-9]{64})\r?$/gm
+  const matches = [...message.matchAll(pattern)]
+  return matches.length === 1 ? matches[0][1] : null
+}
+
+export function receiptTimingGrantForBuild(env: NodeJS.ProcessEnv, readCommit?: () => string,
+  kind: 'receipt' | 'runtime' = 'receipt'): string | null {
+  return timingFrom(stagingMessage(env, readCommit), kind)
+}
+
+export function imageAiBuildFiles(env: NodeJS.ProcessEnv, readCommit?: () => string) {
   const scope = imageAiScopeForBuild(env)
-  const grant = Number(receiptTimingGrantForBuild(env, readCommit, 'validation')) || null
-  const start = grant ? null : Number(receiptTimingGrantForBuild(env, readCommit, 'trial')) || null
-  let sample: string | null = null
-  if (scope === 'staging' && start !== null) {
-    const bytes = readFixture()
-    if (!matchesTrialReceipt('image/png', bytes.length, createHash('sha256').update(bytes).digest('hex'))) {
-      throw new Error('Synthetic Receipt A failed its build integrity check')
-    }
-    sample = bytes.toString('base64')
-  }
-  // 试验构建不签发历史诊断探针，即使合并说明还带有旧标记。
-  const timing = !grant && start === null ? receiptTimingGrantForBuild(env, readCommit) : null
-  const runtime = start === null ? receiptTimingGrantForBuild(env, readCommit, 'runtime') : null
+  const message = stagingMessage(env, readCommit)
+  // 旧验收授权与样本永久退役。所有构建均主动清空前一个构建的值。
   return {
     validation: '// Set only for the authorized Staging merge by prepareCosmosDiagnostics.\n' +
-      `export const validationGrant: number | null = ${grant}\n`,
+      'export const validationGrant: number | null = null\n' +
+      `export const diagnosticGrant: string | null = ${JSON.stringify(diagnosticFrom(message))}\n`,
     context: '// Rewritten only by the trusted Netlify build; no policy or credentials are embedded.\n' +
       `export const imageAiBuildScope: 'production' | 'staging' | null = ${JSON.stringify(scope)}\n` +
-      `export const imageAiReceiptTimingGrant: string | null = ${JSON.stringify(timing)}\n` +
-      `export const imageAiRuntimeSampleGrant: string | null = ${JSON.stringify(runtime)}\n` +
-      `export const imageAiReceiptTrialStart: number | null = ${start}\n`,
+      `export const imageAiReceiptTimingGrant: string | null = ${JSON.stringify(timingFrom(message, 'receipt'))}\n` +
+      `export const imageAiRuntimeSampleGrant: string | null = ${JSON.stringify(timingFrom(message, 'runtime'))}\n` +
+      'export const imageAiReceiptTrialStart: number | null = null\n',
     sample: '// Only an authorized Staging trial build embeds the verified synthetic fixture.\n' +
-      `export const receiptTrialSample: string | null = ${JSON.stringify(sample)}\n`,
+      'export const receiptTrialSample: string | null = null\n',
   }
 }
 

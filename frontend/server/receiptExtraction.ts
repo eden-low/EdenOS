@@ -4,6 +4,8 @@ import { combineLocalDateTime } from '../src/lib/date'
 import type { ReceiptExtractionResponse } from '../src/types/receipt'
 import type { ExpenseCategory } from '../src/types/records'
 import { receiptCategory } from './receiptCategory'
+import type { ValidationAmount } from '../shared/validationWindow'
+import { staging } from './imageAiBuildFeatures'
 
 export interface ReceiptExtractionInput {
   image: Uint8Array
@@ -31,6 +33,8 @@ export interface ValidatedReceiptExtraction {
 export type ReceiptExtractionResult = ReceiptExtractionResponse
 
 // A local object identity, never a response flag, client claim or durable receipt field.
+export function takeValidationAmount(response: unknown) { return staging?.takeAmount(response) }
+
 const blankResults = new WeakMap<object, BlankIssue>()
 export function blankIssueFor(result: unknown) {
   return typeof result === 'object' && result !== null ? blankResults.get(result) : undefined
@@ -57,7 +61,7 @@ function contradictsDate(date: string, evidence: string) {
   return parts && parts.map(v => v.padStart(2, '0')).join('-') !== date
 }
 
-export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtraction {
+export function validateReceiptExtraction(value: unknown, audit?: Pick<ValidationAmount, 'detail'>): ValidatedReceiptExtraction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...blank }
   const fields = value as Record<string, unknown>
   let schemaValid = true
@@ -115,6 +119,7 @@ export function validateReceiptExtraction(value: unknown): ValidatedReceiptExtra
   const context = [purchaseContext, date].filter(Boolean).join('\n')
   const assessment = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid,
     { transaction, status, date, purchase: purchaseContext ?? '' })
+  if (audit) audit.detail = !schemaValid ? 'schema-invalid' : assessment.detail
   if (dateIssue) {
     schemaValid = false
     if (assessment.decision.reviewSen) assessment.decision.evidence = 'review'
@@ -170,14 +175,19 @@ export async function extractSingleReceipt(
   provider: ReceiptExtractionProvider, input: ReceiptExtractionInput, model: string, execution: ImageExecution,
 ): Promise<ReceiptExtractionResult> {
   const value = await execution.attempt(model, (options) => provider.extract(input, model, options))
-  const result = validateReceiptExtraction(value)
+  const audit: Pick<ValidationAmount, 'detail'> | undefined = execution.validationAmounts ? {} : undefined
+  const result = validateReceiptExtraction(value, audit)
   // SDK 已返回但正文损坏时，按已知结束结算，不把截断内容预填或误判为供应商仍在执行。
-  if (!result.merchant && !result.amountSen && !result.receiptDate && !result.decision?.reviewSen) {
+  const diagnose = execution.validationAmounts === true && value !== null && typeof value === 'object' &&
+    !Array.isArray(value) && Object.hasOwn(value, 'amountSen')
+  if (!result.merchant && !result.amountSen && !result.receiptDate && !result.decision?.reviewSen &&
+    !(diagnose && result.schemaValid)) {
     throw new ReceiptExtractionUnavailableError()
   }
   const response = { ...normalized(result, false), decision: result.decision, diagnostics: result.diagnostics }
   const blankIssue = blankIssueFor(result)
   if (blankIssue) blankResults.set(response, blankIssue)
+  if (diagnose && 'amountSen' in value) staging?.recordAmount(response, value.amountSen, audit?.detail)
   return response
 }
 

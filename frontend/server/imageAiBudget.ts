@@ -69,7 +69,7 @@ export function readImagePolicy(data: unknown): ImagePolicy {
   }
   return data as ImagePolicy
 }
-function authorize(policy: ImagePolicy, scope: ImageScope, uidHash: string) {
+export function authorize(policy: ImagePolicy, scope: ImageScope, uidHash: string) {
   if (!policy.enabled || !policy.scopes[scope].enabled) throw new ImageAiError('ai-disabled')
   if (!policy.scopes[scope].allowedUids.some((uid) => digest(uid) === uidHash)) throw new ImageAiError('ai-forbidden', 403)
 }
@@ -90,14 +90,14 @@ export async function checkImageAccess(store: GuardStore, scope: ImageScope, uid
   }, { readOnly: true })
 }
 interface Counter { spent: number; reserved: number; stagingSpent: number; stagingReserved: number; retainUntilMs: number }
-function counter(data: GuardData | undefined, now: number, days: number): Counter {
+export function counter(data: GuardData | undefined, now: number, days: number): Counter {
   if (!data) return { spent: 0, reserved: 0, stagingSpent: 0, stagingReserved: 0, retainUntilMs: now + days * 86400_000 }
   for (const key of ['spent', 'reserved', 'stagingSpent', 'stagingReserved']) integer(data[key], Number.MAX_SAFE_INTEGER)
   if (typeof data.retainUntilMs !== 'number' || !Number.isFinite(data.retainUntilMs)) fail()
   return data as unknown as Counter
 }
 interface Slot { requestId: string; owner: string; uidHash: string; scope: ImageScope; until: number; inFlight: boolean; quarantined: boolean }
-function slots(data: GuardData | undefined): Slot[] {
+export function slots(data: GuardData | undefined): Slot[] {
   if (!data) return []
   if (!Array.isArray(data.slots) || data.slots.length > 20) fail()
   for (const raw of data.slots) {
@@ -123,14 +123,17 @@ export interface ImageAdmission {
   singleReceipt?: true
   receiptTrial?: true
   receiptTrialUntilMs?: number
-  validation?: { index: number; grant: number; proofHash: string }
+  validation?: { index: number; grant: number; proofHash: string; inspectAmounts?: true }
+  diagnostic?: import('./diagnosticCampaign').DiagnosticBinding
 }
 export function imageRequestOwner(input: ImageAdmission): ImageRequestOwner {
   // A single transactional fence across all devices, accounts, fresh keys and deploy aliases.
   // The browser key must still pass the original UUID and freshness checks at admission.
   if (input.receiptTrial && (input.scope !== 'staging' || input.operation !== 'receipt-ocr')) fail()
   if (input.validation && !input.receiptTrial) fail()
-  const requestId = input.validation ? staging?.validationRequest(input.validation.index) ?? fail() : input.receiptTrial ? trialRequestId() : digest(`${input.uid}\0${input.operation}\0${input.key}`)
+  if (input.diagnostic && (input.validation || !input.receiptTrial || !input.singleReceipt)) closed()
+  const requestId = input.diagnostic ? staging?.diagnosticRequest(input.diagnostic.index) ?? closed() :
+    input.validation ? staging?.validationRequest(input.validation.index) ?? fail() : input.receiptTrial ? trialRequestId() : digest(`${input.uid}\0${input.operation}\0${input.key}`)
   return { requestId, owner: randomUUID(), uidHash: digest(input.uid),
     scope: input.scope, operation: input.operation }
 }
@@ -141,7 +144,7 @@ interface Ledger extends Reservation {
   preflightUntil?: number; retainUntilMs?: number; leaseRetiredAt?: number
   terminalOutcome?: 'not-sent' | 'ended'
 }
-function ledger(data: GuardData | undefined): Ledger {
+export function ledger(data: GuardData | undefined): Ledger {
   if (!data) fail()
   if (!['requestId', 'owner', 'uidHash', 'operation', 'scope', 'bodyHash'].every((key) => typeof data[key] === 'string') ||
     !/^\d{4}-\d{2}-\d{2}$/.test(String(data.day)) || !/^\d{4}-\d{2}$/.test(String(data.month)) ||
@@ -157,13 +160,13 @@ function ledger(data: GuardData | undefined): Ledger {
   return data as unknown as Ledger
 }
 const asData = (value: object) => value as GuardData
-const keys = (r: Reservation) => [guardPath(`day_${r.day}`), guardPath(`month_${r.month}`), guardPath(`uid_${r.uidHash}_${r.day}`)]
+export const keys = (r: Reservation) => [guardPath(`day_${r.day}`), guardPath(`month_${r.month}`), guardPath(`uid_${r.uidHash}_${r.day}`)]
 async function counters(tx: GuardTransaction, r: Reservation, now: number) {
   const paths = keys(r)
   const docs = await tx.getAll(paths)
   return { paths, values: docs.map((doc, i) => counter(doc.data, now, i === 1 ? 90 : 35)) }
 }
-function remaining(p: ImagePolicy, values: Counter[], scope: ImageScope) {
+export function remaining(p: ImagePolicy, values: Counter[], scope: ImageScope) {
   const [day, month, uid] = values, l = p.limits
   return Math.min(l.globalDaily - day.spent - day.reserved, l.globalMonthly - month.spent - month.reserved,
     l.uidDaily - uid.spent - uid.reserved, ...(scope === 'staging'
@@ -198,7 +201,7 @@ function slotWait(slot: Slot, now: number) {
     ? slot.until + leaseCooldownMs - now
     : Math.min(5000, slot.until - now)
 }
-function concurrencyError(active: Slot[], p: ImagePolicy, r: ImageRequestOwner, additional: number, now: number) {
+export function concurrencyError(active: Slot[], p: ImagePolicy, r: ImageRequestOwner, additional: number, now: number) {
   function waitFor(group: Slot[], limit: number) {
     const releaseIndex = group.length + additional - limit - 1
     return releaseIndex < 0 ? undefined : group.map(slot => ({ waitMs: slotWait(slot, now), state: slotState(slot, now) }))
@@ -224,7 +227,7 @@ export function validationRequest(index: number) {
   if (!Number.isInteger(index) || index < 0 || index >= validationCount) fail()
   return digest('staging:phase446:slot:' + index)
 }
-export type ValidationAssessment = 'candidate' | 'model-missing' | 'amount-withheld' | 'insufficient-evidence' | 'no-review' |
+export type ValidationAssessment = import('./diagnosticCampaign').DiagnosticAssessment | 'candidate' | 'model-missing' | 'amount-withheld' | 'insufficient-evidence' | 'no-review' |
   'amount-risk' | 'direction-risk' | 'payment-risk' | 'unverified'
 
 // Link a server-only assessment to its settlement without retaining any recognized values.
@@ -244,7 +247,7 @@ interface Campaign {
 }
 function reviewed(c: Campaign) { return c.approved + (c.failures?.length ?? 0) }
 const bindingPattern = /^[a-f0-9]{64}$/
-function campaign(data: GuardData | undefined, uidHash: string, now: number, grant: number): Campaign | undefined {
+export function campaign(data: GuardData | undefined, uidHash: string, now: number, grant: number): Campaign | undefined {
   if (!Number.isSafeInteger(grant) || grant <= 0 || now < grant) fail()
   if (!data) return
   const c = data as unknown as Campaign
@@ -280,18 +283,33 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
     if (policy.scopes.staging.allowedUids.length !== 1) closed()
     let c = campaign(record.data, uidHash, now, grant)
     const expiresAt = (c?.openedAt ?? grant) + validationMs
-    const result = (state: ValidationStatus['state'], failureRef?: string, withheld = false, holdReason?: HoldReason) => ({ state, used: c?.used ?? 0, approved: c?.approved ?? 0,
+    // A budget snapshot is descriptive only. Admission rechecks every limit atomically.
+    // Stopping must not depend on the availability of a budget document.
+    let todayRemaining: number | undefined
+    let room = false
+    const current: Reservation = { ...budgetWindow(now), uidHash, operation: 'receipt-ocr', owner: '', requestId: '', scope }
+    let pending: GuardSnapshot | undefined, leases: GuardSnapshot | undefined, values: Counter[] | undefined
+    if (action !== 'stop' && now < expiresAt) {
+      const review = c && !c.halted && reviewed(c) < c.used ? validationRequest(reviewed(c)) : undefined
+      const docs = await tx.getAll([...keys(current), guardPath('leases'), ...(review ? [guardPath('req_' + review)] : [])])
+      values = docs.slice(0, 3).map((doc, i) => counter(doc.data, now, i === 1 ? 90 : 35))
+      leases = docs[3]
+      pending = docs[4]
+      todayRemaining = Math.max(0, remaining(policy, values, scope))
+      // A cooled lease still needs retirement inside admission, never mutate it on a status read.
+      const active = slots(leases.data).filter(slot => now < slot.until + leaseCooldownMs)
+      room = todayRemaining > 0 && !concurrencyError(active, policy, current, 1, now)
+    }
+    const result = (state: ValidationStatus['state'], failureRef?: string, withheld = false, holdReason?: HoldReason): ValidationStatus => ({ state, used: c?.used ?? 0, approved: c?.approved ?? 0,
+      ...(todayRemaining !== undefined ? { todayRemaining } : {}),
+      sendableNow: state === 'ready' && room && c && c.used < validationCount ? 1 : 0,
       reviewed: c ? reviewed(c) : 0, failed: c?.failures?.length ?? 0, ...(failureRef ? withheld ? { withheldRef: failureRef } : { failureRef } : {}),
       ...(holdReason ? { holdReason } : {}),
       expiresAt: (c?.openedAt ?? grant) + validationMs })
     if (now >= expiresAt) return result('expired')
-    async function availability(): Promise<'ready' | 'waiting'> {
-      const { values } = await counters(tx, { ...budgetWindow(now), uidHash, operation: 'receipt-ocr',
-        owner: '', requestId: '', scope }, now)
-      return remaining(policy, values, scope) > 0 ? 'ready' : 'waiting'
-    }
+    const availability = () => room ? 'ready' as const : 'waiting' as const
     if (action === 'open' && !c) {
-      const state = await availability()
+      const state = availability()
       if (state === 'waiting') return result(state)
       c = { openedAt: now, uidHash, used: 0, approved: 0, halted: false, images: [], keys: [], proofHash: '' }
       tx.set(campaignPath(), { ...c })
@@ -310,16 +328,18 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
     // A replay must never advance a different pending sample.
     if (failing && proof && c.failures?.some(f => detail ? f.kind === detail && f.proofHash === digest(proof) :
       f.ref === proof && !!f.withheld === withheld && !reviewDetails.some(value => f.kind === value))) {
-      return result(cursor < c.used ? 'held' : c.used === validationCount ? 'complete' : await availability())
+      return result(cursor < c.used ? 'held' : c.used === validationCount ? 'complete' : availability())
     }
     if (cursor < c.used) {
       const id = validationRequest(cursor)
-      const [req, leases] = await tx.getAll([guardPath('req_' + id), guardPath('leases')])
+      if (!pending || !leases || !values) closed()
+      const req = pending
       const r = ledger(req.data)
       const started = req.data?.lastAttemptAt, finished = req.data?.finishedAt
       // Check the charge on the original budget day even after midnight.
       // A missing counter or lease document is not evidence of settlement.
-      const { values: charged } = await counters(tx, r, now)
+      const charged = r.day === current.day && r.month === current.month && r.uidHash === uidHash
+        ? values : (await counters(tx, r, now)).values
       const settled = leases.data !== undefined && charged.every(value =>
         value.stagingSpent >= 1 && value.stagingSpent <= value.spent && value.stagingReserved <= value.reserved) &&
         r.requestId === id && r.uidHash === uidHash && r.scope === scope && r.operation === 'receipt-ocr' &&
@@ -380,14 +400,14 @@ export async function validationAccess(store: GuardStore, scope: ImageScope, uid
       } else {
         c.approved += 1
       }
-      const next = c.used === validationCount ? 'complete' : await availability()
+      const next = c.used === validationCount ? 'complete' : availability()
       c.proofHash = ''
       tx.set(campaignPath(), { ...c })
       return result(next)
     }
     if (failing || action === 'approve') closed()
     if (c.used === validationCount) return result('complete')
-    return result(await availability())
+    return result(availability())
   }, action === 'status' ? { readOnly: true } : undefined)
 }
 
@@ -410,7 +430,9 @@ export function claimSample(input: ImageAdmission, data: GuardData | undefined, 
 export function createImageAiBudget(store: GuardStore) {
   function admitRequest(input: ImageAdmission, handle: ImageRequestOwner, remainingMs: number,
     preflight?: { deadline: number; check(): number }, model?: string) {
-    const match = input.key.match(/^(\d{13})\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i)
+    if (input.diagnostic && !input.key.startsWith('4413.')) closed()
+    const key = input.diagnostic ? input.key.slice(5) : input.key
+    const match = key.match(/^(\d{13})\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i)
     if (!match) throw new ImageAiError('request-key', 400)
     const { uidHash, requestId, owner } = handle
     return store.transact(async (tx) => {
@@ -428,6 +450,7 @@ export function createImageAiBudget(store: GuardStore) {
       if (input.singleReceipt && (input.operation !== 'receipt-ocr' || model !== singleReceiptModel)) fail()
       if (input.receiptTrial && (policy.scopes.staging.allowedUids.length !== 1 || model !== singleReceiptModel)) fail()
       const next = input.validation ? staging?.claimSample(input, batch.data, uidHash, now, requestId) ?? closed() : undefined
+      const diagnosis = input.diagnostic ? await staging?.claimDiagnostic(tx, policy, input, uidHash, now, requestId) ?? closed() : undefined
       checkPreflight(now)
       if (prior.data) {
         const r = ledger(prior.data)
@@ -520,9 +543,11 @@ export function createImageAiBudget(store: GuardStore) {
         else r.preflightUntil = Math.min(preflightUntil, r.deadline)
       }
       if (next) r.deadline = Math.min(r.deadline, next.openedAt + validationMs)
+      if (diagnosis) r.deadline = Math.min(r.deadline, diagnosis.expiresAt)
       const permit = dispatchPermit(r, now)
       if (startsNow && permit.validForMs <= 0) throw new ImageAiError('ai-timeout', 504)
       if (next) tx.set(campaignPath(), { ...next })
+      if (diagnosis) tx.set(staging?.diagnosticPath() ?? closed(), { ...diagnosis })
       for (const path of dirty) tx.set(path, asData(valuesByPath.get(path)!))
       for (const { slot, old, cooled, reclaimed } of retirements) {
         tx.set(guardPath(`req_${old.requestId}`), asData(old))
@@ -556,7 +581,7 @@ export function createImageAiBudget(store: GuardStore) {
         const slot = active.find((s) => s.requestId === r.requestId && s.owner === r.owner)
         const fallback = previous !== undefined
         if (fallback && r.scope === 'staging' && r.operation === 'receipt-ocr' &&
-          (!staging || staging.isValidationRequest(r.requestId))) closed()
+          (!staging || staging.isValidationRequest(r.requestId) || staging.isDiagnosticRequest(r.requestId))) closed()
         if (r.state !== 'active' || r.leaseRetiredAt !== undefined || r.inFlight !== fallback ||
           !slot || !ownsSlot(r, slot) || slot.inFlight !== fallback || slot.quarantined ||
           (fallback && (r.started !== 1 || r.reserved !== 0 || previous.attempt !== r.started ||
@@ -647,7 +672,10 @@ export function createImageAiBudget(store: GuardStore) {
           proof.confirmedAttempt === 1 && proof.latestAttempt === 1 && r.started === 1 &&
           r.scope === 'staging' && r.operation === 'receipt-ocr' && r.requestId === validationRequest(binding.index) &&
           r.bodyHash === proof.admission.bodyHash && digest(proof.admission.uid) === r.uidHash
+        const diagnostic = proof?.admission.diagnostic
+          ? await staging?.settleDiagnostic(tx, r, snap.data?.lastAttemptAt, snap.time, proof) ?? closed() : undefined
         tx.set(guardPath(`req_${r.requestId}`), { ...r, finishedAt: snap.time,
+          ...diagnostic,
           ...(assessed ? { assessment, assessmentBinding: assessmentBinding(r, binding.grant, binding.index,
             digest(proof.admission.key), binding.proofHash, snap.data?.lastAttemptAt, snap.time, assessment),
             ...(assessment === 'model-missing' || assessment === 'amount-withheld' ||

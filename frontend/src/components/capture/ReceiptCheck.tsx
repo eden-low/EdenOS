@@ -8,7 +8,7 @@ import { combineLocalDateTime, toLocalDateInput } from '../../lib/date'
 import { currencyCodes } from '../../domain/currencyConversion'
 
 const directionsZh = {
-  expense: '支出', income: '收入', transfer: '转账', refund: '退款', 'top-up': '充值', repayment: '还款', reversal: '冲正', unknown: '方向未知',
+  expense: '支出', income: '收入', transfer: '转账', refund: '退款', cashback: '现金回扣', 'top-up': '充值', repayment: '还款', reversal: '冲正', unknown: '方向未知',
 }
 const statusesZh = { paid: '已付款', pending: '处理中', failed: '失败', cancelled: '已取消', unknown: '未知' }
 const categoriesZh = {
@@ -51,7 +51,10 @@ export function ReceiptCheck({ fields, concealed, onMoneyChange, onPaid, validat
   return <section aria-label={zh ? '单独核对交易' : 'Separate transaction review'} className="@container my-3 grid min-w-0 grid-cols-1 gap-3 rounded-2xl border border-[var(--border-subtle)] p-3 text-sm [overflow-wrap:anywhere]">
     <div>
       <h3 className="text-balance text-lg font-semibold">{zh ? directionsZh[decision.direction] + ' · 核对详情' : kind + ' · Check details'}</h3>
-      <p className="text-[var(--text-secondary)]">{zh ? '付款状态 · ' + statusesZh[decision.status] : 'Payment status · ' + decision.status}</p>
+      <p className="text-[var(--text-secondary)]">{decision.direction === 'cashback'
+        ? (zh ? '交易状态 · ' + (decision.status === 'paid' ? '成功' : statusesZh[decision.status]) :
+          'Transaction status · ' + (decision.status === 'paid' ? 'successful' : decision.status))
+        : zh ? '付款状态 · ' + statusesZh[decision.status] : 'Payment status · ' + decision.status}</p>
       <p>{[decision.platform, decision.service].filter(value => value !== 'Unknown')
         .map(value => zh && value === 'Merchant payment' ? '商户付款' : zh && value === 'Retail' ? '零售' : value).join(' · ')}</p>
     </div>

@@ -2,6 +2,7 @@ import type { ExpenseCategory } from '../types/records'
 import type { OcrLine } from './geometry'
 import { receiptLayout } from './retailEvidence'
 import { electronicPaymentLayout } from './paymentEvidence'
+import { cashbackHeading, hasPurchaseCue, splitCashbackLine } from '../../shared/walletEvidence'
 
 import type { Platform, Service, Direction } from './vocabulary'
 export interface TransactionContext {
@@ -116,9 +117,13 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
   }
   // 服务和方向以当笔文字为准。平台或已学习的分类不能把资金转移变成消费。
   const events: Exclude<Direction, 'expense' | 'unknown'>[] = []
+  const rebate = usable.some(line => cashbackHeading(line.text) || splitCashbackLine(line.text)?.labelled)
+  if (rebate) events.push('cashback')
+  if (layout?.kind === 'pos' && layout.operation === 'reversal' ||
+    usable.some(line => /^(?:reversal|reversed|冲正|沖正)(?=$|[\s:：])/iu.test(line.text))) events.push('reversal')
   if (regex.repayment.test(text)) events.push('repayment')
   if (layout?.kind === 'pos' && layout.operation === 'refund' ||
-    usable.some(line => /^(?:(?:payment|grab)\s+)?(?:refund(?:ed)?|reversal|退款(?:金额|金額)?|退回款项|退回款項|bayaran balik)(?=$|[\s:：])/iu.test(line.text))) events.push('refund')
+    usable.some(line => /^(?:(?:payment|grab)\s+)?(?:refund(?:ed)?|退款(?:金额|金額)?|退回款项|退回款項|bayaran balik)(?=$|[\s:：])/iu.test(line.text))) events.push('refund')
   if (regex.topUp.test(text)) events.push('top-up')
   const incoming = electronicPayment && usable.some(line => line.score >= .72 && incomingTransfer.test(line.text))
   const outgoing = electronicPayment && usable.some(line => line.score >= .72 && outgoingTransfer.test(line.text))
@@ -127,7 +132,7 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
     regex.transfer.test(text) || structuredTransfer || incoming || outgoing) events.push('transfer')
   if (regex.incoming.test(text) && !events.includes('transfer')) events.push('income')
   if (!events.length && platform === 'bank') events.push('transfer')
-  const directionAmbiguous = events.length > 1 || incoming && outgoing
+  const directionAmbiguous = events.length > 1 || incoming && outgoing || rebate && hasPurchaseCue(text)
   const event = directionAmbiguous ? undefined : events[0]
   let service: Service = 'unknown'
   let category: ExpenseCategory | undefined
@@ -170,7 +175,7 @@ export function transactionContext(lines: OcrLine[]): TransactionContext {
   const paymentMethod = /\bspaylater\b/i.test(text) ? 'pay-later' :
     /\bduitnow\b/i.test(text) ? 'duitnow' :
     /\b(?:card|visa|mastercard)\b/i.test(text) ? 'card' :
-    /(?:\b(?:cash|tunai)\b|现金|現金)/iu.test(text) ? 'cash' :
+    !rebate && /(?:\b(?:cash|tunai)\b|现金|現金)/iu.test(text) ? 'cash' :
     platform === 'bank' ? 'bank' :
     ['grab', 'shopee', 'tng'].includes(platform) ? 'wallet' : undefined
   return { platform, service, direction, directionAmbiguous, serviceAmbiguous, category,

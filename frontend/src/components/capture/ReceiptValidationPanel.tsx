@@ -1,7 +1,7 @@
 import { canVerifyOriginal } from '../../ocr/receiptValidationScore'
 import { checkCloudFields } from '../../ocr/receiptReview'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import type { ValidationAction, ValidationStatus } from '../../../shared/validationWindow'
+import type { ValidationAction, ValidationAmount, ValidationStatus } from '../../../shared/validationWindow'
 import { receiptValidation } from '../../services/receiptAccess'
 import { readCloudOnce } from '../../ocr/hybridReceipt'
 import { editPhoto, prepareCaptureImage, receiptImageError, uncropped } from '../../ocr/photo'
@@ -14,6 +14,7 @@ import { ReceiptRecognitionInfo } from './ReceiptRecognitionInfo'
 import { ReceiptImageInputError, RECEIPT_UPLOAD_MAX_BYTES } from '../../services/receiptImage'
 import { ReceiptFileInput } from './ReceiptFileInput'
 import { ReceiptCheck } from './ReceiptCheck'
+import { ValidationAmountSummary } from './ValidationAmountSummary'
 import { Button } from '../ui/button'
 
 // Display and post-recognition scoring only. No sample labels or answers go to the provider.
@@ -73,6 +74,8 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
   const [previewReady, setPreviewReady] = useState(false)
   const [checked, setChecked] = useState(false)
   const [review, setReview] = useState<ReceiptCandidate>()
+  // Never pass the unverified model number into ReceiptCheck or a record draft.
+  const [diagnostic, setDiagnostic] = useState<ValidationAmount>()
   const [recognition, setRecognition] = useState<ReceiptRecognition>()
   const [paused, setPaused] = useState(false)
   const [failureConfirmed, setFailureConfirmed] = useState(false)
@@ -106,6 +109,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     forgetPhoto()
     setStage('')
     setReview(undefined)
+    setDiagnostic(undefined)
     setRecognition(undefined)
     setFailureConfirmed(false)
     setOutcome('approve')
@@ -119,6 +123,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     if (url.current) URL.revokeObjectURL(url.current)
   }, [])
   const protect = useEffectEvent(() => {
+    setDiagnostic(undefined)
     setFailureConfirmed(false)
     setVerified(false)
     if (job.current && stage === 'Checking validation status…') {
@@ -142,7 +147,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     }
   })
   useEffect(() => {
-    if (!status || status.state === 'expired') return
+    if (!status || ['expired', 'halted', 'complete'].includes(status.state)) return
     const timer = window.setTimeout(expire, Math.max(0, status.expiresAt - Date.now()))
     document.addEventListener('visibilitychange', expire)
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', expire) }
@@ -152,7 +157,11 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
   const accepted = recognition?.admission === 'Accepted'
   const used = (status?.used ?? 0) + Number(sent && accepted && status?.used === index)
   const mismatch = review && !canVerifyOriginal(index, review)
-  const stopped = paused || changed || status?.state === 'expired' || status?.state === 'halted'
+  const closed = status?.state === 'expired' || status?.state === 'halted' || status?.state === 'complete'
+  const stopped = paused || changed || closed
+  const allowSelection = status?.state === 'ready' && status.sendableNow !== 0 && status.todayRemaining !== 0 &&
+    !sent && !stopped && status.used < 8
+  const canStop = (sent || held) && !!status && !stage && !closed
   const original = !stopped && !local && !stage && sent && accepted && !!review?.validationProof
   const safe = original && !mismatch && status?.state === 'ready'
   const canCheck = original && mismatch && status?.state === 'ready' && review?.amountSen == null &&
@@ -167,7 +176,8 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     const blank = action === 'review-failed' || action === 'review-withheld'
     const reference = action === 'review-withheld' ? status?.withheldRef : status?.failureRef
     if (blank && (!canFail || !failureConfirmed || !reference || Date.now() >= status.expiresAt)) return
-    if (action === 'stop' && !window.confirm('Stop validation for this entire window? This cannot be undone.')) return
+    if (action === 'stop' && (!canStop || Date.now() >= status.expiresAt ||
+        !window.confirm('Stop validation for this entire window? All remaining uploads will be blocked permanently. No attempts will be returned.'))) return
     const task = begin()
     setStage(action === 'status' && !recheck ? 'Checking account and window…' : 'Checking validation status…')
     try {
@@ -205,7 +215,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     setImageError(message)
   }
   async function choose(file: File) {
-    if (job.current || sentOnce.current || privacy.locked || status?.state !== 'ready' || Date.now() >= status.expiresAt) return
+    if (job.current || sentOnce.current || privacy.locked || !allowSelection || Date.now() >= status.expiresAt) return
     const task = begin()
     forgetPhoto()
     setStage('Preparing receipt…')
@@ -237,7 +247,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     }
   }
   async function send() {
-    if (!status || status.state !== 'ready' || !photo || !previewReady || !checked || privacy.concealed || job.current ||
+    if (!allowSelection || !photo || !previewReady || !checked || privacy.concealed || job.current ||
         sentOnce.current || status.used >= 8 || Date.now() >= status.expiresAt) return
     if (!window.confirm('Upload this redacted ' + names[status.used] + ' image to Gemini (' + model + ')' +
       ' once? This may incur a charge. No transaction will be saved.')) return
@@ -249,7 +259,10 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
     let info: ReceiptRecognition = { route: 'cloud-first', eligibility: null, sent: false }
     setStage('Checking eligibility…')
     try {
-      const fields = await readCloudOnce(photo.blob, uid, task.signal, { validationIndex: status.used },
+      let observed: ValidationAmount | undefined
+      const fields = await readCloudOnce(photo.blob, uid, task.signal, {
+        validationIndex: status.used, onDiagnostic: value => { observed = value },
+      },
         () => { if (active(task)) setStage('Preparing cloud request…') }, update => {
           if (!active(task)) return
           info = { ...info, ...update }
@@ -257,9 +270,11 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
           if (update.sent === null) setStage('Waiting for Gemini…')
         })
       if (!active(task)) return
-      setRecognition({ ...info, diagnostics: fields.diagnostics, engine: 'gemini', elapsedMs: Math.round(performance.now() - start) })
-      setReview(checkCloudFields(fields))
+      const checkedFields = checkCloudFields(fields)
+      setRecognition({ ...info, diagnostics: checkedFields.diagnostics, engine: 'gemini', elapsedMs: Math.round(performance.now() - start) })
+      setReview(checkedFields)
       if (!fields.validationProof || info.http !== 200 || info.admission !== 'Accepted' || !info.correlation) setPaused(true)
+      else setDiagnostic(observed)
     } catch (error) {
       if (!active(task)) return
       setRecognition({ ...info, elapsedMs: Math.round(performance.now() - start),
@@ -293,35 +308,55 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
   const cause = local ? 'On-device results cannot be scored.' : changed ? 'The original result was edited.' :
     paused ? 'The server response or charge could not be confirmed.' :
       mismatch ? 'The original result needs a safety review.' : ''
-  const canContinue = status?.state === 'ready' && !sent && !stopped && !stage
+  const canContinue = allowSelection && !stage
+  const daily = sent && status?.state === 'ready' ? undefined : status?.todayRemaining
+  const displayedState = closed || held ? status?.state : paused || changed ? 'paused' :
+    stage ? 'checking' : sent ? 'review' : status?.state === 'ready' && !allowSelection ? 'waiting' : status?.state
+  const statusText = !status ? '' : closed ? caption[status.state] : held ?
+    status.holdReason ? holdMessages[status.holdReason] :
+      status.withheldRef ? holdMessages.withheld : status.failureRef ? holdMessages.missing : caption.held :
+    canContinue ? caption.ready : !stage && !sent && status.state === 'ready' && !paused ? caption.waiting :
+      !stage && status.state !== 'ready' && !paused ? caption[status.state] :
+        !cause && review ? 'Review the original result before continuing.' : ''
   return <div className="grid min-w-0 grid-cols-1 gap-3 text-sm [overflow-wrap:anywhere]">
-    {!privacy.locked && status?.state === 'ready' && !paused && !sent &&
+    {!privacy.locked && allowSelection &&
       <ReceiptFileInput disabled={!!stage} onOpen={() => setChecked(false)} onFile={file => void choose(file)} />}
     {hidden ? <div role="status">Receipt details hidden.
       {privacy.locked && <Button type="button" onClick={privacy.requestUnlock}>Unlock financial values</Button>}
     </div> : <>
       <section aria-label="Validation progress" className="grid min-w-0 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3">
-        <p className="font-semibold text-[var(--accent-soft)]">Staging · Receipt validation</p>
+        <div className="flex flex-wrap items-center justify-between gap-1 font-semibold text-[var(--accent-soft)]">
+          <p>Staging · Receipt validation</p>
+          {displayedState && <span className="rounded-full bg-[var(--surface-secondary)] px-2 py-1 text-xs capitalize">{displayedState}</span>}
+        </div>
         {status && <>
-          {index < 8 && <h3 className="text-xl font-semibold">{index + 1}. {names[index]}</h3>}
+          {index < 8 && <div>
+            <p className="text-xs text-[var(--text-secondary)]">Selected sample</p>
+            <h3 className="text-xl font-semibold">{index + 1}. {names[index]}</h3>
+            <p>Detected type · <span className="capitalize">{review?.decision?.direction ?? 'Unknown'}</span></p>
+          </div>}
           <div className="grid gap-1 tabular-nums">
-            {sent && !accepted ? <p>Usage pending verification</p> : <p>{used} used · {8 - used} remaining</p>}
+            {sent && !accepted ? <p>Usage pending verification</p> : <p>{used} used · {8 - used} remaining in total</p>}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-lg bg-[var(--surface-secondary)] p-2">
+                <p className="text-xs text-[var(--text-secondary)]">Can send now</p>
+                <strong className="text-lg">{canContinue ? status.sendableNow ?? 'Unknown' : 0}</strong>
+              </div>
+              <div className="rounded-lg bg-[var(--surface-secondary)] p-2">
+                <p className="text-xs text-[var(--text-secondary)]">Daily budget left</p>
+                <strong className="text-lg">{daily ?? 'Unknown'}</strong>
+              </div>
+            </div>
             <p>Passed {status.approved} · Reviewed Failed {status.failed ?? 0}</p>
             <p>Pending Review {sent && !accepted ? 'Unknown' : used - index}</p>
           </div>
           <div className="border-t border-[var(--border-subtle)] pt-2">
             {!['expired', 'complete', 'halted', 'unopened'].includes(status.state) &&
               <TimeLeft key={status.expiresAt} end={status.expiresAt} />}
-            <p className="text-[var(--text-secondary)]">{status.state === 'unopened' ? 'Start by' : 'Closes'} {new Date(status.expiresAt).toLocaleString()}</p>
+            <p className="text-[var(--text-secondary)]">{status.state === 'unopened' ? 'Start by' : 'Window deadline'} {new Date(status.expiresAt).toLocaleString()}</p>
           </div>
-          <p role="status" className="font-medium">
-            {canContinue ? caption.ready : held ?
-              'Uploads paused. ' + (status.holdReason ? holdMessages[status.holdReason] :
-                status.withheldRef ? holdMessages.withheld : status.failureRef ? holdMessages.missing : caption.held) :
-              status.state !== 'ready' ? caption[status.state] :
-                stage ? 'Please wait for the current step.' : 'Uploads paused. ' + (cause || 'Review this result first.')}
-          </p>
-          {status.state === 'ready' && !sent && <p className="break-all">{model}</p>}
+          {statusText && <p role="status" className="font-medium">{statusText}</p>}
+          {allowSelection && <p className="break-all">{model}</p>}
         </>}
       </section>
       {canFail && (
@@ -341,7 +376,7 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
       {stage && <p role="status" className="font-semibold">{stage}</p>}
       {status?.state === 'unopened' && !stage && !paused &&
         <Button type="button" onClick={() => void access('open')}>Start 72-hour window</Button>}
-      {status?.state === 'ready' && !sent && !paused && <>
+      {allowSelection && <>
         <p>Use a redacted copy. Hide names, phones, addresses, bank and account numbers, order IDs, references, QR codes and maps. Keep amount, currency, merchant, date, payment status and transaction labels.</p>
         <p>Google processes the image and response. Paid API data may be retained for safety or legal purposes. No transaction is saved.</p>
         {!stage && <Button asChild variant="secondary"><label htmlFor="receipt-file">{photo ? 'Replace redacted image' : 'Choose redacted image'}</label></Button>}
@@ -358,13 +393,17 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
       </>}
       {sent && stage && photo && !local && <Button type="button" onClick={() => void takeover()}>Use device now</Button>}
       {sent && photo && <p>A sent attempt may be charged. Switching or cancelling pauses the test.</p>}
-      <div ref={result}>{recognition && <ReceiptRecognitionInfo recognition={recognition} />}</div>
+      <div ref={result}>
+        {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
+        {review && diagnostic && <ValidationAmountSummary model={diagnostic} checked={review} />}
+      </div>
       {review && !local && <strong>{review.amountSen ? 'Ordinary expense suggested' : 'Separate review · No expense prefill'}</strong>}
       {safe && <p>Score the original below before editing. Report a merchant, category or date issue only if all critical details are correct.</p>}
     </>}
     {review && <ReceiptCheck fields={review} concealed={hidden} validation onMoneyChange={() => setChanged(true)} />}
     {!hidden && <>
-      {!stage && (stopped || (mismatch && !held)) && <p role="alert">Validation paused. {cause} Do not resend. Report the correlation ID if available.</p>}
+      {!stage && !closed && (paused || changed || (mismatch && !held)) &&
+        <p role="alert">Validation paused. {cause} Do not resend. Report the correlation ID if available.</p>}
       {canCheck && <Button type="button" variant="secondary" onClick={() => void access('status')}>Check review eligibility</Button>}
       {safe && <fieldset className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] p-3">
         <legend className="font-semibold">Score the original result</legend>
@@ -384,9 +423,13 @@ export default function ReceiptValidationPanel({ uid, privacy, onDirty, onExit }
         </Button>
         <p>Scoring never saves a transaction. Stop if money, direction, privacy or billing is in doubt.</p>
       </fieldset>}
-      <Button variant="ghost" type="button" onClick={leave}>Exit without saving</Button>
-      {status && (sent || held) && !stage && !['expired', 'halted'].includes(status.state) &&
-        <Button variant="danger" type="button" onClick={() => void access('stop')}>Stop validation</Button>}
+      <Button variant="secondary" type="button" onClick={leave}>Exit without saving</Button>
+      {canStop && <details className="mt-6 border-t border-[var(--danger-border)] pt-4">
+        <summary className="cursor-pointer py-3 font-semibold text-[var(--danger)]">End the entire validation window</summary>
+        <p className="my-3">Stopping permanently blocks every remaining upload. Used attempts and charges stay on record.
+          To leave only this screen, choose Exit without saving.</p>
+        <Button variant="danger" type="button" onClick={() => void access('stop')}>Stop validation</Button>
+      </details>}
     </>}
   </div>
 }

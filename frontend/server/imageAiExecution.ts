@@ -10,6 +10,7 @@ export interface ModelCallOptions {
   markJsonParseEnd?: (ok: boolean) => void
 }
 export interface ImageExecution {
+  readonly validationAmounts?: boolean
   attempt<T>(model: string, call: (options: ModelCallOptions) => Promise<T>): Promise<T>
 }
 export function until<T>(promise: Promise<T>, deadline: number): Promise<T> {
@@ -84,6 +85,8 @@ export function createImageExecution(budget: ImageAiBudget, input: ImageAdmissio
   let failure: { stage: string; errorType: string; upstreamStatus?: number; elapsedMs: number } | undefined
 
   return {
+    validationAmounts: input.scope === 'staging' && input.operation === 'receipt-ocr' &&
+      input.receiptTrial === true && (input.validation?.inspectAmounts === true || input.diagnostic !== undefined),
     get failure() { return failure },
     async attempt<T>(model: string, call: (options: ModelCallOptions) => Promise<T>) {
       if (closed || running || latestAttempt >= 2 || (latestAttempt > 0 && outcome !== 'ended') ||

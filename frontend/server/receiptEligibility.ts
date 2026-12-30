@@ -1,4 +1,5 @@
-import { validationGrant } from './validationBuild'
+import { diagnosticGrant, validationGrant } from './validationBuild'
+import { outcomes, stopReasons, type DiagnosticAction, type DiagnosticStatus } from '../shared/diagnosticValidation'
 import { reviewDetails, type ValidationStatus } from '../shared/validationWindow'
 import type { createImageAiRuntime } from './imageAiRuntime'
 import { until } from './imageAiExecution'
@@ -7,26 +8,49 @@ import { imageAiBuildScope, imageAiReceiptTrialStart } from './imageAiBuildConte
 import { receiptTrialEnd, receiptTrialName } from '../shared/receiptTrial'
 import { receiptTrialSample } from './receiptTrialSample'
 
-type Access = Pick<ReturnType<typeof createImageAiRuntime>, 'configured' | 'verifyToken' | 'checkAccess'> & Partial<Pick<ReturnType<typeof createImageAiRuntime>, 'validation'>>
+type Access = Pick<ReturnType<typeof createImageAiRuntime>, 'configured' | 'verifyToken' | 'checkAccess'> & Partial<Pick<ReturnType<typeof createImageAiRuntime>, 'validation' | 'diagnostic'>>
+
+async function diagnosticIntent(request: Request, end: number): Promise<DiagnosticAction | 'status' | null> {
+  if (request.headers.get('X-EdenOS-Diagnostic') !== '4413' || request.headers.has('X-EdenOS-Validation') ||
+    request.headers.has('X-EdenOS-Sample') || request.headers.has('X-EdenOS-Receipt-Trial')) return null
+  if (request.method === 'GET') return 'status'
+  const body = await until(request.text(), end)
+  if (body.length > 256) return null
+  const data = JSON.parse(body) as DiagnosticAction
+  if (!data || data.confirm !== true) return null
+  const n = Object.keys(data).length
+  if (data.action === 'open' && n === 2) return data
+  if (data.action === 'stop' && n === 3 && stopReasons.includes(data.reason)) return data
+  if (data.action === 'review' && n === 4 && outcomes.includes(data.outcome) && typeof data.proof === 'string') return data
+  return null
+}
 
 export function createReceiptEligibility(runtime: Access) {
   return async (request: Request) => {
-    const reply = (eligible: boolean, status = 200, details?: { validation: ValidationStatus } | { trial: 'used' | 'expired' } |
+    const reply = (eligible: boolean, status = 200, details?: { diagnostic: DiagnosticStatus } | { validation: ValidationStatus } | { trial: 'used' | 'expired' } |
       { trial: 'ready'; sampleBase64: string; expiresAt: number }) => Response.json({ eligible, ...details }, {
       status, headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
         Vary: 'Authorization, X-EdenOS-Sample' },
     })
     const validating = imageAiBuildScope === 'staging' && validationGrant !== null
-    if (request.method !== 'GET' && !(validating && request.method === 'POST')) return reply(false, 405)
+    const diagnosing = imageAiBuildScope === 'staging' && !!diagnosticGrant
+    if (request.method !== 'GET' && !((validating || diagnosing) && request.method === 'POST')) return reply(false, 405)
     const sample = request.headers.get('X-EdenOS-Sample')
     const staging = imageAiBuildScope === 'staging'
     if (sample !== null && (!staging || sample !== receiptTrialName)) return reply(false, 403)
     const token = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1]
     if (!token || !runtime.configured()) return reply(false, 403)
     try {
-      const end = Date.now() + 4000
+      const end = Date.now() + (diagnosing ? 9000 : 4000)
       const identity = await until(runtime.verifyToken(token), end)
       if (!identity?.google) return reply(false, 403)
+      if (diagnosing && diagnosticGrant) {
+        const action = await diagnosticIntent(request, end)
+        if (!action || !runtime.diagnostic) return reply(false, 400)
+        const diagnostic = await until(runtime.diagnostic(identity.uid, diagnosticGrant, action), end)
+        return reply(true, 200, { diagnostic })
+      }
+      if (request.headers.has('X-EdenOS-Diagnostic')) return reply(false, 403)
       if (validating && validationGrant !== null) {
         if (sample !== null || !runtime.validation) return reply(false, 403)
         const header = request.headers.get('X-EdenOS-Validation')
@@ -34,6 +58,7 @@ export function createReceiptEligibility(runtime: Access) {
         const action = request.method === 'GET' ? 'status' : detail ?? header
         if (action !== 'status' && action !== 'open' && action !== 'approve' && action !== 'review-failed' && action !== 'review-withheld' && action !== 'stop' &&
           action !== 'review-merchant' && action !== 'review-category' && action !== 'review-date') return reply(false, 400)
+        if (action === 'stop' && await until(request.text(), end) !== 'stop-entire-window') return reply(false, 400)
         const prefix = action === 'review-failed' ? 'quality-miss-confirmed:' :
           action === 'review-withheld' ? 'withheld-checked:' : undefined
         // A legacy "finish without saving" request must never count as explicit approval.

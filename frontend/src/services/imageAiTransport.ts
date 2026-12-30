@@ -1,6 +1,8 @@
 import { receiptResponseEvidence, type ObserveCloud } from '../ocr/receiptRecognition'
 import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName } from '../../shared/receiptTrial'
 import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
+import { diagnosticBuild } from './diagnosticAccess'
+import { samples, type Sample } from '../../shared/diagnosticValidation'
 
 export const imageAiMessages = {
   'ai-forbidden': 'Image AI is available to approved Google accounts. You can enter this manually.',
@@ -20,7 +22,11 @@ export const imageAiCodes = Object.keys(imageAiMessages) as ImageAiCode[]
 const requestKeys = new WeakMap<Blob, Map<string, string>>()
 const requestStates = ['not-sent', 'ended', 'running', 'unknown', 'retired'] as const
 export type ImageAiRequestState = typeof requestStates[number]
-export type ImageAiRequestMode = 'retry' | 'new' | { validationIndex: number }
+export type ImageAiRequestMode = 'retry' | 'new' | {
+  validationIndex: number
+  sample?: Sample
+  onDiagnostic?: (value: import('../../shared/validationWindow').ValidationAmount, model?: string) => void
+}
 export interface ImageAiResponse {
   ok: boolean; status: number; value: unknown
   retryAfter?: number; requestState?: ImageAiRequestState
@@ -68,6 +74,8 @@ export async function requestImageAi(operation: string, image: Blob,
   const validation = typeof mode === 'object'
   if (validation && (!stagingBuildInfo || operation !== 'receipt-ocr' || !Number.isInteger(mode.validationIndex) ||
     mode.validationIndex < 0 || mode.validationIndex >= 8)) throw Error('Unavailable')
+  if (diagnosticBuild && (!validation || !mode.sample || !samples.includes(mode.sample) ||
+    mode.validationIndex >= 5 || !mode.onDiagnostic)) throw Error('Unavailable')
   if (stagingBuildInfo && !validation) {
     const denied = { ok: false, status: 403, value: { code: 'ai-forbidden' } }
     if (operation !== 'receipt-ocr' || !globalThis.crypto?.subtle) return denied
@@ -76,9 +84,9 @@ export async function requestImageAi(operation: string, image: Blob,
   }
   let partition = requestKeys.get(image)
   if (!partition) { partition = new Map(); requestKeys.set(image, partition) }
-  const identity = `${user.uid}\0${operation}`
+  const identity = `${diagnosticBuild ? '4413.' : ''}${user.uid}\0${operation}`
   let key = partition.get(identity)
-  if (!key || mode === 'new') { key = `${Date.now()}.${crypto.randomUUID()}`; partition.set(identity, key) }
+  if (!key || mode === 'new') { key = `${diagnosticBuild ? '4413.' : ''}${Date.now()}.${crypto.randomUUID()}`; partition.set(identity, key) }
   const controller = new AbortController()
   const abort = () => controller.abort()
   parentSignal?.addEventListener('abort', abort, { once: true })
@@ -102,10 +110,14 @@ export async function requestImageAi(operation: string, image: Blob,
       const response = await fetch(`/.netlify/functions/${operation}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
           ...(stagingBuildInfo ? trialHeaders() : {}),
-          ...(stagingBuildInfo && validation ? { [receiptTrialHeader]: 'phase446-' + mode.validationIndex, 'X-EdenOS-Consent': 'redacted-single-upload' } : {}) },
+          ...(stagingBuildInfo && validation ? {
+            [receiptTrialHeader]: (diagnosticBuild ? 'phase4413-' : 'phase446-') + mode.validationIndex,
+            ...(diagnosticBuild && mode.sample ? { 'X-EdenOS-Sample-Type': mode.sample } : {}),
+            'X-EdenOS-Consent': 'redacted-single-upload',
+            ...(mode.onDiagnostic ? { 'X-EdenOS-Amount-View': 'session-only' } : {}) } : {}) },
         body, cache: 'no-store', redirect: 'error', signal: controller.signal,
       })
-      if (stagingBuildInfo && operation === 'receipt-ocr' && !controller.signal.aborted) observe?.(receiptResponseEvidence(response))
+      if (stagingBuildInfo && operation === 'receipt-ocr' && !controller.signal.aborted) observe?.(receiptResponseEvidence(response, diagnosticBuild))
       const requestState = requestStates.find(state => state === response.headers.get('X-Image-AI-Request-State'))
       const retryAfter = parseImageAiRetryAfter(response.headers.get('Retry-After'))
       return { ok: response.ok, status: response.status, value: await response.json().catch(() => null),

@@ -1,8 +1,9 @@
 import { currencyCodes, detectCurrency } from '../src/domain/currencyConversion'
 import { parseRinggitToSen } from '../src/lib/format'
-import { misplacedMoney, nonPrincipalContext, standaloneMoney, successLabel, walletContext, withoutBalanceMethod } from './walletEvidence'
+import { cashbackCue, cashbackHeading, hasPurchaseCue, misplacedMoney, nonPrincipalContext, splitCashbackLine,
+  standaloneMoney, successLabel, walletContext, withoutBalanceMethod } from './walletEvidence'
 
-const directions = ['expense', 'income', 'transfer', 'refund', 'top-up', 'repayment', 'reversal', 'unknown'] as const
+const directions = ['expense', 'income', 'transfer', 'refund', 'cashback', 'top-up', 'repayment', 'reversal', 'unknown'] as const
 const statuses = ['paid', 'pending', 'failed', 'cancelled', 'unknown'] as const
 const services = ['GrabFood', 'GrabCar', 'GrabMart', 'Apple Services', 'Merchant payment', 'Retail', 'Unknown'] as const
 const platforms = ['Grab', 'TNG', 'ShopeePay', 'DuitNow', 'Apple', 'Unknown'] as const
@@ -23,7 +24,7 @@ const events: [ReceiptDecision['direction'], RegExp][] = [
   ['repayment', /\b(?:repay(?:ment|ments|ing)?|loan payment|bill settlement|instal+ment payment)\b|还款|還款/iu],
   ['top-up', /\b(?:top[\s-]?up|reload|recharge|tambah nilai)\b|充值|储值|儲值/iu],
   ['transfer', /\b(?:transfer(?:red|s)?|sent to|received from|pindahan|pemindahan|remittance)\b|[转轉][账帳帐]|汇款|匯款|转入|轉入|转出|轉出/iu],
-  ['income', /\b(?:income|salary|received|credited|cashback|payout|deposit)\b|收入|已收款|入账|入賬/iu],
+  ['income', /\b(?:income|salary|received|credited|payout|deposit)\b|收入|已收款|入账|入賬/iu],
 ]
 
 export function paymentRisks(text: string) {
@@ -36,7 +37,9 @@ export function paymentRisks(text: string) {
   const hits = events.filter(([, pattern]) => pattern.test(normalized))
   // "Transfer received" still describes a transfer.
   const primary = hits.filter(([direction]) => direction !== 'income')
-  return { status, direction: primary.length > 1 ? 'unknown' as const : (primary[0] ?? hits[0])?.[0] }
+  const direction = primary.length > 1 ? 'unknown' as const : primary[0]?.[0] ??
+    (cashbackCue(normalized) ? 'cashback' as const : hits[0]?.[0])
+  return { status, direction }
 }
 
 export function purchaseService(text: string): Pick<ReceiptDecision, 'platform' | 'service'> {
@@ -92,20 +95,34 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const numbers = text.match(/[\d.,]+/g) ?? []
   const number = numbers[0] ?? ''
   const digits = number.replaceAll(',', '')
+  // A literal sen suffix is already in hundredths. It cannot supply MYR by
+  // itself or upgrade a purchase to an expense without the usual evidence.
+  const inSen = currency === 'MYR' && /^\d+$/u.test(number) && /\d\s*sen\b/iu.test(text)
   const exact = numbers.length === 1 && /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(number) &&
-    amount !== null && parseRinggitToSen(digits) === amount
+    amount !== null && (inSen ? Number(digits) : parseRinggitToSen(digits)) === amount
+  const token = inSen ? text.replace(/(?<=\d)\s*sen\b/iu, '').trim() : text
   const label = text.replace(currencyPattern, ' ').replace(/[\d.,]+/g, ' ').replace(/[:|：\s]+/g, ' ').trim()
   const final = finalLabel.test(label) || mixedLabel.test(label)
   const flowLabel = label.replace(/^[+−-]\s*|\s*[+−-]$/u, '').trim()
-  const wallet = risk.direction === 'transfer' || risk.direction === 'refund'
+  const rebate = splitCashbackLine(token)
+  if (rebate?.labelled && !risk.direction) risk.direction = 'cashback'
+  if (risk.direction && risk.direction !== 'cashback' && eventText.split('\n').some(cashbackHeading)) {
+    risk.direction = 'unknown'
+  }
+  const wallet = risk.direction === 'transfer' || risk.direction === 'refund' || risk.direction === 'cashback'
     ? walletContext(eventText, risk.direction, amount) : null
-  const independent = wallet?.anchor && symbols.length === 1 && standaloneMoney(text, symbols[0])
-  const flowAmount = independent || risk.direction && risk.direction !== 'unknown' && eventAmount.test(flowLabel) &&
+  if (risk.direction === 'cashback' &&
+      ((!wallet?.anchor && !rebate?.labelled) || final || hasPurchaseCue(summary) ||
+        /\b(?:salary|income|deposit|payout)\b|工资|工資|收入/iu.test(eventText))) risk.direction = 'unknown'
+  const credit = risk.direction === 'cashback' && !!rebate && currency === 'MYR'
+  const independent = wallet?.anchor && symbols.length === 1 && standaloneMoney(token, symbols[0])
+  const flowAmount = risk.direction === 'cashback' ? credit : independent ||
+    risk.direction && risk.direction !== 'unknown' && eventAmount.test(flowLabel) &&
     (text.match(/[+−-]/gu)?.length ?? 0) <= 1 && !/[+−-]\s*$/u.test(text)
-  const misplaced = (quotes && misplacedMoney(quotes.date, quotes.status, quotes.transaction)) ||
+  const misplaced = (quotes && misplacedMoney(quotes.date, quotes.status, quotes.transaction, risk.direction === 'cashback')) ||
     (!wallet && nonPrincipalContext(context))
   const conflictingNumber = misplaced || wallet?.conflict || (!!amount && competingFinal(context, amount))
-  const strongEvent = wallet && (wallet.anchor || (flowAmount && eventAmount.test(flowLabel)))
+  const strongEvent = risk.direction !== 'unknown' && wallet && (wallet.anchor || credit || (flowAmount && eventAmount.test(flowLabel)))
   if (strongEvent && risk.status === 'unknown' && successLabel(statusText, quotes?.status)) risk.status = 'paid'
   // Discounts and loyalty counters in separate context can explain a
   // difference, but cannot qualify a total for payment or supply its value.
@@ -113,7 +130,7 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const contextExcluded = excluded.test(guardedContext)
   const reviewableContext = !contextExcluded || !excluded.test(guardedContext.replace(
     /\b(?:discount|subtotal|sub total|grab\s*coins?|points?|rewards?)\b|折扣|优惠|優惠|小计|小計|积分|積分/giu, ' '))
-  const unsafe = excluded.test(merchant ?? '') || excluded.test(text) || (!flowAmount && /[-−–—+()]/u.test(text)) ||
+  const unsafe = excluded.test(merchant ?? '') || (!credit && excluded.test(text)) || (!flowAmount && /[-−–—+()]/u.test(text)) ||
     /(?:[$€£¥]|\b(?:RM|MYR|USD|SGD)\s*\d)/iu.test(label)
   const direction = risk.direction ?? (final && numbers.length > 0 && merchant && !platformHeading.test(merchant) && !unsafe && !contextExcluded && !['pending', 'failed', 'cancelled'].includes(risk.status)
     ? 'expense' : 'unknown')
@@ -124,6 +141,14 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const evidence = uncertain || conflictingNumber || risk.direction === 'unknown' || inconsistentCurrency || numbers.length > 1 || symbols.length > 1 ? 'conflict' :
     !numbers.length || !amount || !currency ? 'missing' : !exact ? 'conflict' :
     unsafe || !(final || flowAmount) ? 'unsafe' : needsReview || flowAmount ? 'review' : 'matched'
+  // Expose the first failed test as an enum, never the text or printed values.
+  const detail: import('./validationWindow').EvidenceDetail | undefined =
+    uncertain ? 'model-ambiguous' : misplaced ? 'context-money' : wallet?.conflict ? 'wallet-conflict' :
+    conflictingNumber ? 'competing-total' : risk.direction === 'unknown' ? 'direction-conflict' :
+    inconsistentCurrency || symbols.length > 1 ? 'currency-conflict' : numbers.length > 1 ? 'multiple-numbers' :
+    !numbers.length ? 'no-number' : !currency ? 'no-currency' : !amount ? undefined :
+    !exact ? 'number-mismatch' : unsafe ? 'excluded-line' : !(final || flowAmount) ? 'missing-anchor' :
+    !reviewableContext ? 'blocked-context' : undefined
   const status = risk.status
   const decision: ReceiptDecision = { ...labels, direction, status, evidence }
   if (amount && reviewableContext && (evidence === 'matched' || evidence === 'review')) decision.reviewSen = amount
@@ -136,7 +161,7 @@ export function assessReceipt(merchant: string | null, context: string, line: st
   const blankIssue: BlankIssue | undefined = withheld ? 'amount-withheld' :
     safeBlank && amount && evidence === 'missing' ? 'insufficient-evidence' :
     safeBlank && exact && final && evidence === 'review' ? 'no-review' : undefined
-  return { decision, currency, digits, blankIssue, modelCurrencyPresent: symbols.length > 0,
+  return { decision, currency, digits, blankIssue, detail, modelCurrencyPresent: symbols.length > 0,
     currencyConflict: inconsistentCurrency || symbols.length > 1,
     directionConflict: risk.direction === 'unknown',
     finalAmountEvidencePresent: final && exact && !unsafe,

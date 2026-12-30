@@ -9,6 +9,7 @@ import { FirebaseAuthContext } from '../src/state/firebaseAuthContextDefinition'
 import { RecordsContext } from '../src/state/recordsContextDefinition'
 import { CaptureSheet } from '../src/components/capture/CaptureSheet'
 import { firebaseInitialization } from '../src/lib/firebase'
+import { diagnosticFixture } from './diagnosticFixture.mjs'
 
 const lab = window.lab = {
   threshold: privacyAutoLockMs,
@@ -65,7 +66,14 @@ URL.createObjectURL = blob => {
 URL.revokeObjectURL = url => { activeUrls.delete(url); return revoke(url) }
 
 window.confirm = message => {
-  if (__EDEN_VALIDATION_446__ && message.startsWith('Stop validation for this entire window?')) return !lab.declineStop
+  if (__EDEN_DIAGNOSTIC_4413__) {
+    if (message.startsWith('Start the single 72-hour')) return !lab.declineOpen
+    if (message.includes('blocked permanently')) return !lab.declineStop
+  }
+  if (__EDEN_VALIDATION_446__ && message.startsWith('Stop validation for this entire window?')) {
+    if (!message.includes('blocked permanently')) throw Error('Missing permanent-stop warning')
+    return !lab.declineStop
+  }
   if (!message.includes('Gemini') || !/charg|cost|bill/i.test(message)) throw Error('Unexpected fixture prompt')
   counts.consent++
   return !lab.decline
@@ -74,6 +82,7 @@ const correlation = 'c0ffeec0-1a2b-4abc-8123-0123456789ab'
 const invalidRequest = () => { counts.invalid++; throw Error('Invalid synthetic request') }
 window.fetch = async (url, init = {}) => {
   const headers = new Headers(init.headers)
+  if (__EDEN_DIAGNOSTIC_4413__) return diagnosticFixture({ lab, options, counts, correlation, invalidRequest, url, init, headers })
   if (__EDEN_VALIDATION_446__) {
     if (headers.get('Authorization') !== 'Bearer synthetic-not-a-token' || init.cache !== 'no-store') return invalidRequest()
     if (url === '/.netlify/functions/receipt-eligibility') {
@@ -81,6 +90,16 @@ window.fetch = async (url, init = {}) => {
       const action = headers.get('X-EdenOS-Validation')
       lab.closes ??= Date.now() + 259200000
       if (action ? init.method !== 'POST' : (init.method || 'GET') !== 'GET' || init.body) return invalidRequest()
+      if (options.has('halted') || options.has('empty-budget') || options.has('diagnostic')) {
+        if (action) return invalidRequest()
+        const halted = options.has('halted'), blocked = options.has('empty-budget')
+        const index = halted ? 2 : Number(options.get('slot'))
+        return Response.json({ eligible: true, validation: {
+          state: halted ? 'halted' : blocked ? 'waiting' : 'ready', used: index + Number(halted),
+          approved: 0, reviewed: index, failed: index, expiresAt: lab.closes,
+          todayRemaining: blocked ? 0 : 2, sendableNow: halted || blocked ? 0 : 1,
+        } })
+      }
       if (options.has('held')) {
         const withheld = options.has('withheld'), unknown = options.has('unverified')
         const ref = 'b'.repeat(64)
@@ -115,7 +134,10 @@ window.fetch = async (url, init = {}) => {
         if (lab.failed || lab.approved || !options.has(action) || init.body !== action + ':' + correlation) return invalidRequest()
         lab.failed = action
       }
-      if (action === 'stop') lab.stopped = true
+      if (action === 'stop') {
+        if (init.body !== 'stop-entire-window') return invalidRequest()
+        lab.stopped = true
+      }
       const state = lab.stopped ? 'halted' : options.has('expired') ? 'expired' : lab.opened ? 'ready' : 'unopened'
       const approved = Number(!!lab.approved), failed = Number(!!lab.failed)
       return Response.json({ eligible: true, validation: { state, used: approved + failed, approved, failed,
@@ -123,11 +145,18 @@ window.fetch = async (url, init = {}) => {
     }
     const image = init.body?.get('image')
     if (url !== '/.netlify/functions/receipt-ocr' || init.method !== 'POST' || image?.type !== 'image/jpeg' ||
-        !headers.get('Idempotency-Key') || headers.get('X-EdenOS-Receipt-Trial') !== 'phase446-0' ||
+        !headers.get('Idempotency-Key') || headers.get('X-EdenOS-Receipt-Trial') !== 'phase446-' + (options.get('slot') ?? '0') ||
         headers.get('X-EdenOS-Consent') !== 'redacted-single-upload' || [...init.body.keys()].join() !== 'image') return invalidRequest()
     counts.sends++
     await new Promise(resolve => { lab.release = resolve })
     if (options.has('timeout')) return Response.json({ code: 'ai-timeout' }, {status: 504})
+    if (options.has('diagnostic')) {
+      if (!lab.syntheticResult) return invalidRequest()
+      const body = lab.syntheticResult
+      delete lab.syntheticResult
+      return Response.json({ ...body, validationProof: options.has('no-proof') ? undefined : correlation },
+        { headers: { 'X-EdenOS-Admission': 'accepted', 'X-EdenOS-Correlation': correlation } })
+    }
     if (options.has('blank')) return Response.json({
       merchant: 'Synthetic Cafe', amountSen: null, currency: 'MYR', receiptDate: '2026-12-18',
       validationProof: correlation, category: 'food', amountIssue: 'ambiguous', fallbackUsed: false,
