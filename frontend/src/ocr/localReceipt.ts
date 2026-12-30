@@ -1,4 +1,5 @@
-import { paymentRisks } from '../../shared/receiptDecision'
+import { assessReceipt, paymentRisks } from '../../shared/receiptDecision'
+import { cashbackHeading, splitCashbackLine, successLabel } from '../../shared/walletEvidence'
 import { PaddleStageError, type PaddleFailureDiagnostic } from './paddleWorkerClient.mjs'
 import { enhancementReasons, localErrorStage, preparedPaddle, type LocalErrorStage, type LocalFallback } from './localReceiptMode'
 import { ocrAssetBase } from './ocrAssetBase'
@@ -59,6 +60,27 @@ export interface ReceiptFieldDiagnostics {
   withheldReason?: WithheldReason
 }
 
+// A standalone wallet credit is never found by the purchase-total detector.
+// Require the same strict evidence as the cloud worksheet, including a single
+// printed currency amount and no competing reference, points or balance.
+function localCashback(lines: OcrLine[]) {
+  const headers = lines.filter(line => cashbackHeading(line.text))
+  const dates = /^(?:(?:date|tarikh|日期)\s*[:：]?\s*)?(?:20\d\d[-/.]\d\d?[-/.]\d\d?|\d\d?[-/.]\d\d?[-/.]20\d\d)$/iu
+  const values = lines.flatMap(line => {
+    const split = splitCashbackLine(line.text)
+    if (!split) return []
+    const money = paymentMoney(split.value)
+    return money ? [{ line, money }] : []
+  })
+  if (values.length !== 1) return []
+  const { line, money } = values[0]
+  const rest = lines.filter(row => row !== line && !dates.test(row.text)).map(row => row.text).join('\n')
+  const { decision } = assessReceipt(null, rest, line.text, money.amount, false)
+  const valid = decision.direction === 'cashback' && decision.reviewSen === money.amount
+  return [{ result: valid ? money : null, confidence: Math.min(line.score, ...headers.map(h => h.score)),
+    line, evidence: 'wallet cashback' }]
+}
+
 export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   const lines = input.map(line => ({ ...line, text: line.text.normalize('NFKC').replace(/\s+/gu, ' ').trim() })).filter(line => line.text)
   const context = transactionContext(lines)
@@ -67,6 +89,7 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   const retail = layout ? retailSettlement(lines, layout, threshold) : undefined
   if (retail?.method) context.paymentMethod = retail.method
   const state = paymentStatus(lines, context)
+  const cashback = context.direction === 'cashback'
   // Supplement layout-specific rules for explicit transaction headings only.
   // Footer policies, change/tender lines and loyalty balances are not transaction headings.
   const captions = lines.filter(line => !/refund policy|return policy|no refunds?|non.refundable|cash received|退货政策|退貨政策/iu.test(line.text))
@@ -74,15 +97,16 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   for (const { text } of lines) {
     if (/^(?:(?:payment|transaction|order)(?: status)?\s*[:：]?\s*(?:not |in progress|processing|declined|unsuccessful|awaiting|unpaid|incomplete|rejected|cancel|pending|failed)|(?:支付|付款|交易|订单|訂單)(?:状态|狀態)?\s*[:：]?\s*(?:尚未|仍未|未|待|处理中|處理中|已取消|失败|失敗)|(?:尚未|仍未|未|等待)(?:付款|支付|扣款)|(?:[转轉][账帳帐]|汇款|匯款|退回款项|退回款項)|belum (?:di)?bayar|tidak berjaya)/iu.test(text)) captions.push(text)
   }
-  const risk = paymentRisks(captions.join('\n'))
+  const risk = paymentRisks(cashback ? lines.map(line => line.text).join('\n') : captions.join('\n'))
   const riskBlocked = risk.direction !== undefined && ['expense', 'unknown'].includes(context.direction)
   const posBlocked = layout?.kind === 'pos' && (['void','reversal','declined'].includes(layout.operation) ||
     lines.some(line => line.score >= .83 && /^response code\s*[:：]?\s*(?!00\b)\d{2}\b/iu.test(line.text)))
   const settlementStatus = posBlocked || risk.status === 'cancelled' || risk.status === 'failed' ? 'failed' :
-    risk.status === 'pending' ? 'pending' : state.status
+    risk.status === 'pending' ? 'pending' : cashback && state.status === 'unknown' &&
+      lines.some(line => line.score >= threshold && successLabel(line.text)) ? 'completed' : state.status
   const settlementUncertain = state.uncertain || riskBlocked
   const blocked = settlementStatus === 'failed' || settlementStatus === 'pending' || settlementUncertain
-  const candidates = retail?.candidates ?? paymentCandidates(lines, context, settlementStatus)
+  const candidates = cashback ? localCashback(lines) : retail?.candidates ?? paymentCandidates(lines, context, settlementStatus)
   const winner = candidates.filter(item => item.result).sort((a, b) => b.confidence - a.confidence)[0]
   const value = winner?.result
   const values = candidates.flatMap(item => item.result ? [item.result] : [])
@@ -90,7 +114,7 @@ export function parseLocalReceipt(input: OcrLine[], engine: 'tess' | 'paddle') {
   const conflict = dispute || candidates.some(item => !item.result)
   const signConflict = value?.sign === 'minus' && context.direction === 'expense' && settlementStatus !== 'completed' ||
     value?.sign === 'plus' && (context.direction === 'expense' || context.transferSide === 'outgoing') ||
-    value?.sign === 'minus' && (['refund', 'income'].includes(context.direction) || context.transferSide === 'incoming')
+    value?.sign === 'minus' && (['refund', 'income', 'cashback'].includes(context.direction) || context.transferSide === 'incoming')
   const [date, receiptTime] = dateFrom(lines, layout?.kind === 'pos') ?? []
   const adjustment = (pattern: RegExp, deduction = false) => {
     const matches = lines.filter(line => line.score >= .74 && pattern.test(line.text)).map(line => {
@@ -209,6 +233,7 @@ export function combineLocalReads(first: LocalReceipt, second: LocalReceipt, pol
 
   const directions = [first.context.direction, second.context.direction]
   const directionConflict = first.context.directionAmbiguous || second.context.directionAmbiguous ||
+    directions.includes('cashback') && directions[0] !== directions[1] ||
     directions[0] !== directions[1] && !directions.includes('unknown') && protectedKind(first) === protectedKind(second)
   const serviceConflict = first.context.service !== second.context.service &&
     !refinement(first, second) && !refinement(second, first) &&

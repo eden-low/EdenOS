@@ -6,12 +6,13 @@ import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { shipsSiteAssets } from './scripts/siteRelease.mjs'
 import { stagingBuildMetadata } from './scripts/stagingBuildMetadata.ts'
+import { diagnosticGrantForBuild } from './scripts/prepareCosmosDiagnostics.ts'
 
 const ocrRelease = readOcrRelease(process.env.EDEN_OCR_RELEASE_SOURCE ?? fileURLToPath(new URL('./public/ocr-assets/', import.meta.url)))
 const stagingBuild = stagingBuildMetadata(process.env)
 
 export default defineConfig({
-  define: { __EDEN_VALIDATION_446__: JSON.stringify(!!stagingBuild), __EDENOS_SITE_ARTWORK__: JSON.stringify(shipsSiteAssets(process.env)), __EDENOS_STAGING_BUILD__: JSON.stringify(stagingBuild), __EDEN_OCR_ASSET_BASE__: JSON.stringify(ocrRelease?.descriptor.base ?? null), __EDEN_OCR_RELEASE__: JSON.stringify(ocrRelease?.descriptor ?? null) },
+  define: { __EDEN_VALIDATION_446__: 'false', __EDEN_DIAGNOSTIC_4413__: JSON.stringify(!!diagnosticGrantForBuild(process.env)), __EDENOS_SITE_ARTWORK__: JSON.stringify(shipsSiteAssets(process.env)), __EDENOS_STAGING_BUILD__: JSON.stringify(stagingBuild), __EDEN_OCR_ASSET_BASE__: JSON.stringify(ocrRelease?.descriptor.base ?? null), __EDEN_OCR_RELEASE__: JSON.stringify(ocrRelease?.descriptor ?? null) },
   build: {
     copyPublicDir: false,
     rolldownOptions: {

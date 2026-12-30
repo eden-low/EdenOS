@@ -28,34 +28,32 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('private trial build', () => {
-  it('embeds only the exact original into the dedicated module, with all probes disabled', () => {
+  it('keeps the original fixture verified offline while disabling the retired trial and probes', () => {
     const grant = now + '.' + (now + 60000) + '.' + 'b'.repeat(64)
     const files = imageAiBuildFiles(env, () => merge(marker + '\nEdenOS-Receipt-Timing-Grant: ' + grant +
       '\nEdenOS-Runtime-Sample-Grant: ' + grant))
     expect(matchesTrialReceipt('image/png', bytes.length, digest(bytes))).toBe(true)
-    expect(files.sample.includes(bytes.toString('base64'))).toBe(true)
-    expect(files.context).toContain('imageAiReceiptTrialStart: number | null = ' + now)
+    expect(files.sample.includes(bytes.toString('base64'))).toBe(false)
+    expect(files.context).toContain('imageAiReceiptTrialStart: number | null = null')
     expect(files.context).toContain('imageAiRuntimeSampleGrant: string | null = null')
     expect(files.context).toContain('imageAiReceiptTimingGrant: string | null = null')
     expect(files.context).not.toContain('iVBOR')
     const changed = Buffer.from(bytes)
     changed[changed.length - 1] ^= 1
-    expect(() => imageAiBuildFiles(env, merge, () => changed)).toThrow(/integrity/)
+    expect(matchesTrialReceipt('image/png', changed.length, digest(changed))).toBe(false)
   })
 
-  it('never reads or includes image bytes for Production, Preview, local, unmarked or ambiguous builds', () => {
-    const read = vi.fn(() => bytes)
+  it('never includes image bytes for Production, Preview, local, unmarked or ambiguous builds', () => {
     for (const [context, record] of [
       [{ ...env, CONTEXT: 'production', BRANCH: 'main' }, merge()],
       [{ ...env, CONTEXT: 'deploy-preview' }, merge()],
       [{}, merge()], [env, merge('no marker')], [env, merge(marker + '\n' + marker)],
       [env, merge().replace(sha, 'f'.repeat(40))], [env, merge().replace(/^parent .+\n/m, '')],
     ] as const) {
-      const files = imageAiBuildFiles(context, () => record, read)
+      const files = imageAiBuildFiles(context, () => record)
       expect(files.sample).toMatch(/receiptTrialSample: string \| null = null\n$/)
       expect(files.context).toContain('imageAiReceiptTrialStart: number | null = null')
     }
-    expect(read).not.toHaveBeenCalled()
   })
 })
 

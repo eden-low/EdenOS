@@ -28,6 +28,7 @@ import { ReceiptCaptureForm, type ReceiptRecognitionSource } from './ReceiptCapt
 import { useCaptureExit, useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import { useOcrSubject, useReceiptRoute } from '../../ocr/useOcrMode'
 import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
+import { diagnosticBuild } from '../../services/diagnosticAccess'
 import { TextCaptureForm } from './TextCaptureForm'
 
 type CaptureStep = 'menu' | 'expense' | 'expense-text' | 'expense-receipt' | 'expense-receipt-edit' | 'expense-receipt-manual-date' | 'expense-review' | 'exercise' | 'exercise-text' | 'exercise-screenshot' | 'exercise-review'
@@ -42,6 +43,7 @@ export function CaptureSheet(props: CaptureProps) {
 function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
   const privacy = useCapturePrivacy()
   const [receiptRoute] = useReceiptRoute()
+  const diagnostic = diagnosticBuild && receiptRoute === 'cloud-first'
   const deviceOnly = Boolean(stagingBuildInfo) || receiptRoute === 'manual' || receiptRoute === 'local-only'
   const {
     drafts,
@@ -422,12 +424,12 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
 
         {step === 'expense-receipt' && (
           <>
-            <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-              Receipt Capture
-            </DialogTitle>
-            <DialogDescription className="mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]">
-              Choose or paste one receipt image, then edit what was read.
-            </DialogDescription>
+              <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+                {diagnostic ? 'Diagnostic Validation' : 'Receipt Capture'}
+              </DialogTitle>
+              <DialogDescription className={diagnostic ? 'sr-only' : 'mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]'}>
+                {diagnostic ? 'Review a redacted image without saving a transaction.' : 'Choose or paste one receipt image, then edit what was read.'}
+              </DialogDescription>
             <ReceiptCaptureForm
               onContinue={(candidate, source, details) => {
                 setRecognition(details)

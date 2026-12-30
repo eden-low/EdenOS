@@ -63,7 +63,10 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (trace) trace.requestMs.bodyStart = trace.elapsedMs()
         stage = 'body'
         const key = request.headers.get('Idempotency-Key') ?? ''
-        if (!/^\d{13}\.[0-9a-f-]{36}$/i.test(key)) return json(400, { code: 'request-key' })
+        const diagnostic = !!sample && 'diagnostic' in sample.admission
+        if (!(diagnostic ? /^4413\.\d{13}\.[0-9a-f-]{36}$/i : /^\d{13}\.[0-9a-f-]{36}$/i).test(key)) {
+          return json(400, { code: 'request-key' })
+        }
         if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('multipart/form-data')) return json(415, { code: 'unsupported' })
         const length = Number(request.headers.get('Content-Length'))
         if (Number.isFinite(length) && length > MAX_IMAGE_BYTES + 8192) return json(413, { code: 'too-large' })
@@ -97,7 +100,9 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (trace) trace.requestMs.extractionEnd = trace.elapsedMs()
         outcome = 'done'
         // The proof is returned only if the settlement and HTTP deadline below both succeed.
-        return json(200, sample ? sample.response(result) : result)
+        const reply = json(200, sample ? sample.response(result, trace) : result)
+        if (diagnostic) reply.headers.set('Cache-Control', 'private, no-store')
+        return reply
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
       // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。
       if (execution) {

@@ -176,11 +176,12 @@ describe('isolated no-model clock sample', () => {
     const sha = 'a'.repeat(40)
     const env = { NETLIFY: 'true', CONTEXT: 'branch-deploy', BRANCH: 'staging', COMMIT_REF: sha }
     const read = () => `${sha} commit 256\ntree ${'d'.repeat(40)}\nparent ${'b'.repeat(40)}\nparent ${'c'.repeat(40)}\n\nMerge\nEdenOS-Runtime-Sample-Grant: ${line}\nEdenOS-Receipt-A-Trial: ${now}\n`
-    expect(receiptTimingGrantForBuild(env, read, 'runtime')).toBe(line)
-    expect(receiptTimingGrantForBuild(env, read, 'trial')).toBe(String(now))
+    const runtimeOnly = () => read().split('EdenOS-Receipt-A-Trial:')[0]
+    expect(receiptTimingGrantForBuild(env, runtimeOnly, 'runtime')).toBe(line)
+    expect(receiptTimingGrantForBuild(env, read, 'runtime')).toBeNull()
     expect(receiptTimingGrantForBuild(env, read)).toBeNull()
-    expect(receiptTimingGrantForBuild(env, () => read() + 'EdenOS-Runtime-Sample-Grant: ' + line, 'runtime')).toBeNull()
-    expect(receiptTimingGrantForBuild({ ...env, CONTEXT: 'deploy-preview' }, read, 'trial')).toBeNull()
+    expect(receiptTimingGrantForBuild(env, () => runtimeOnly() + 'EdenOS-Runtime-Sample-Grant: ' + line, 'runtime')).toBeNull()
+    expect(receiptTimingGrantForBuild({ ...env, CONTEXT: 'deploy-preview' }, runtimeOnly, 'runtime')).toBeNull()
   })
   it.each(['receipt-ocr', 'fitness-screenshot', 'batch-transactions-screenshot'] as const)('samples %s without Admin, extraction or logs', async operation => {
     vi.useFakeTimers(); vi.setSystemTime(now); build.sample = line

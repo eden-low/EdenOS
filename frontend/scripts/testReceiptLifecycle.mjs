@@ -15,6 +15,8 @@ const frontend = fileURLToPath(new URL('..', import.meta.url))
 const baseline = process.argv.includes('--baseline')
 const staging = process.argv.includes('--staging')
 const validation = process.argv.includes('--validation')
+const diagnostic = process.argv.includes('--diagnostic-validation')
+assert(!diagnostic || (staging && !validation && !baseline))
 const privacyOnly = process.argv.includes('--privacy')
 const uxOnly = process.argv.includes('--ux-only')
 const traceThreshold = process.argv.includes('--trace-threshold')
@@ -37,7 +39,8 @@ const frozen = new Set([
 ])
 const bundle = await build({
   configFile: false, root: frontend, publicDir: false, envDir: false, logLevel: 'error',
-  define: { __EDEN_VALIDATION_446__: JSON.stringify(validation), __EDENOS_STAGING_BUILD__: JSON.stringify(staging ? { schema: 1, sha: 'a'.repeat(40) } : null),
+  define: { __EDEN_DIAGNOSTIC_4413__: JSON.stringify(diagnostic), __EDEN_VALIDATION_446__: JSON.stringify(validation),
+    __EDENOS_STAGING_BUILD__: JSON.stringify(staging ? { schema: 1, sha: 'a'.repeat(40) } : null),
     'process.env.NODE_ENV': JSON.stringify('production') },
   plugins: [react(), tailwind(), {
     name: 'receipt-isolation', enforce: 'pre',
@@ -99,7 +102,7 @@ async function openPicker(device, query = '') {
   await session.click('#capture')
   await wait('document.querySelector(\'[aria-label="Expense Receipt"]\')', 'receipt entry')
   await session.click('[aria-label="Expense Receipt"]')
-  if (validation) return
+  if (validation || diagnostic) return
   if (query.includes('route=manual')) {
     await wait('document.querySelector("#expense-amount")', 'manual form without OCR')
     return
@@ -442,6 +445,8 @@ async function controlled(device, kind) {
   if (kind === 'expired') {
     await wait(visibleText('Window expired'), 'expiry')
     assert(!await evaluate(hasButton('Confirm one upload')))
+    assert(!await evaluate(visibleText('Validation paused')))
+    assert(!await evaluate(visibleText('Validation stopped')))
   } else {
     await wait(visibleText('1. GrabFood'), 'no-answer eligibility')
     if (kind === 'success') await shot(id + '-open')
@@ -524,6 +529,12 @@ async function controlled(device, kind) {
         await shot(id + '-restored')
         assert(!await evaluate(hasButton('Confirm Passed')))
         assert(!await evaluate(hasButton('Reviewed — Failed')))
+        assert(await evaluate('lab.button("Stop validation").closest("details").open === false'))
+        await evaluate('lab.button("Stop validation").closest("details").querySelector("summary").click()')
+        await wait(visibleText('Stopping permanently blocks every remaining upload.'), 'danger warning')
+        assert(await evaluate('lab.button("Stop validation").getBoundingClientRect().top - lab.button("Exit without saving").getBoundingClientRect().bottom > 70'))
+        await evaluate('lab.button("Stop validation").scrollIntoView({behavior:"instant",block:"end"})')
+        await shot(id + '-danger')
         await evaluate('lab.declineStop=true')
         await button('Stop validation')
         assert(!await evaluate('lab.stopped'))
@@ -539,6 +550,119 @@ async function controlled(device, kind) {
   assert.equal(!!await evaluate('lab.approved'), kind === 'success')
   results.push({ id, failed: [], counts: final.counts })
   console.log(id, 'ok')
+}
+
+// Start with synthetic provider fields in Node. Exercise the server amount gates,
+// single-use diagnostic envelope, client parsing and real Staging component.
+async function amountDiagnostics(device) {
+  const { tsImport } = await import('tsx/esm/api')
+  const { extractSingleReceipt, takeValidationAmount } = await tsImport('../server/receiptExtraction.ts', import.meta.url)
+  const { unitImageExecution } = await tsImport('../server/testSupport/imageAi.ts', import.meta.url)
+  const panel = 'document.querySelector(\'section[aria-label="Amount diagnostics"]\')'
+  const money = 'document.querySelector("input[inputmode=decimal]")'
+  const quota = 'Array.from(document.querySelectorAll(\'section[aria-label="Validation progress"] strong\'), node => node.textContent)'
+  for (const state of ['halted', 'empty-budget']) {
+    await openPicker(device, '&' + state)
+    const halted = state === 'halted'
+    await wait(visibleText(halted ? 'Validation stopped' : 'No allowance available'), 'unambiguous ' + state)
+    assert(!await evaluate(visibleText('Validation paused')))
+    assert(!await evaluate(visibleText('Ready to continue')))
+    assert(!await evaluate('document.querySelector("#receipt-file") || lab.button("Confirm Passed") || lab.button("Reviewed — Failed") || lab.button("Stop validation")'))
+    assert.deepEqual(await evaluate(quota), ['0', halted ? '2' : '0'])
+    if (halted) {
+      for (const label of ['3. Refund', '3 used · 5 remaining in total', 'Passed 0 · Reviewed Failed 2', 'Pending Review 1', 'Detected type · Unknown']) {
+        assert(await evaluate(visibleText(label)), label)
+      }
+      await shot(device + '-halted')
+    }
+    assert(await evaluate('!lab.counts.sends && !lab.counts.invalid && !lab.counts.records && !lab.counts.storage'))
+    results.push({ id: device + '-' + state, failed: [] })
+  }
+  const cases = [
+    // slot, quoted transaction type, printed amount, model sen, expected review, expected expense
+    ['cashback', 2, '现金回扣', '+RM0.01', 1, '0.01', 'None'],
+    ['conflict', 2, '现金回扣', '+RM0.01', 2, '', 'None'],
+    ['client-check', 2, 'Cashback', '+RM0.01', 1, '', 'None'],
+    ['negative-candidate', 1, 'DuitNow Transfer', '-RM0.01', -1, '', 'None'],
+    ['opposite', 2, 'Cash Back', '-RM0.01', 1, '', 'None'],
+    ['refund', 2, 'Refund', '+RM0.10', 10, '0.10', 'None'],
+    ['rebate', 2, 'Rebate', '+RM1.00', 100, '1.00', 'None'],
+    ['transfer', 1, 'DuitNow Transfer', '-RM276.00', 27600, '276.00', 'None'],
+    ['purchase', 0, null, '总价 RM23.00', 2300, '23.00', 'MYR 23.00'],
+    ['no-proof', 2, '现金回扣', '+RM0.01', 1, '0.01', 'None'],
+  ]
+  for (const [kind, slot, transactionEvidence, amountEvidence, amountSen, b, c] of cases) {
+    const id = device + '-amount-' + kind
+    const input = { transactionEvidence, amountEvidence, amountSen, merchant: slot ? null : 'Synthetic Cafe',
+      receiptDate: '2026-12-30', dateEvidence: '30/12/2026', statusEvidence: slot ? '成功' : '已支付',
+      purchaseContext: slot ? 'TNG' : 'GrabFood', category: null, ambiguousAmount: false }
+    const result = await extractSingleReceipt({ extract: async () => input },
+      { image: new Uint8Array(), mimeType: 'image/jpeg' }, 'synthetic',
+      { ...unitImageExecution, validationAmounts: true })
+    const validationAmount = takeValidationAmount(result)
+    assert.equal(validationAmount.candidateSen, amountSen)
+    assert.equal(takeValidationAmount(result), undefined)
+    // A conflicting flag on an otherwise valid response must independently
+    // clear the worksheet while preserving the read-only comparison.
+    if (kind === 'client-check') {
+      assert.equal(result.decision.reviewSen, 1)
+      result.diagnostics.directionConflict = true
+    }
+    await openPicker(device, '&diagnostic&slot=' + slot + '&' + kind)
+    await wait('document.querySelector("#receipt-file")', 'diagnostic picker')
+    assert.deepEqual(await evaluate(quota), ['1', '2'])
+    await session.select(imageBytes)
+    await wait('document.querySelector("input[type=checkbox]")?.disabled===false', 'diagnostic preview')
+    await evaluate('document.querySelector("input[type=checkbox]").click()')
+    await button('Confirm one upload')
+    await wait('lab.release && lab.counts.sends===1', 'explicit synthetic send')
+    await evaluate('lab.syntheticResult=' + JSON.stringify({ ...result, validationAmount }) + ';lab.release()')
+    await wait(money + '?.value===' + JSON.stringify(b), id + ' independent review value')
+    assert.deepEqual(await evaluate(quota), ['0', 'Unknown'])
+    assert(!await evaluate('lab.inspect().urls || document.querySelector("img[alt=\\"Redacted image preview\\"]")'))
+    if (kind === 'no-proof') {
+      assert(!await evaluate(panel))
+      assert(!await evaluate(hasButton('Confirm Passed')))
+    } else {
+      await wait(panel, id + ' diagnostic response')
+      const rows = await evaluate('Array.from(' + panel + '.querySelectorAll("dd:first-of-type"), node=>node.textContent)')
+      const expectedA = (amountSen < 0 ? '−MYR ' : 'MYR ') + (Math.abs(amountSen) / 100).toFixed(2)
+      assert.deepEqual(rows, [expectedA, b ? 'MYR ' + b : 'None', c], id)
+      assert(await evaluate(visibleText(amountSen < 0 ? 'Unverified · Invalid value' : 'Unverified · Display only')))
+      if (kind === 'client-check') assert(await evaluate(visibleText('Cleared by client checks')))
+      if (kind === 'conflict') assert(await evaluate(visibleText('Evidence detail · number mismatch')))
+      assert(await evaluate(panel + '.scrollWidth <= ' + panel + '.clientWidth + 1'))
+      assert(!await evaluate('document.querySelector("#expense-amount")'))
+      if (['cashback','conflict','rebate','opposite'].includes(kind)) {
+        assert(await evaluate(visibleText('Detected type · Cashback')))
+        assert(!await evaluate(hasButton('Confirm Passed')))
+      }
+      if (['cashback','conflict','transfer','purchase','client-check'].includes(kind)) {
+        await evaluate(panel + '.scrollIntoView({behavior:"instant",block:"center"})')
+        await shot(id)
+      }
+      if (kind === 'cashback') {
+        await evaluate('lab.event("blur");lab.event("hidden")')
+        await wait('!' + panel + ' && !' + money, 'candidate masked')
+        await evaluate('lab.event("visible");lab.event("focus")')
+        await wait(panel, 'candidate after short switch')
+        await evaluate('lab.lock()')
+        await wait('lab.locked && !' + panel + ' && !' + money, 'candidate removed on lock')
+        await evaluate('lab.unlock()')
+        await wait('!lab.locked && ' + money + '?.value==="0.01"', 'verified amount restored')
+        assert(!await evaluate(panel))
+      }
+    }
+    if (kind === 'conflict') await evaluate('lab.switchAccount()')
+    else await button('Exit without saving')
+    await wait('!' + panel + ' && !' + money, id + ' released')
+    const final = await inspect()
+    assert.equal(final.counts.sends, 1)
+    assert(!final.counts.invalid && !final.counts.records && !final.counts.external && !final.counts.storage && final.storageUnchanged && !final.urls)
+    assert(await evaluate('!lab.approved && !lab.failed && !lab.stopped'))
+    results.push({ id, failed: [], counts: final.counts })
+    console.log(id, 'ok')
+  }
 }
 
 async function separateReview(device) {
@@ -852,7 +976,14 @@ export async function runReceiptLifecycle(createDriver = createChromeDriver) {
       const [width, height] = { compact: [320, 690], standalone: [390, 844], desktop: [1440, 1000] }[device]
       await session.viewport({ width, height, deviceScaleFactor: 1, mobile: mobile(device) })
       if (privacyOnly) { await lockedEntries(device); continue }
+      if (diagnostic) {
+        const { runDiagnostic } = await import('./diagnosticLifecycle.mjs')
+        await runDiagnostic({ device, evaluate, wait, button, inspect, shot, session, openPicker, imageBytes, visibleText, results })
+        continue
+      }
       if (validation) {
+        await amountDiagnostics(device)
+        if (process.argv.includes('--diagnostics-only')) continue
         await recovery(device)
         for (const kind of ['return-first','change-first','lock','exit','account','cancel']) await validationPicker(device, kind)
         for (const kind of ['success','lock','switch','account','timeout','expired','cancel','blank','exit-result',
