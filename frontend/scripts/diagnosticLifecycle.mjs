@@ -2,8 +2,6 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { tsImport } from 'tsx/esm/api'
-      await wait(visibleText('A differs · B differs · C absent'), 'local numeric comparison')
-      assert(!await evaluate('lab.counts.actions || lab.inspect().editorMounted'))
 const { extractSingleReceipt, takeValidationAmount } = await tsImport('../server/receiptExtraction.ts', import.meta.url)
 const { unitImageExecution } = await tsImport('../server/testSupport/imageAi.ts', import.meta.url)
 const type = 'document.querySelector(\'[aria-label="Sample type"]\')'
@@ -165,6 +163,8 @@ export async function runDiagnostic({ device, evaluate, wait, button, inspect, s
         'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(lab.edit,"19.87");' +
         'lab.edit.dispatchEvent(new Event("input",{bubbles:true}))')
       await wait('!' + outcome, 'local correction never used as original grade')
+      await wait(visibleText('A differs · B differs · C absent'), 'local numeric comparison')
+      assert(!await evaluate('lab.counts.actions || lab.inspect().editorMounted'))
       await button('Discard my edit to score the original')
       await wait(outcome, 'restore original score')
     }
