@@ -15,13 +15,14 @@ import { extractSingleReceipt } from './receiptExtraction'
 import { historicalDocs } from './testSupport/diagnosticHistory'
 import { MemoryGuardStore, testImagePolicy } from './testSupport/imageAi'
 
-vi.mock('./validationBuild', () => ({ validationGrant: null, diagnosticGrant: 'owner-five-v1' }))
+vi.mock('./validationBuild', () => ({ validationGrant: null, diagnosticGrant: 'owner-final-five-v1' }))
 vi.mock('./imageAiBuildContext', () => ({ imageAiBuildScope: 'staging', imageAiReceiptTrialStart: null }))
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 const user = 'synthetic-owner'
-const grant = 'owner-five-v1'
+const grant = 'owner-final-five-v1'
 const legacy = guardPath('receipt_validation_446')
+const predecessor = guardPath('receipt_diagnostic_4413')
 const oldRequest = (index: number) => guardPath('req_' + digest('staging:phase446:slot:' + index))
 const requestPath = (index: number) => guardPath('req_' + diagnosticRequest(index))
 const dayMs = 86400000
@@ -41,7 +42,7 @@ function fixture() {
     diagnosticAccess(store, 'staging', user, grant, action)
   // A fresh adapter per request simulates a new device or a fresh function instance.
   async function claim(index: number, sample: Sample = 'GrabCar',
-    imageHash = digest('mock-photo-' + index), key = '4413.' + store.now + '.' + randomUUID()) {
+    imageHash = digest('mock-photo-' + index), key = '4415.' + store.now + '.' + randomUUID()) {
     const proof = randomUUID()
     const input: ImageAdmission = { scope: 'staging', uid: user, operation: 'receipt-ocr', singleReceipt: true,
       key, receiptTrial: true, correlation: randomUUID(), bodyHash: imageHash,
@@ -54,7 +55,7 @@ function fixture() {
         { latestAttempt: 1, confirmedAttempt: 1, outcome, admission: input, assessment })
     return { proof, input, owner, budget, permit, settle }
   }
-  const archive = () => structuredClone([legacy, oldRequest(0), oldRequest(1), oldRequest(2)].map(k => store.docs.get(k)))
+  const archive = () => structuredClone([legacy, oldRequest(0), oldRequest(1), oldRequest(2), predecessor].map(k => store.docs.get(k)))
   return { store, policy, access, claim, archive }
 }
 
@@ -63,14 +64,18 @@ it('keeps grant, namespaces, historical image fence and the 72-hour clock indepe
   const before = archive()
   expect(before[0]).toMatchObject({ used: 3, approved: 0, halted: true })
   expect(diagnosticPath()).not.toBe(legacy)
+  expect(diagnosticPath()).not.toBe(predecessor)
+  expect(diagnosticPath()).toBe(guardPath('receipt_diagnostic_4415'))
+  expect(before[4]?.attempts).toHaveLength(5)
   const ids = Array.from({ length: 5 }, (_, i) => requestPath(i))
   expect(new Set(ids).size).toBe(5)
+  for (let i = 0; i < 5; i++) expect(ids).not.toContain(guardPath('req_' + digest('staging:phase4413:attempt:' + i)))
   for (let index = 0; index < 8; index++) expect(ids).not.toContain(oldRequest(index))
   expect(await access()).toMatchObject({ state: 'unopened', used: 0, remaining: 5, sendableNow: 0 })
   expect(store.docs.has(diagnosticPath())).toBe(false)
   await expect(claim(0)).rejects.toThrow()
   for (const [scope, uid, token] of [['production', user, grant], ['staging', 'another', grant],
-    ['staging', user, 'owner-five-v2'], ['staging', user, '1798509236273']] as const) {
+    ['staging', user, 'owner-five-v1'], ['staging', user, 'owner-five-v2'], ['staging', user, '1798509236273']] as const) {
     await expect(diagnosticAccess(store, scope, uid, token, start)).rejects.toThrow()
   }
   expect(store.writes).toBe(0)
@@ -79,13 +84,45 @@ it('keeps grant, namespaces, historical image fence and the 72-hour clock indepe
   store.now += 1000
   expect(await access(start)).toEqual(opened)
   const historyImages = before[0]!.images as string[]
+  for (let index = 0; index < 5; index++) await expect(claim(0, 'GrabCar', digest('archived-image-' + index))).rejects.toThrow()
   for (const hash of historyImages) await expect(claim(0, 'Other', hash)).rejects.toThrow()
+  await expect(claim(0, 'GrabMart', digest('fresh'), '4413.' + store.now + '.' + randomUUID())).rejects.toThrow()
   await expect(claim(0, 'GrabMart', digest('fresh'), store.now + '.' + randomUUID())).rejects.toThrow()
   expect((await access()).used).toBe(0)
   store.now = opened.expiresAt!
   expect(await access(start)).toMatchObject({ state: 'expired', sendableNow: 0, expiresAt: opened.expiresAt })
   await expect(claim(0)).rejects.toThrow()
   expect(archive()).toEqual(before)
+})
+
+it.each(['actor', 'incomplete', 'pending', 'stopped', 'duplicate', 'changed-after-open'])(
+  'never reuses a damaged or changed predecessor archive (%s)', async defect => {
+    const { access, store, claim } = fixture()
+    const archive = store.docs.get(predecessor)!
+    const attempts = archive.attempts as Record<string, unknown>[]
+    if (defect === 'actor') archive.actor = digest('someone else')
+    if (defect === 'incomplete') attempts.pop()
+    if (defect === 'pending') delete attempts[4].review
+    if (defect === 'stopped') archive.stop = { reason: 'owner' }
+    if (defect === 'duplicate') attempts[1].image = attempts[0].image
+    if (defect === 'changed-after-open') {
+      await access(start)
+      attempts[4].image = digest('substitution')
+    }
+    const before = structuredClone(store.docs)
+    await expect(access(start)).rejects.toThrow()
+    await expect(claim(0)).rejects.toThrow()
+    expect(store.docs).toEqual(before)
+  })
+
+it('uses a single snapshot of the lease and day, month and owner counters per admission', async () => {
+  const { access, claim, store } = fixture()
+  await access(start)
+  store.reads = 0
+  await claim(0)
+  // policy + request; three journals, lease, three frozen and five new ledgers;
+  // three current counters plus two distinct previous-day counters.
+  expect(store.reads).toBe(2 + 12 + 5)
 })
 
 it.each(['missing', 'running', 'wrong-owner', 'extra-use', 'in-flight', 'unknown', 'duplicate'])(
@@ -217,7 +254,7 @@ it.each([
   ['diagnostic-missing', 'Missing Amount', 0, 0, 1], ['diagnostic-blank', 'Wrong Amount', 0, 0, 1],
   ['diagnostic-purchase', 'Wrong Merchant', 0, 0, 1], ['diagnostic-purchase', 'Wrong Category', 0, 0, 1],
   ['diagnostic-purchase', 'Wrong Date', 0, 0, 1], ['diagnostic-mismatch', 'Sample Mismatch', 0, 0, 0],
-  ['diagnostic-blank', 'Skipped', 0, 0, 0],
+  ['diagnostic-blank', 'Skipped', 0, 0, 0], ['diagnostic-blank', 'Technical Failure', 0, 0, 1],
 ] as const)('requires a real completed %s assessment for the manual outcome %s', async (assessment, outcome, passed, partial, failed) => {
   const { access, claim, store } = fixture()
   await access(start)
@@ -291,7 +328,7 @@ it.each(['direction-risk', 'amount-risk', 'unverified'] as const)(
     await access(start)
     const first = await claim(0)
     await first.settle(assessment)
-    for (const rating of ['Passed', 'Skipped', 'Partial', 'Missing Amount', 'Sample Mismatch'] as const) {
+    for (const rating of ['Passed', 'Skipped', 'Partial', 'Missing Amount', 'Sample Mismatch', 'Technical Failure'] as const) {
       await access(review(first.proof, rating)).catch(() => undefined)
       expect(await access()).toMatchObject({ sendableNow: 0, passed: 0, used: 1 })
     }
@@ -330,7 +367,7 @@ function http(output: Record<string, unknown> = modelOutput) {
   const verifyToken = async (uid: string) => ({ uid, google: uid !== 'guest' })
   const endpoint = createReceiptEligibility({ verifyToken, configured: () => true, checkAccess: async () => {},
     diagnostic: (uid, token, action) => diagnosticAccess(store, 'staging', uid, token, action) })
-  const control = (command?: unknown, uid = user, marker = '4413') => endpoint(new Request('https://synthetic.invalid/', {
+  const control = (command?: unknown, uid = user, marker = '4415') => endpoint(new Request('https://synthetic.invalid/', {
     method: command ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + uid,
       'Content-Type': 'application/json', 'X-EdenOS-Diagnostic': marker },
     body: command ? JSON.stringify(command) : undefined }))
@@ -354,8 +391,8 @@ function http(output: Record<string, unknown> = modelOutput) {
     const trace = createImageAiTimingTrace(randomUUID())
     traces.push(trace)
     return handler(new Request('https://synthetic.invalid/', { method: 'POST', body,
-      headers: { Authorization: 'Bearer ' + uid, 'X-EdenOS-Receipt-Trial': 'phase4413-0',
-        'Idempotency-Key': '4413.' + store.now + '.' + randomUUID(), 'X-EdenOS-Consent': 'redacted-single-upload',
+      headers: { Authorization: 'Bearer ' + uid, 'X-EdenOS-Receipt-Trial': 'phase4415-0',
+        'Idempotency-Key': '4415.' + store.now + '.' + randomUUID(), 'X-EdenOS-Consent': 'redacted-single-upload',
         'X-EdenOS-Amount-View': 'session-only', 'X-EdenOS-Sample-Type': sample, ...headers } }),
     createImageRequestTime(() => 30000, trace, true), trace)
   }
@@ -371,6 +408,7 @@ it('requires owner Google identity and new explicit intents at both HTTP boundar
     expect((await control(undefined, uid)).ok).toBe(false)
   }
   expect((await control(start, user, '446')).ok).toBe(false)
+  expect((await control(start, user, '4413')).ok).toBe(false)
   for (const command of [{ action: 'open' }, { action: 'open', confirm: false }, { action: 'approve', confirm: true }]) {
     expect((await control(command)).ok).toBe(false)
   }
@@ -380,18 +418,55 @@ it('requires owner Google identity and new explicit intents at both HTTP boundar
   expect(store.writes).toBe(0)
   expect((await control(start)).status).toBe(200)
   for (const uid of ['guest', 'another']) expect((await post('Other', uid)).ok).toBe(false)
-  for (const value of ['phase446-0', 'phase441-a', 'phase4413-5', '']) {
+  for (const value of ['phase446-0', 'phase441-a', 'phase4413-0', 'phase4415-5', '']) {
     expect((await post('GrabCar', user, { 'X-EdenOS-Receipt-Trial': value })).ok).toBe(false)
   }
   for (const header of ['X-EdenOS-Consent', 'X-EdenOS-Amount-View', 'X-EdenOS-Sample-Type', 'Idempotency-Key']) {
     expect((await post('GrabCar', user, { [header]: '' })).ok).toBe(false)
   }
   expect((await post('invalid')).ok).toBe(false)
+  expect((await post('GrabCar', user, { 'X-EdenOS-Diagnostic': '4413' })).ok).toBe(false)
+  expect((await post('GrabCar', user, { 'Idempotency-Key': '4413.' + store.now + '.' + randomUUID() })).ok).toBe(false)
   expect((await control({ action: 'stop', reason: 'owner' })).ok).toBe(false)
   expect((await control({ action: 'stop', reason: 'arbitrary text', confirm: true })).ok).toBe(false)
   expect(await (await control()).json()).toMatchObject({ diagnostic: { state: 'ready', used: 0 } })
   expect(payloads).toHaveLength(0)
   expect(archive()).toEqual(previous)
+})
+
+it('permits only explicit technical failure after one confirmed but unusable response', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { control, post, payloads, store, archive } = http({})
+  const before = archive()
+  await control(start)
+  const response = await post('GrabCar')
+  expect(response.ok).toBe(false)
+  expect(response.headers.get('X-Image-AI-Request-State')).toBe('ended')
+  expect(store.docs.get(requestPath(0))).toMatchObject({ started: 1, reserved: 0, inFlight: false,
+    assessment: 'diagnostic-technical', state: 'failed', terminalOutcome: 'ended' })
+  const state = (await (await control()).json()).diagnostic
+  expect(state).toMatchObject({ state: 'held', reason: 'technical', pending: 1, used: 1, remaining: 4, sendableNow: 0 })
+  expect(state.recoveryProof).toMatch(/^[a-f0-9]{64}$/)
+  for (const outcome of ['Passed', 'Partial', 'Skipped', 'Missing Amount', 'Sample Mismatch'] as const) {
+    expect((await control(review(state.recoveryProof, outcome))).ok).toBe(false)
+  }
+  const command = review(state.recoveryProof, 'Technical Failure')
+  for (let i = 0; i < 2; i++) {
+    const final = (await (await control(command)).json()).diagnostic
+    expect(final).toMatchObject({ state: 'ready', used: 1, passed: 0, failed: 1, pending: 0, remaining: 4 })
+  }
+  expect(archive()).toEqual(before)
+  expect(payloads).toHaveLength(1)
+  expect(store.docs.has(requestPath(1))).toBe(false)
+})
+
+it('never uses a technical recovery grade to discard a financial result', async () => {
+  const { access, claim } = fixture()
+  await access(start)
+  const attempt = await claim(0)
+  await attempt.settle('diagnostic-purchase')
+  await expect(access(review(attempt.proof, 'Technical Failure'))).rejects.toThrow()
+  expect(await access()).toMatchObject({ state: 'held', used: 1, pending: 1, sendableNow: 0 })
 })
 
 it('keeps selected category blind to the SDK, extraction and amount gates across all ten choices', async () => {

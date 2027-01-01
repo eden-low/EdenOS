@@ -35,13 +35,13 @@ function stagingMessage(env: NodeJS.ProcessEnv, readCommit = () => execFileSync(
   }
 }
 
-const diagnosticMarker = 'EdenOS-Diagnostic-Validation-4413: owner-five-v1'
+const diagnosticMarker = 'EdenOS-Diagnostic-Validation-4415: owner-final-five-v1'
 
 // 混用历史标记、重复标记、拼写歧义一律拒绝。这里仅允许部署入口，开窗仍需 Owner 单独确认。
 function diagnosticFrom(message: string) {
   const markers = message.split(/\r?\n/).filter(line =>
-    /^\s*EdenOS-(?:Diagnostic-Validation|Receipt-Validation|Receipt-A-Trial|Receipt-Timing-Grant|Runtime-Sample-Grant)/i.test(line))
-  return markers.length === 1 && markers[0] === diagnosticMarker ? 'owner-five-v1' : null
+    /EdenOS-(?:Diagnostic-Validation|Receipt-Validation|Receipt-A-Trial|Receipt-Timing-Grant|Runtime-Sample-Grant)/i.test(line))
+  return markers.length === 1 && markers[0] === diagnosticMarker ? 'owner-final-five-v1' : null
 }
 
 export function diagnosticGrantForBuild(env: NodeJS.ProcessEnv, readCommit?: () => string) {

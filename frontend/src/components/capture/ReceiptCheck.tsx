@@ -1,4 +1,5 @@
 import { paymentQuestion } from '../../ocr/receiptReview'
+import { receiptReviewReason } from '../../ocr/receiptReviewReason'
 import { financeModuleCopy } from '../../lib/financeModuleCopy'
 import { Button } from '../ui/button'
 import { useState } from 'react'
@@ -71,9 +72,8 @@ export function ReceiptCheck({ fields, concealed, onMoneyChange, onPaid, validat
     {!ask && decision.evidence === 'unsafe' && decision.reviewSen && <p role="status">
       {zh ? '金额未经验证，请核对原始凭证。此处不能创建支出。' : 'Unverified amount. Check the original. This cannot create an expense.'}
     </p>}
-    {!ask && decision.evidence === 'review' && decision.reviewSen && decision.direction === 'expense' &&
-      <p>{zh ? '请核对最终付款金额。配送完成不能证明已付款。' : 'Check this total against the final payment. Delivery alone does not confirm payment.'}</p>}
-    {!ask && <p>{decision.evidence === 'conflict' && (zh ? '证据冲突，请核对原始金额。' : 'The evidence conflicts. Check the original amount. ')}
+    {!ask && <p className="font-medium">{receiptReviewReason(fields, zh)}</p>}
+    {!ask && <p>
       {zh ? '核对内容只保留在内存中，不会创建支出。手动输入将从空白表单开始。' : 'This check stays in memory. It can’t create an expense. Manual entry starts fresh.'}</p>}
     <fieldset disabled={ask} className="grid min-w-0 grid-cols-1 gap-3">
       <div className="grid min-w-0 grid-cols-1 gap-2 @min-[17rem]:grid-cols-[minmax(0,1fr)_6rem]">

@@ -2,11 +2,11 @@
 export const samples = ['GrabFood', 'GrabCar', 'GrabMart', 'TNG Payment', 'DuitNow Transfer',
   'Apple Services', 'ShopeePay', 'Refund', 'Cashback', 'Other'] as const
 export const outcomes = ['Passed', 'Partial', 'Missing Amount', 'Wrong Amount', 'Wrong Direction',
-  'Wrong Merchant', 'Wrong Category', 'Wrong Date', 'Sample Mismatch', 'Skipped', 'Unknown'] as const
+  'Wrong Merchant', 'Wrong Category', 'Wrong Date', 'Sample Mismatch', 'Technical Failure', 'Skipped', 'Unknown'] as const
 export const stopReasons = ['owner', 'privacy', 'amount', 'direction', 'duplicate', 'billing', 'identity'] as const
 export const diagnosticStates = ['unopened', 'ready', 'waiting', 'held', 'halted', 'complete', 'expired'] as const
 export const diagnosticReasons = [...stopReasons, 'settlement', 'budget', 'unknown', 'original-required',
-  'mismatch', 'review', 'blank', 'busy'] as const
+  'mismatch', 'review', 'blank', 'technical', 'busy'] as const
 export type Sample = typeof samples[number]
 export type Outcome = typeof outcomes[number]
 export type StopReason = typeof stopReasons[number]

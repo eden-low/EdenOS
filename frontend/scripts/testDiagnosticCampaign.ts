@@ -16,9 +16,9 @@ if (!/^127\.0\.0\.1:\d{4,5}$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '') ||
     (process.env.GCLOUD_PROJECT && process.env.GCLOUD_PROJECT !== projectId)) {
   throw Error('An isolated local demo-edenos-rules Firestore emulator is required')
 }
-const app = initializeApp({ projectId }, 'diagnostic-4413-demo')
+const app = initializeApp({ projectId }, 'diagnostic-4415-demo')
 const db = getFirestore(app)
-const grant = 'owner-five-v1', uid = 'synthetic-owner'
+const grant = 'owner-final-five-v1', uid = 'synthetic-owner'
 const open = { action: 'open', confirm: true } as const
 const review = (proof: string, outcome: Outcome): DiagnosticAction => ({ action: 'review', proof, outcome, confirm: true })
 
@@ -50,13 +50,13 @@ async function fixture(simulateDayRollover = false) {
   const read = async (path: string) => (await db.doc(prefix + path).get()).data()
   const access = (action: DiagnosticAction | 'status' = 'status') => diagnosticAccess(adapter(), 'staging', uid, grant, action)
   const assertHistory = async () => {
-    const keys = [guardPath('receipt_validation_446'), ...[0, 1, 2].map(i => guardPath('req_' + validationRequest(i)))]
+    const keys = [guardPath('receipt_validation_446'), guardPath('receipt_diagnostic_4413'), ...[0, 1, 2].map(i => guardPath('req_' + validationRequest(i)))]
     for (const key of keys) assert.deepEqual(await read(key), history.get(key))
   }
   async function admit(index: number, image = digest('synthetic-' + index)) {
     const proof = randomUUID()
     const admission: ImageAdmission = { uid, scope: 'staging', operation: 'receipt-ocr',
-      key: '4413.' + now() + '.' + randomUUID(), correlation: randomUUID(), receiptTrial: true,
+      key: '4415.' + now() + '.' + randomUUID(), correlation: randomUUID(), receiptTrial: true,
       singleReceipt: true, bodyHash: image, diagnostic: { grant, index, proofHash: digest(proof), sample: 'GrabMart' } }
     const owner = imageRequestOwner(admission)
     const budget = createImageAiBudget(adapter())
@@ -83,6 +83,9 @@ try {
   assert.equal(new Set(clocks).size, 1)
   assert.equal((await access(open)).expiresAt, clocks[0])
   await assert.rejects(admit(0, digest('historical-image-1')))
+  await assert.rejects(admit(0, digest('archived-image-4')))
+  assert.equal((await access()).used, 0)
+  await assertHistory()
   const attempts = await Promise.allSettled(Array.from({ length: 8 }, () => admit(0)))
   const wins = attempts.filter(r => r.status === 'fulfilled')
   assert.equal(wins.length, 1)

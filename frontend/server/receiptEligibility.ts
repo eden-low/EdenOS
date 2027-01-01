@@ -11,7 +11,7 @@ import { receiptTrialSample } from './receiptTrialSample'
 type Access = Pick<ReturnType<typeof createImageAiRuntime>, 'configured' | 'verifyToken' | 'checkAccess'> & Partial<Pick<ReturnType<typeof createImageAiRuntime>, 'validation' | 'diagnostic'>>
 
 async function diagnosticIntent(request: Request, end: number): Promise<DiagnosticAction | 'status' | null> {
-  if (request.headers.get('X-EdenOS-Diagnostic') !== '4413' || request.headers.has('X-EdenOS-Validation') ||
+  if (request.headers.get('X-EdenOS-Diagnostic') !== '4415' || request.headers.has('X-EdenOS-Validation') ||
     request.headers.has('X-EdenOS-Sample') || request.headers.has('X-EdenOS-Receipt-Trial')) return null
   if (request.method === 'GET') return 'status'
   const body = await until(request.text(), end)

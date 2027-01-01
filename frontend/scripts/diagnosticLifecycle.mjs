@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { tsImport } from 'tsx/esm/api'
-
+      await wait(visibleText('A differs · B differs · C absent'), 'local numeric comparison')
+      assert(!await evaluate('lab.counts.actions || lab.inspect().editorMounted'))
 const { extractSingleReceipt, takeValidationAmount } = await tsImport('../server/receiptExtraction.ts', import.meta.url)
 const { unitImageExecution } = await tsImport('../server/testSupport/imageAi.ts', import.meta.url)
 const type = 'document.querySelector(\'[aria-label="Sample type"]\')'
@@ -101,13 +102,27 @@ export async function runDiagnostic({ device, evaluate, wait, button, inspect, s
     await wait(progress, initial)
     assert(!await evaluate(picker + ' || lab.button("Start 72-hour window")'))
     if (initial === 'held') {
-      assert.deepEqual(await evaluate('Array.from(' + outcome + '.options, o=>o.value).slice(1)'), ['Missing Amount','Sample Mismatch','Skipped'])
+      assert.deepEqual(await evaluate('Array.from(' + outcome + '.options, o=>o.value).slice(1)'), ['Missing Amount','Sample Mismatch','Technical Failure','Skipped'])
       await confirm('Missing Amount')
       await wait(picker, 'review left 4 attempts')
       assert.equal(await evaluate('lab.quota.remaining'), 4)
     }
     await record(initial, 0, Number(initial === 'held'))
   }
+  await openPicker(device, '&initial=held&technical')
+  await wait(outcome, 'settled technical failure')
+  assert.deepEqual(await evaluate('Array.from(' + outcome + '.options, o=>o.value).slice(1)'), ['Technical Failure'])
+  await confirm('Technical Failure')
+  await wait('lab.button("Next sample")', 'explicit next sample')
+  await button('Next sample')
+  assert.deepEqual(await evaluate('[lab.grade,lab.quota.used,lab.quota.remaining,lab.quota.failed]'), ['Technical Failure',1,4,1])
+  await record('technical-recovery', 0, 1)
+  await openPicker(device, '&initial=unopened&offline-once')
+  await wait(visibleText('Status not confirmed'), 'status offline')
+  await button('Check status')
+  await wait('lab.button("Start 72-hour window")', 'read-only status recovery')
+  assert(!await evaluate(picker + ' || lab.counts.actions || lab.counts.sends'))
+  await record('status-recovery')
   const cases = [
     ['cashback', 'Cashback', '现金回扣', '+RM0.01', 1, 'MYR 0.01', 'None', 'Partial'],
     ['transfer', 'DuitNow Transfer', 'DuitNow Transfer', '-RM276.00', 27600, 'MYR 276.00', 'None', 'Passed'],

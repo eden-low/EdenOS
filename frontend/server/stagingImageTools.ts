@@ -12,8 +12,8 @@ import type { App } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
 import type { ValidationAction } from '../shared/validationWindow'
-import { digest, guardPath, validationAccess, ImageAiError, type ImageOperation, type ImageScope } from './imageAiBudget'
-import { blankIssueFor, takeValidationAmount, type ReceiptExtractionResult } from './receiptExtraction'
+import { digest, guardPath, validationAccess, ImageAiError, singleReceiptModel, type ImageOperation, type ImageScope } from './imageAiBudget'
+import { blankIssueFor, takeValidationAmount, ReceiptExtractionUnavailableError, type ReceiptExtractionResult } from './receiptExtraction'
 import { ordinaryExpense } from '../shared/receiptDecision'
 import type { ValidationAssessment } from './imageAiBudget'
 import type { ImageAiTimingTrace } from './imageAiTimingTrace'
@@ -51,13 +51,24 @@ export function auditedBlank(ledgerBinding: string) {
 export const priorRequest = () => digest('staging:phase441:receipt-a')
 export const campaignDocument = () => guardPath('receipt_validation_446')
 
+// 仅可证明供应商已返回并正常解码、但无法形成业务结果时，才允许人工记录技术失败。
+// 未知型号、未收到响应、SDK 失败、超时与重复尝试都不能走这条恢复路径。
+export function technicalReceiptFailure(error: unknown, trace?: ImageAiTimingTrace): ValidationAssessment | undefined {
+  const attempt = trace?.attempts[0]
+  if (error instanceof ReceiptExtractionUnavailableError && trace?.admission === 'accepted' &&
+      trace.attempts.length === 1 && attempt?.upstreamStatus === 200 && attempt.requestedModel === singleReceiptModel &&
+      attempt.modelVersion?.startsWith(singleReceiptModel) && attempt.atMs.fetchStart !== undefined &&
+      attempt.atMs.sdkDecoded !== undefined && attempt.atMs.jsonParseEnd !== undefined &&
+      attempt.atMs.providerEnd !== undefined && attempt.atMs.failure === undefined) return 'diagnostic-technical'
+}
+
 export function openSample(request: Request, operation: ImageOperation) {
   if (operation !== 'receipt-ocr') return
   const marker = request.headers.get(receiptTrialHeader)
   if (diagnosticGrant) {
-    const index = /^phase4413-([0-4])$/.exec(marker ?? '')?.[1]
+    const index = /^phase4415-([0-4])$/.exec(marker ?? '')?.[1]
     const sample = samples.find(name => name === request.headers.get('X-EdenOS-Sample-Type'))
-    if (index === undefined || !sample || request.headers.get('X-EdenOS-Consent') !== 'redacted-single-upload' ||
+    if (request.headers.has('X-EdenOS-Diagnostic') || index === undefined || !sample || request.headers.get('X-EdenOS-Consent') !== 'redacted-single-upload' ||
         request.headers.get('X-EdenOS-Amount-View') !== 'session-only' ||
         request.headers.has('X-EdenOS-Validation') || request.headers.has('X-EdenOS-Sample')) return
     const proof = randomUUID()
