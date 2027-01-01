@@ -45,7 +45,7 @@ export function choice<T extends string>(list: readonly T[], input: unknown) {
   return list.find(value => value === input) ?? null
 }
 
-const reviewFields = new Set(['merchant', 'pendingSen', 'currency', 'receiptDate', 'category', 'type',
+const reviewFields = new Set<string>(['merchant', 'pendingSen', 'currency', 'receiptDate', 'category', 'type',
   'status', 'paymentMethod', 'platform', 'warning'] satisfies Array<keyof DailyReceipt>)
 
 // 客户端重新检查结构和单位。只接收本接口白名单字段，旧金额响应不得被当成确认结果。
