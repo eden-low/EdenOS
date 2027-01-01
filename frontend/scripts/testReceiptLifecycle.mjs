@@ -134,7 +134,11 @@ try {
       await preview.waitFor()
       await wait('document.querySelector("img[alt*=preview]")?.naturalWidth')
       assert((await preview.evaluate(e => e.naturalWidth)) <= 2200)
-      if (!pending) assert(await send.isEnabled())
+      if (!pending) {
+        // Decoded dimensions may be visible before React handles the image load event.
+        await wait('Array.from(document.querySelectorAll("button")).some(b => b.textContent.includes("Send to Gemini") && !b.disabled)')
+        assert(await send.isEnabled())
+      }
     }
     await open('preview-and-save','save')
     const photo = { name: 'mock.png', mimeType: 'image/png',
