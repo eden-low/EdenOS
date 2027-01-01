@@ -90,6 +90,29 @@ try {
   }
 
 
+  // 对照普通生产单收据路径。只执行本地许可与结算，不连接外部模型。
+  for (const single of [false, true]) {
+    await reset()
+    const input = { uid: 'alice', scope: 'production' as const, operation: 'receipt-ocr' as const,
+      key: Date.now() + '.' + randomUUID(), bodyHash: digest('synthetic-counter-batch'),
+      ...(single ? { singleReceipt: true as const } : {}) }
+    const owner = imageRequestOwner(input)
+    const budget = createImageAiBudget(store)
+    const admit = () => budget.admit(input, owner, 'gemini-3.5-flash-lite', () => Date.now() + 20000)
+    const before = performance.now()
+    await admit()
+    const admitMs = Math.round(performance.now() - before)
+    const admissionBatches = readOperations
+    assert.equal(admissionBatches, single ? 2 : 3)
+    assert.equal(reads, 6)
+    await budget.finish(owner, 'done', { latestAttempt: 1, confirmedAttempt: 1, outcome: 'ended', admission: input })
+    assert.deepEqual({ reads, readOperations, writes, callbacks }, { reads: 8, readOperations: single ? 3 : 4, writes: 7, callbacks: 2 })
+    events.push({ test: 'receipt-admission-batch', single, admissionBatches, admitMs, reads, readOperations, writes, callbacks })
+    await assert.rejects(admit(), { code: 'request-processed' })
+    assert.equal(writes, 7)
+    assert.equal((await db.doc(guardPath('req_' + owner.requestId)).get()).data()?.started, 1)
+  }
+
   // 单次验收跨设备与请求键共享同一账本。放宽本地夹具的并发和日额，排除其他门禁碰巧串行化的假阳性。
   const trialPolicy = testImagePolicy()
   trialPolicy.scopes.staging.allowedUids = ['alice']

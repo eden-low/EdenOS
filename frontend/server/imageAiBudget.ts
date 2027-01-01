@@ -479,11 +479,15 @@ export function createImageAiBudget(store: GuardStore) {
         inFlight: false, deadline: now + remainingMs,
         leaseUntil: now + policy.applicationLease.durationMs }
       const paths = keys(r), dirty = new Set<string>()
-      const uidSnapshot = await tx.get(paths[2])
+      // Only after policy and request checks. A single receipt reads its independent
+      // counters and lease together. Keep the cheaper UID-first path for other operations.
+      const shared = [paths[0], paths[1], guardPath('leases')]
+      const batchCounters = input.singleReceipt ? await tx.getAll([...shared, paths[2]]) : undefined
+      const uidSnapshot = batchCounters?.[3] ?? await tx.get(paths[2])
       const uid = counter(uidSnapshot.data, now, 35)
       // 已消费额度可以提前拒绝；预留额度要等可退役租约确认后再判断。
       if (uid.spent >= policy.limits.uidDaily || (r.scope === 'staging' && uid.stagingSpent >= policy.limits.stagingUidDaily)) throw new ImageAiError('ai-quota', 429)
-      const [dayDoc, monthDoc, leaseDoc] = await tx.getAll([paths[0], paths[1], guardPath('leases')])
+      const [dayDoc, monthDoc, leaseDoc] = batchCounters ?? await tx.getAll(shared)
       const snapshots = new Map([[paths[0], dayDoc], [paths[1], monthDoc], [paths[2], uidSnapshot]])
       const valuesByPath = new Map<string, Counter>([[paths[2], uid]])
       function readCounter(path: string, days: number, required = false) {
