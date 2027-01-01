@@ -396,12 +396,12 @@ function http(output: Record<string, unknown> = modelOutput) {
         'X-EdenOS-Amount-View': 'session-only', 'X-EdenOS-Sample-Type': sample, ...headers } }),
     createImageRequestTime(() => 30000, trace, true), trace)
   }
-  return { store, access, archive, control, post, payloads, traces }
+  return { store, access, archive, control, post, payloads, traces, seedExisting: () => access(start) }
 }
 
 it('requires owner Google identity and new explicit intents at both HTTP boundaries', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const { store, control, post, payloads, archive } = http()
+  const { store, control, post, payloads, archive, seedExisting } = http()
   const previous = archive()
   for (const uid of ['guest', 'another']) {
     expect((await control(start, uid)).ok).toBe(false)
@@ -416,7 +416,11 @@ it('requires owner Google identity and new explicit intents at both HTTP boundar
   expect(initial.headers.get('Cache-Control')).toContain('private')
   expect((await initial.json()).diagnostic).toMatchObject({ state: 'unopened', sendableNow: 0 })
   expect(store.writes).toBe(0)
-  expect((await control(start)).status).toBe(200)
+  expect((await control(start)).status).toBe(400)
+  expect(store.writes).toBe(0)
+  await seedExisting()
+  expect((await control(start)).status).toBe(400)
+  expect((await (await control()).json()).diagnostic).toMatchObject({ state: 'ready', used: 0 })
   for (const uid of ['guest', 'another']) expect((await post('Other', uid)).ok).toBe(false)
   for (const value of ['phase446-0', 'phase441-a', 'phase4413-0', 'phase4415-5', '']) {
     expect((await post('GrabCar', user, { 'X-EdenOS-Receipt-Trial': value })).ok).toBe(false)
@@ -436,9 +440,9 @@ it('requires owner Google identity and new explicit intents at both HTTP boundar
 
 it('permits only explicit technical failure after one confirmed but unusable response', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const { control, post, payloads, store, archive } = http({})
+  const { control, post, payloads, store, archive, seedExisting } = http({})
   const before = archive()
-  await control(start)
+  await seedExisting()
   const response = await post('GrabCar')
   expect(response.ok).toBe(false)
   expect(response.headers.get('X-Image-AI-Request-State')).toBe('ended')
@@ -472,8 +476,8 @@ it('never uses a technical recovery grade to discard a financial result', async 
 it('keeps selected category blind to the SDK, extraction and amount gates across all ten choices', async () => {
   const requests = new Set<string>()
   for (const sample of samples) {
-    const { control, post, store, traces, payloads } = http()
-    await control(start)
+    const { control, post, store, traces, payloads, seedExisting } = http()
+    await seedExisting()
     const response = await post(sample)
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toContain('private')
@@ -504,8 +508,8 @@ it.each([
   ['Cashback', 'Cashback', 'cashback', '+RM0.01', 1],
 ] as const)('allows %s in first position, preserving separate review and explicit manual scoring',
   async (sample, transactionEvidence, direction, amountEvidence, amountSen) => {
-    const { control, post, payloads } = http({ ...modelOutput, transactionEvidence, amountEvidence, amountSen })
-    await control(start)
+    const { control, post, payloads, seedExisting } = http({ ...modelOutput, transactionEvidence, amountEvidence, amountSen })
+    await seedExisting()
     const result = await (await post(sample)).json()
     expect(result.decision).toMatchObject({ direction, reviewSen: amountSen })
     expect(result.amountSen).toBeNull()
@@ -527,8 +531,8 @@ it.each([
   [4570, 'Paid RM 55.80', 'extracted', 4570, null, 'Wrong Amount'],
   [4570, 'Wallet balance RM 45.70', 'extracted', 4570, null, 'Missing Amount'],
 ] as const)('separates candidate %s from review and prefill on %s', async (amountSen, amountEvidence, phase, candidateSen, safeSen, outcome) => {
-  const { control, post, traces, payloads, store } = http({ ...purchase, amountSen, amountEvidence })
-  await control(start)
+  const { control, post, traces, payloads, store, seedExisting } = http({ ...purchase, amountSen, amountEvidence })
+  await seedExisting()
   const response = await post('GrabCar')
   expect(response.status).toBe(200)
   const fields = await response.json()
@@ -547,8 +551,8 @@ it.each([
 
 it.each(['Refund', 'DuitNow Transfer', 'Cashback'] as const)(
   'halts an ordinary expense detected on a %s submission without changing the extracted receipt', async sample => {
-    const { post, control, payloads, store } = http(purchase)
-    await control(start)
+    const { post, control, payloads, store, seedExisting } = http(purchase)
+    await seedExisting()
     const response = await post(sample)
     expect(response.status).toBe(200)
     const fields = await response.json()

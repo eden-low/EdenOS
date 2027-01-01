@@ -19,7 +19,8 @@ async function diagnosticIntent(request: Request, end: number): Promise<Diagnost
   const data = JSON.parse(body) as DiagnosticAction
   if (!data || data.confirm !== true) return null
   const n = Object.keys(data).length
-  if (data.action === 'open' && n === 2) return data
+  // Only the existing, already-open 4.4.15 ledger may finish. No HTTP action can start it.
+  if (data.action === 'open') return null
   if (data.action === 'stop' && n === 3 && stopReasons.includes(data.reason)) return data
   if (data.action === 'review' && n === 4 && outcomes.includes(data.outcome) && typeof data.proof === 'string') return data
   return null

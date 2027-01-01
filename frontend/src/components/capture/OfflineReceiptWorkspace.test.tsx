@@ -19,16 +19,6 @@ vi.mock('firebase/auth', () => ({
     return () => undefined
   },
 }))
-vi.mock('../../ocr/photo', async original => ({
-  ...await original<typeof import('../../ocr/photo')>(), editPhoto: async (blob: Blob) => blob,
-}))
-vi.mock('../../ocr/localReceipt', () => ({
-  recognizeLocalReceipt: async () => ({
-    engine: 'tess', context: { merchant: 'Synthetic shop', direction: 'expense', platform: 'receipt', service: 'unknown' },
-    confirmedAmount: { currency: 'MYR', amount: 1234 }, candidate: { amountSen: 1234 },
-  }),
-}))
-
 function token() {
   return { expirationTime: new Date(Date.now() + 60_000).toISOString(), claims: { sub: 'guest-a', aud: 'demo-offline' } }
 }
@@ -48,12 +38,11 @@ async function openReceipt() {
   const { rerender } = render(view())
   const user = { uid: 'guest-a', getIdTokenResult: vi.fn(async () => token()) }
   await notify(user)
-  fireEvent.click(screen.getByRole('button', { name: 'Read a receipt offline' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Enter manually offline' }))
   return { rerender, user }
 }
 
 function enterDetails() {
-  fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
   fireEvent.change(screen.getByLabelText('Merchant'), { target: { value: 'Synthetic shop' } })
   fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '12.30' } })
   fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'MYR' } })
@@ -109,60 +98,15 @@ describe('offline receipt memory', () => {
     rerender(view())
     expectDetails()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter manually offline' }))
     expect((screen.getByLabelText('Amount') as HTMLInputElement).value).toBe('')
   })
 
-  it('preserves the selected photo through a short recheck and releases it on a real PIN lock', async () => {
-    const { user, rerender } = await openReceipt()
-    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
-      target: { files: [new File(['synthetic'], 'synthetic.png', { type: 'image/png' })] },
-    })
-    await screen.findByAltText('Receipt preview')
-    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-    fireEvent(document, new Event('visibilitychange'))
-    expectConcealed()
-    let release!: (result: ReturnType<typeof token>) => void
-    user.getIdTokenResult.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
-    visibility.mockReturnValue('visible')
-    fireEvent(document, new Event('visibilitychange'))
-    expectConcealed()
-    expect(screen.queryByRole('button', { name: 'Read On Device' })).toBeNull()
-    await act(async () => release(token()))
-    expect(screen.getByAltText('Receipt preview').getAttribute('src')).toBe('blob:synthetic')
-    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
-    rerender(view(true))
-    expectConcealed()
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:synthetic')
-    rerender(view())
-    expect(screen.queryByAltText('Receipt preview')).toBeNull()
-  })
-
-  it('keeps the local result concealed through BFCache and a pending recheck, then discards it on an ordinary pagehide', async () => {
-    const { user, rerender } = await openReceipt()
-    fireEvent.change(screen.getByLabelText('Choose receipt image'), {
-      target: { files: [new File(['synthetic'], 'synthetic.png', { type: 'image/png' })] },
-    })
-    await screen.findByAltText('Receipt preview')
-    fireEvent.click(screen.getByRole('button', { name: 'Read On Device' }))
-    await screen.findByText(/MYR 12\.34/)
-    fireEvent(window, new PageTransitionEvent('pagehide', { persisted: true }))
-    expectConcealed()
-    let release!: (result: ReturnType<typeof token>) => void
-    user.getIdTokenResult.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
-    fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }))
-    expectConcealed()
-    await act(async () => release(token()))
-    expect(screen.getByText(/MYR 12\.34/)).toBeTruthy()
-    rerender(view(true))
-    expectConcealed()
-    rerender(view())
-    expect(screen.getByText(/MYR 12\.34/)).toBeTruthy()
-    fireEvent(window, new PageTransitionEvent('pagehide', { persisted: false }))
-    expectConcealed()
-    await notify(user)
-    expect(screen.getByRole('button', { name: 'Read a receipt offline' })).toBeTruthy()
-    expectConcealed()
+  it('offers manual details only and never loads or uploads a photo', async () => {
+    await openReceipt()
+    expect(document.querySelector('input[type=file]')).toBeNull()
+    expect(screen.queryByText(/Gemini/)).toBeNull()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
   })
 
   it('starts empty when sign-out and the next sign-in with the same UID are batched together', async () => {
@@ -175,8 +119,7 @@ describe('offline receipt memory', () => {
       firebase.change(firebase.auth.currentUser)
     })
     expectConcealed()
-    fireEvent.click(screen.getByRole('button', { name: 'Read a receipt offline' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter manually offline' }))
     expect((screen.getByLabelText('Amount') as HTMLInputElement).value).toBe('')
   })
 
@@ -194,8 +137,7 @@ describe('offline receipt memory', () => {
     expect(screen.getByText('Receipt access is locked')).toBeTruthy()
     rerender(view())
     await notify(user)
-    fireEvent.click(screen.getByRole('button', { name: 'Read a receipt offline' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter manually offline' }))
     expect((screen.getByLabelText('Amount') as HTMLInputElement).value).toBe('')
     expect((screen.getByLabelText('Merchant') as HTMLInputElement).value).toBe('')
   })

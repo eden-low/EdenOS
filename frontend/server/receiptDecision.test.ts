@@ -2,7 +2,7 @@
 import { expect, it, vi } from 'vitest'
 import { extractSingleReceipt, validateReceiptExtraction } from './receiptExtraction'
 import { samples, scoreSamples } from './testSupport/receiptCases'
-import { checkCloudFields, paymentQuestion } from '../src/ocr/receiptReview'
+import { checkCloudFields, paymentQuestion } from './testSupport/archivedConflicts'
 import type { ReceiptCandidate } from '../src/types/receipt'
 
 const historical = ['refund', 'transfer', 'balance', 'payment-pending', 'payment-failed', 'no-evidence', 'no-digits']

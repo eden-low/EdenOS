@@ -58,7 +58,7 @@ export function View() {
 export function Fixture() {
   const [uid, setUid] = useState('one')
   useLayoutEffect(() => { lab.switchAccount = () => setUid('two') }, [])
-  return <FirebaseAuthContext.Provider key={uid} value={{uid, isAnonymous: true, firestore: {app: {options:{projectId:'synthetic'}}}}}>
+  return <FirebaseAuthContext.Provider key={uid} value={{uid, isAnonymous: false, firestore: {app: {options:{projectId:'synthetic'}}}}}>
     <PrivacyLockProvider><UserSettingsContext.Provider value={settings}>
       <FinancePlanningContext.Provider value={plans}><FinanceRulesContext.Provider value={{status:'loaded',rules:[]}}>
         <AnimeProgressContext.Provider value={{status:'loaded',items:[]}}><RecordsContext.Provider value={records}>

@@ -1,3 +1,4 @@
+import { dailyReceiptIntent, reviewHeader } from '../shared/receiptIntent'
 import { staging } from './imageAiBuildFeatures'
 import { randomUUID } from 'node:crypto'
 import { imageAiBuildScope } from './imageAiBuildContext'
@@ -12,6 +13,7 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 const responseHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }
 export interface ReceiptOcrDependencies<T = ReceiptExtractionResult> {
   singleReceipt?: true
+  confirmReceipt?: true
   verifyToken: (token: string) => Promise<ImageIdentity | null>
   isConfigured: () => boolean
   getBudget: () => { budget: ImageAiBudget; scope: ImageScope }
@@ -58,9 +60,14 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (!identity) return json(401, { code: 'auth' })
         if (!identity.google) return json(403, { code: 'ai-forbidden' })
         if (!dependencies.isConfigured()) return json(503, { code: 'ai-disabled' })
-        const trial = imageAiBuildScope === 'staging'
+        // 日常调用必须来自一次明确确认。拒绝混合标记，绝不把旧验收请求降级成日常扣费。
+        const intent = request.headers.get(reviewHeader)
+        const daily = dependencies.confirmReceipt && dependencies.singleReceipt && operation === 'receipt-ocr' &&
+          dailyReceiptIntent(request.headers.keys(), intent)
+        if (intent !== null && !daily) return json(403, { code: 'ai-forbidden' })
+        const trial = imageAiBuildScope === 'staging' && !daily
         const sample = trial ? staging?.openSample(request, operation) : undefined
-        if (trial && !sample) return json(403, { code: 'ai-forbidden' })
+        if (trial && !sample || dependencies.confirmReceipt && !daily && !sample) return json(403, { code: 'ai-forbidden' })
         if (trace) trace.requestMs.bodyStart = trace.elapsedMs()
         stage = 'body'
         const key = request.headers.get('Idempotency-Key') ?? ''
@@ -75,7 +82,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         try {
           const bodyDeadline = requestTime.deadline('model', true)
           const form = await until(request.formData(), bodyDeadline)
-          if (trial && (Array.from(form.keys()).length !== 1 || !form.has('image'))) {
+          if ((trial || daily) && (Array.from(form.keys()).length !== 1 || !form.has('image'))) {
             return json(403, { code: 'ai-forbidden' })
           }
           image = form.get('image')
@@ -102,7 +109,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         outcome = 'done'
         // The proof is returned only if the settlement and HTTP deadline below both succeed.
         const reply = json(200, sample ? sample.response(result, trace) : result)
-        if (diagnostic) reply.headers.set('Cache-Control', 'private, no-store')
+        if (diagnostic || daily) reply.headers.set('Cache-Control', 'private, no-store')
         return reply
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
       // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。

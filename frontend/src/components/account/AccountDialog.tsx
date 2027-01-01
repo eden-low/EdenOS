@@ -183,7 +183,7 @@ export function AccountDialog({ children, open: controlledOpen, onOpenChange, on
             {view === 'ocr' ? 'OCR & Camera' : view === 'tools' ? 'Tools & Diagnostics' : 'Account'}
           </DialogTitle>
           <DialogDescription className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">
-            {view === 'ocr' ? 'Choose how this device reads receipts.' : view === 'tools' ? 'Optional checks for this browser. Each tool runs only when you choose.' : isAnonymous
+            {view === 'ocr' ? 'Manage photo sharing and camera access.' : view === 'tools' ? 'Optional checks for this browser. Each tool runs only when you choose.' : isAnonymous
               ? 'Connect Google to use this same EdenOS account on another device.'
               : 'Your EdenOS account is connected to Google.'}
           </DialogDescription>

@@ -1,21 +1,31 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FirebaseAuthContext, type FirebaseSession } from '../../state/firebaseAuthContextDefinition'
 import { ReceiptCaptureForm } from './ReceiptCaptureForm'
 import { FitnessScreenshotCaptureForm } from './FitnessScreenshotCaptureForm'
 import { BatchScreenshotInput } from '../finance/BatchScreenshotInput'
 
+vi.mock('../../ocr/receiptSelectionKey', () => ({ receiptSelectionKey: async () => 'synthetic' }))
 vi.mock('../../services/receiptOcrService', async (original) => ({ ...await original<object>(), readReceiptImage: vi.fn() }))
 vi.mock('../../services/fitnessScreenshotService', () => ({ readFitnessScreenshot: vi.fn() }))
 vi.mock('../../services/batchScreenshotService', async (original) => ({ ...await original<object>(), readBatchTransactionScreenshot: vi.fn() }))
 const blob = () => new Blob(['synthetic image bytes'], { type: 'image/png' })
 const item = (image = blob()) => ({ types: [image.type], getType: vi.fn(async () => image) })
 const props = () => ({ onContinue: vi.fn(), onCancel: vi.fn(), onManual: vi.fn(), onDirtyChange: vi.fn() })
+function SignedInReceipt(callbacks: ReturnType<typeof props>) {
+  return <FirebaseAuthContext.Provider value={{ uid: 'paste-test', isAnonymous: false } as FirebaseSession}>
+    <ReceiptCaptureForm {...callbacks} />
+  </FirebaseAuthContext.Provider>
+}
 const entries = [
-  { name: 'Receipt', component: ReceiptCaptureForm, preview: 'Receipt preview', input: 'receipt-file' },
+  { name: 'Receipt', component: SignedInReceipt, preview: 'Receipt preview', input: 'receipt-file' },
   { name: 'Fitness', component: FitnessScreenshotCaptureForm, preview: 'Fitness screenshot preview', input: 'fitness-screenshot-file' },
   { name: 'Batch', component: BatchScreenshotInput, preview: 'Transaction history screenshot preview', input: 'batch-screenshot-file' },
 ]
 beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() =>
+    ({ translate() {}, rotate() {}, drawImage() {}, fillRect() {} } as unknown as CanvasRenderingContext2D))
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(fn => fn(new Blob(['encoded'], { type: 'image/jpeg' })))
   vi.stubGlobal('isSecureContext', true)
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 100, height: 100, close: vi.fn() })))
   URL.createObjectURL = vi.fn(() => `blob:synthetic-${vi.mocked(URL.createObjectURL).mock.calls.length}`)
@@ -32,7 +42,7 @@ describe.each(entries)('$name image input', ({ component: Component, preview, in
     const callbacks = props()
     render(<Component {...callbacks} />)
     expect(read).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Paste Image / 粘贴图片' }))
+    fireEvent.click(screen.getByRole('button', { name: input === 'receipt-file' ? 'Paste Image' : 'Paste Image / 粘贴图片' }))
     expect(read).toHaveBeenCalledOnce()
     expect(screen.queryByAltText(preview)).toBeNull()
     await act(async () => allow([item()]))

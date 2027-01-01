@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { scoreQuality } from './testSupport/quality447'
 import { validateReceiptExtraction } from './receiptExtraction'
-import { checkCloudFields, paymentQuestion } from '../src/ocr/receiptReview'
+import { checkCloudFields, paymentQuestion } from './testSupport/archivedConflicts'
 
 const controls = scoreQuality()
 it.each(controls)('$id keeps expense prefill and review evidence separate', row => {

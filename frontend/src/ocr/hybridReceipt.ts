@@ -3,8 +3,6 @@ import { checkReceiptAccess } from '../services/receiptAccess'
 import { readReceiptImage, ReceiptOcrError } from '../services/receiptOcrService'
 import type { ObserveCloud } from './receiptRecognition'
 import type { ImageAiRequestMode } from '../services/imageAiTransport'
-import type { LocalReceipt } from './localReceipt'
-import { enhancementReasons } from './localReceiptMode'
 import { startReceiptStage } from './receiptTiming'
 
 // 客户端体验上限包含资格检查；取消浏览器等待不代表上游已停止或不会计费。
@@ -62,22 +60,4 @@ export async function readCloudOnce(image: Blob, uid: string, signal: AbortSigna
     signal.removeEventListener('abort', stop)
     attempt.abort()
   }
-}
-
-export { receiptSelectionKey } from './receiptSelectionKey'
-
-export function requiresSeparateReview(read: LocalReceipt) {
-  const electronicConflict = read.diagnostics?.electronicDocument &&
-    (read.diagnostics.withheldReason === 'arithmetic-or-amount-conflict' || read.diagnostics.withheldReason === 'engine-conflict')
-  return Boolean(read.paymentConflict || read.engineDisagreement || read.context.directionAmbiguous ||
-    read.settlementStatus === 'pending' || read.settlementStatus === 'failed' || read.settlementNeedsReview || electronicConflict ||
-    read.diagnostics?.withheldReason === 'date-missing' || read.diagnostics?.withheldReason === 'risk-blocked' ||
-    read.context.direction !== 'expense')
-}
-
-export function readyForReceiptReview(read: LocalReceipt) {
-  return !requiresSeparateReview(read) && read.context.direction === 'expense' &&
-    read.confirmedAmount && !read.candidate.amountIssue && !read.needsEnhancement && !read.paymentConflict && !read.diagnostics?.withheldReason &&
-    Boolean(read.candidate.title && read.candidate.occurredAt && read.candidate.category &&
-      (read.candidate.amountSen || read.candidate.originalAmount)) && enhancementReasons(read).length === 0
 }

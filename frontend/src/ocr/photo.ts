@@ -1,4 +1,4 @@
-import { prepareReceiptImage, RECEIPT_INPUT_MAX_BYTES, ReceiptImageInputError, validateReceiptImage } from '../services/receiptImage'
+import { prepareReceiptImage, RECEIPT_UPLOAD_MAX_BYTES, RECEIPT_INPUT_MAX_BYTES, ReceiptImageInputError, validateReceiptImage } from '../services/receiptImage'
 
 export interface Crop {
   left: number
@@ -102,14 +102,44 @@ export async function prepareCaptureImage(source: Blob, signal?: AbortSignal): P
   return prepareReceiptImage(await decodeStillHeif(source, signal))
 }
 
-export async function editPhoto(source: Blob, rotate: number, crop: Crop, maxSide = 1800, quality = .89) {
+// Safari versions without createImageBitmap still get one metadata-free canvas export.
+async function openPhoto(source: Blob, signal?: AbortSignal) {
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' })
+    return { image: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() }
+  }
+  const image = new Image()
+  const url = URL.createObjectURL(source)
+  const close = () => {
+    image.onload = image.onerror = null
+    image.src = ''
+    URL.revokeObjectURL(url)
+  }
+  let fail: (() => void) | undefined
+  try {
+    await new Promise<void>((resolve, reject) => {
+      fail = () => reject(new ReceiptImageInputError('invalid'))
+      image.onerror = fail
+      image.onload = () => resolve()
+      signal?.addEventListener('abort', fail, { once: true })
+      signal?.throwIfAborted()
+      image.src = url
+    })
+    return { image, width: image.naturalWidth, height: image.naturalHeight, close }
+  } catch (cause) { close(); throw cause }
+  finally { if (fail) signal?.removeEventListener('abort', fail) }
+}
+
+export async function editPhoto(source: Blob, rotate: number, crop: Crop, maxSide = 1800, quality = .89, signal?: AbortSignal) {
   validateReceiptImage(source)
   if (Object.values(crop).some(value => !Number.isFinite(value) || value < 0 || value > .35) || rotate % 90 !== 0) {
     throw new ReceiptImageInputError('invalid')
   }
-  const image = await createImageBitmap(source, { imageOrientation: 'from-image' })
+  const image = await openPhoto(source, signal)
   const canvas = document.createElement('canvas')
   try {
+    signal?.throwIfAborted()
+    if (!image.width || !image.height) throw new ReceiptImageInputError('invalid')
     const x = Math.round(image.width * crop.left), y = Math.round(image.height * crop.top)
     const w = Math.max(1, image.width - x - Math.round(image.width * crop.right))
     const h = Math.max(1, image.height - y - Math.round(image.height * crop.bottom))
@@ -123,8 +153,12 @@ export async function editPhoto(source: Blob, rotate: number, crop: Crop, maxSid
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.translate(canvas.width / 2, canvas.height / 2)
     ctx.rotate(rotate * Math.PI / 180)
-    ctx.drawImage(image, x, y, w, h, -w * factor / 2, -h * factor / 2, w * factor, h * factor)
-    return await canvasBlob(canvas, quality)
+    ctx.drawImage(image.image, x, y, w, h, -w * factor / 2, -h * factor / 2, w * factor, h * factor)
+    for (const q of [quality, .75, .6]) {
+      const result = await canvasBlob(canvas, q)
+      if (result.size <= RECEIPT_UPLOAD_MAX_BYTES) return result
+    }
+    throw new ReceiptImageInputError('too-large')
   } finally {
     image.close()
     canvas.width = canvas.height = 0
@@ -133,4 +167,15 @@ export async function editPhoto(source: Blob, rotate: number, crop: Crop, maxSid
 
 export function stopCamera(stream?: MediaStream | null) {
   for (const track of stream?.getTracks() ?? []) track.stop()
+}
+
+// 日常只展示和发送同一张重新编码的照片。去掉文件名和 EXIF，上传时不再二次解码。
+export async function prepareReviewPhoto(source: Blob, signal: AbortSignal): Promise<Blob> {
+  signal.throwIfAborted()
+  if (!source.size || source.size > RECEIPT_INPUT_MAX_BYTES) throw new ReceiptImageInputError(source.size ? 'too-large' : 'invalid')
+  if (encodedSizes.has(source) && source.type === 'image/jpeg' && source.size <= RECEIPT_UPLOAD_MAX_BYTES) return source
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(source.type)) return prepareCaptureImage(source, signal)
+  const image = await editPhoto(source, 0, uncropped, 2200, .89, signal)
+  signal.throwIfAborted()
+  return image
 }

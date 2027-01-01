@@ -5,9 +5,9 @@ export async function diagnosticFixture({ lab, options, counts, correlation, inv
   if (headers.get('Authorization') !== 'Bearer synthetic-not-a-token' || init.cache !== 'no-store' ||
       init.redirect !== 'error' || headers.has('X-EdenOS-Validation')) return invalidRequest()
   const state = options.get('initial') || 'ready'
-  const used = state === 'complete' ? 5 : state === 'held' ? 1 : 0
+  const used = state === 'complete' ? 5 : state === 'held' ? 1 : state === 'unopened' ? 0 : 4
   const quota = lab.quota ??= { state, used, remaining: 5 - used, passed: state === 'complete' ? 5 : 0,
-    failed: 0, skipped: 0, mismatched: 0, partial: 0, pending: state === 'held' ? 1 : 0,
+    failed: used === 4 ? 3 : 0, skipped: 0, mismatched: used === 4 ? 1 : 0, partial: 0, pending: state === 'held' ? 1 : 0,
     ...(state === 'held' && { reason: options.has('technical') ? 'technical' : 'blank', sample: 'Refund', recoveryProof: 'f'.repeat(64) }),
     expiresAt: state === 'unopened' ? null : Date.now() + (state === 'expired' ? -1 : 72 * 3600000) }
   if (url === '/.netlify/functions/receipt-eligibility') {
@@ -19,10 +19,7 @@ export async function diagnosticFixture({ lab, options, counts, correlation, inv
       const body = JSON.parse(init.body)
       if (body.confirm !== true || headers.get('Content-Type') !== 'application/json' ||
           Object.keys(body).some(key => !['action', 'confirm', 'outcome', 'proof', 'reason'].includes(key))) return invalidRequest()
-      if (body.action === 'open' && quota.state === 'unopened') {
-        quota.state = 'ready'
-        quota.expiresAt = Date.now() + 72 * 3600000
-      } else if (body.action === 'stop' && stopReasons.includes(body.reason)) {
+      if (body.action === 'stop' && stopReasons.includes(body.reason)) {
         quota.state = 'halted'
         quota.reason = body.reason
       } else if (body.action === 'review' && quota.state === 'held' && outcomes.includes(body.outcome) &&

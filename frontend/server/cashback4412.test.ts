@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest'
-import { checkCloudFields, paymentQuestion } from '../src/ocr/receiptReview'
+import { checkCloudFields, paymentQuestion } from './testSupport/archivedConflicts'
 import { canVerifyOriginal } from '../src/ocr/receiptValidationScore'
 import { createGeminiReceiptProvider } from './geminiReceiptProvider'
 import { extractSingleReceipt, validateReceiptExtraction } from './receiptExtraction'

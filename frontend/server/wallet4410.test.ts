@@ -2,7 +2,7 @@
 import { expect, it } from 'vitest'
 import { scoreWallet, walletMetrics } from './testSupport/wallet4410'
 import { validateReceiptExtraction } from './receiptExtraction'
-import { checkCloudFields } from '../src/ocr/receiptReview'
+import { checkCloudFields } from './testSupport/archivedConflicts'
 import { canVerifyOriginal } from '../src/ocr/receiptValidationScore'
 
 const rows = scoreWallet()

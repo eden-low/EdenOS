@@ -17,6 +17,7 @@ export interface ReceiptExtractionResponse {
 }
 
 export interface ReceiptCandidate {
+  review?: import('../../shared/dailyReceipt').DailyReceipt
   diagnostics?: ReceiptDiagnostics & { clientAmountCleared?: boolean }
   validationProof?: string
   decision?: ReceiptDecision
