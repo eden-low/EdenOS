@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { assessReceipt } from '../../../shared/receiptDecision'
-import { checkCloudFields, paymentQuestion } from '../../ocr/receiptReview'
+import { checkCloudFields, paymentQuestion } from '../../../server/testSupport/archivedConflicts'
 import { ReceiptCheck } from './ReceiptCheck'
 
 const originalLang = document.documentElement.lang

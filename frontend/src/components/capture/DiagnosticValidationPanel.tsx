@@ -12,7 +12,7 @@ import { startReceiptStage } from '../../ocr/receiptTiming'
 import { ReceiptOcrError } from '../../services/receiptOcrService'
 import { useCaptureExit, type useCapturePrivacy } from '../../privacy/useCapturePrivacy'
 import type { ReceiptCandidate } from '../../types/receipt'
-import { localEngine, type ReceiptRecognition } from '../../ocr/receiptRecognition'
+import type { ReceiptRecognition } from '../../ocr/receiptRecognition'
 import { ReceiptRecognitionInfo } from './ReceiptRecognitionInfo'
 import { ReceiptImageInputError, RECEIPT_UPLOAD_MAX_BYTES } from '../../services/receiptImage'
 import { ReceiptFileInput } from './ReceiptFileInput'
@@ -28,7 +28,7 @@ const stopLabels: Record<StopReason, string> = {
   direction: 'Wrong direction', duplicate: 'Duplicate request', billing: 'Uncertain charge', identity: 'Account mismatch',
 }
 const statusDescription: Record<DiagnosticStatus['state'], string> = {
-  unopened: 'Five uploads, shared across your devices. Opening starts one 72-hour window and sends no image.',
+  unopened: 'No previous window found. New windows are disabled.',
   ready: 'Choose any sample type and a new redacted image. Never resend a previous sample.',
   waiting: 'Uploads unavailable. Check the allowance again later.',
   held: 'Review this attempt before another upload.',
@@ -89,7 +89,6 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
   const [notice, setNotice] = useState('')
   const [uncertain, setUncertain] = useState(false)
   const [sent, setSent] = useState(false)
-  const [local, setLocal] = useState(false)
   const job = useRef<AbortController | null>(null)
   const url = useRef('')
   const result = useRef<HTMLDivElement>(null)
@@ -179,7 +178,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
   const allowSelection = status?.state === 'ready' && status.sendableNow === 1 && !!status.expiresAt &&
     !sent && !uncertain && status.remaining > 0
   const canStop = status && status.state !== 'unopened' && !closed && !stage
-  const original = !local && !uncertain && !stage && review?.validationProof &&
+  const original = !uncertain && !stage && review?.validationProof &&
     originalProof.test(review.validationProof) && recognition?.admission === 'Accepted' &&
     recognition.http === 200 && recognition.correlation && sample === status?.sample
   const recovery = !sent && status?.recoveryProof
@@ -205,8 +204,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
   async function access(action?: DiagnosticAction) {
     if (job.current || (action && (hidden || document.hidden || !status || closed ||
       status.expiresAt !== null && Date.now() >= status.expiresAt))) return
-    if (action?.action === 'open' && (status?.state !== 'unopened' || !status.todayRemaining ||
-      !window.confirm('Start the single 72-hour diagnostic window now? You cannot restart it. No photo will be sent.'))) return
+    if (action?.action === 'open') return
     if (action?.action === 'stop' && (!canStop ||
       !window.confirm('Stop validation for this entire window? ' + dangerMessage))) return
     if (action?.action === 'review' && (!canScore || !verified || action.proof !== proof ||
@@ -224,7 +222,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
         action?.action === 'stop' && next.state !== 'halted') throw Error()
       // A failed review POST may leave the original proof valid. Keep it only
       // for the same unreviewed attempt after an explicit read-only refresh.
-      if (!action && !local && sent && review && next.state === 'held' && next.sample === sample &&
+      if (!action && sent && review && next.state === 'held' && next.sample === sample &&
         status && next.used === status.used + (status.state === 'ready' ? 1 : 0) &&
         originalProof.test(review.validationProof ?? '') && recognition?.admission === 'Accepted' &&
         recognition.http === 200 && !!recognition.correlation) {
@@ -239,7 +237,6 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
       setUncertain(false)
       setSent(false)
       sentOnce.current = false
-      setLocal(false)
       if (action?.action === 'review' && next.state !== 'halted') {
         setNotice('Review recorded · ' + action.outcome + '. No transaction saved.')
       }
@@ -303,7 +300,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
     setNotice('')
     const task = begin()
     const start = performance.now()
-    let info: ReceiptRecognition = { route: 'cloud-first', eligibility: null, sent: false }
+    let info: ReceiptRecognition = { previousValidation: true, eligibility: null, sent: false }
     setStage('Checking eligibility…')
     try {
       let observed: ValidationAmount | undefined
@@ -349,27 +346,6 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
       if (active(task)) { job.current = null; forgetPhoto(); setStage('') }
     }
   }
-  async function takeover() {
-    if (!sentOnce.current || !photo || !job.current || local) return
-    const task = begin()
-    setLocal(true)
-    setUncertain(true)
-    setStage('Reading on this device…')
-    const start = performance.now()
-    try {
-      const { recognizeLocalReceipt } = await import('../../ocr/localReceipt')
-      if (!active(task)) return
-      const read = await recognizeLocalReceipt(photo.blob, task.signal, 'lightweight')
-      if (!active(task)) return
-      setRecognition({ ...recognition, route: 'cloud-first', engine: localEngine(read), takeover: 'user',
-        elapsedMs: Math.round(performance.now() - start) })
-      setReview({ ...read.candidate, decision: { direction: read.context.direction,
-        status: read.settlementStatus === 'completed' ? 'paid' : read.settlementStatus, platform: 'Unknown',
-        service: 'Unknown', evidence: read.confirmedAmount ? 'matched' : 'missing', reviewSen: read.confirmedAmount?.amount } })
-    } catch { /* Keep validation paused even if the on-device reader is unavailable. */ }
-    finally { if (active(task)) { forgetPhoto(); job.current = null; setStage('') } }
-  }
-  // 只在当前页面比较数值，不更新 A/B/C、原始证据或评分。
   const comparison = parseRinggitToSen(manual)
   const stale = sent && status?.state === 'ready'
   const current = status?.pending ? status.used : status ? status.used + 1 : 0
@@ -385,7 +361,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
     </div> : <>
       {status && <section ref={top} aria-label="Validation progress" className={box}>
         <div className="flex flex-wrap items-center justify-between gap-1 font-semibold text-[var(--accent-soft)]">
-          <p>Final cloud validation</p>
+          <p>Previous validation · 4.4.15</p>
           <span className={'rounded-full bg-[var(--surface-secondary)] px-2.5 py-1 text-xs capitalize ' + statusColour(stateLabel)}>{stateLabel}</span>
         </div>
         <div aria-label="Upload allowance" className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-xs tabular-nums">
@@ -401,7 +377,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
           <p className={detail}>Passed · {status.passed}　Partial · {status.partial}　Failed · {status.failed}
             {!!(status.skipped + status.mismatched) && <>　Skipped · {status.skipped}　Mismatch · {status.mismatched}</>}</p>
         </>}
-        <p className={detail}>Expiry · {status.expiresAt ? new Date(status.expiresAt).toLocaleString(undefined, { timeZoneName: 'short' }) : status.state === 'unopened' ? '72 hours from opening' : 'Not opened'}</p>
+        <p className={detail}>Expiry · {status.expiresAt ? new Date(status.expiresAt).toLocaleString(undefined, { timeZoneName: 'short' }) : 'Not opened'}</p>
         {!stale && (!uncertain || closed) && <p role="status">{statusDescription[status.state]}</p>}
         {status.reason && !unknownCounts && <p className={detail}>{statusHelp[status.reason]}</p>}
       </section>}
@@ -410,9 +386,6 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
         {allowSelection && !stage && !sample && <Button type="button" onClick={() => jumpTo('diagnostic-sample')}>Next sample</Button>}
       </div>}
       {stage && <p role="status" className="font-semibold">{stage}</p>}
-      {status?.state === 'unopened' && !stage && !uncertain && (status.todayRemaining ?
-        <Button type="button" onClick={() => void access({ action: 'open', confirm: true })}>Start 72-hour window</Button> :
-        <p>No allowance today. Check again before starting the window.</p>)}
       {allowSelection && <>
         <label className="font-semibold">Sample {current} · Select sample type
           <select id="diagnostic-sample" aria-label="Sample type" value={sample ?? ''} disabled={!!stage} className={select}
@@ -446,7 +419,6 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
       </div>}
       {allowSelection && !stage && (photo || sample) && <Button type="button" variant="ghost"
         onClick={() => { clear(); setNotice('Skipped before upload. No allowance used.') }}>Skip without uploading</Button>}
-      {sent && stage && photo && !local && <Button type="button" onClick={() => void takeover()}>Use device now</Button>}
       {sent && photo && <p>A sent attempt may be charged. Switching or cancelling does not cancel a sent request.</p>}
       <div ref={result} className="grid min-w-0 scroll-mt-3 grid-cols-1 gap-2">
         {pendingSample && (sent || status?.pending === 1) && <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
@@ -462,9 +434,9 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
               ['Service', review.decision?.service], ['Platform', review.decision?.platform],
               ['Date', review.occurredAt && toLocalDateInput(new Date(review.occurredAt))],
               ['Direction', review.decision?.direction], ['Payment status', review.decision?.status],
-              ['Actual model', local ? undefined : actualModel],
+              ['Actual model', actualModel],
               ['Total elapsed', recognition?.elapsedMs == null ? '' : recognition.elapsedMs + ' ms'],
-              ['Local takeover', local ? 'Yes' : 'No'], ['Correlation ID', recognition?.correlation],
+              ['Correlation ID', recognition?.correlation],
             ].map(([label, value]) => <div key={label} className="flex flex-wrap justify-between gap-x-2 text-xs">
               <dt className="text-[var(--text-secondary)]">{label}</dt>
               <dd className="max-w-full font-medium">{value || 'Unknown'}</dd>
@@ -474,13 +446,13 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
         </>}
         {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
       </div>
-      {review && !local && !diagnostic && <p>Candidate unavailable or cleared on lock.</p>}
+      {review && !diagnostic && <p>Candidate unavailable or cleared on lock.</p>}
       {review && !diagnostic && <p>Review amount · {review.decision?.reviewSen == null ? 'None' : (review.decision.reviewSen / 100).toFixed(2) + ' ' + (review.currency || 'Unknown')}</p>}
       {uncertain && !closed && !stage && <p role="alert">Status not confirmed. Do not resend. Check your connection, then use Check status. This only reads the server record and never uploads another image.</p>}
       {!stage && !closed && (uncertain || !canScore && status?.state === 'held' && !changed || status?.state === 'waiting' ||
         status?.state === 'unopened' && !status.todayRemaining) &&
         <Button type="button" variant="secondary" onClick={() => void access()}>Check status</Button>}
-      {review && !local && !uncertain && !closed && <details className={detail}>
+      {review && !uncertain && !closed && <details className={detail}>
         <summary className="cursor-pointer py-2">Compare a correction on this page</summary>
         <label>My amount · local only
           <input autoComplete="off" inputMode="decimal" className={select} maxLength={16} value={manual}

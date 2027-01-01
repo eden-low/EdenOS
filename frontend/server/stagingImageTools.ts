@@ -1,3 +1,4 @@
+import { createGeminiReceiptProvider } from './geminiReceiptProvider'
 import { randomUUID } from 'node:crypto'
 import { readReceiptDiagnostics } from '../shared/receiptDiagnostics'
 import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName, receiptTrialEnd } from '../shared/receiptTrial'
@@ -13,7 +14,7 @@ import { getFirestore } from 'firebase-admin/firestore'
 import { createFirestoreImageAiStore } from './firestoreImageAiStore'
 import type { ValidationAction } from '../shared/validationWindow'
 import { digest, guardPath, validationAccess, ImageAiError, singleReceiptModel, type ImageOperation, type ImageScope } from './imageAiBudget'
-import { blankIssueFor, takeValidationAmount, ReceiptExtractionUnavailableError, type ReceiptExtractionResult } from './receiptExtraction'
+import { extractSingleReceipt, blankIssueFor, takeValidationAmount, ReceiptExtractionUnavailableError, type ReceiptExtractionResult } from './receiptExtraction'
 import { ordinaryExpense } from '../shared/receiptDecision'
 import type { ValidationAssessment } from './imageAiBudget'
 import type { ImageAiTimingTrace } from './imageAiTimingTrace'
@@ -155,4 +156,11 @@ function scoreSample(result: unknown, index?: number, trace?: ImageAiTimingTrace
     trace.trialAmountMatch = fields.amountSen === 1470
     trace.trialMyrEvidence = fields.currency === 'MYR'
   }
+}
+
+
+// 仅保留已开启的 4.4.15 兼容路径，沿用其原提示、金额判定和评分口径。
+export function reviewPreviousReceipt(key: string, input: import('./receiptExtraction').ReceiptExtractionInput,
+  execution: import('./imageAiExecution').ImageExecution) {
+  return extractSingleReceipt(createGeminiReceiptProvider(key, 'C'), input, singleReceiptModel, execution)
 }

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { receiptReviewReason } from './receiptReviewReason'
-import { checkCloudFields, paymentQuestion } from './receiptReview'
+import { checkCloudFields, paymentQuestion } from '../../server/testSupport/archivedConflicts'
 import type { ReceiptCandidate } from '../types/receipt'
 
 const original: ReceiptCandidate = {

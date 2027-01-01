@@ -1,5 +1,5 @@
-import { fileURLToPath } from 'node:url'
-import { publishOcrRelease, readOcrRelease } from './scripts/ocrRelease.ts'
+import { cpSync } from 'node:fs'
+import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
@@ -8,26 +8,24 @@ import { shipsSiteAssets } from './scripts/siteRelease.mjs'
 import { stagingBuildMetadata } from './scripts/stagingBuildMetadata.ts'
 import { diagnosticGrantForBuild } from './scripts/prepareCosmosDiagnostics.ts'
 
-const ocrRelease = readOcrRelease(process.env.EDEN_OCR_RELEASE_SOURCE ?? fileURLToPath(new URL('./public/ocr-assets/', import.meta.url)))
 const stagingBuild = stagingBuildMetadata(process.env)
 
 export default defineConfig({
-  define: { __EDEN_VALIDATION_446__: 'false', __EDEN_DIAGNOSTIC_4415__: JSON.stringify(!!diagnosticGrantForBuild(process.env)), __EDENOS_SITE_ARTWORK__: JSON.stringify(shipsSiteAssets(process.env)), __EDENOS_STAGING_BUILD__: JSON.stringify(stagingBuild), __EDEN_OCR_ASSET_BASE__: JSON.stringify(ocrRelease?.descriptor.base ?? null), __EDEN_OCR_RELEASE__: JSON.stringify(ocrRelease?.descriptor ?? null) },
-  build: {
-    copyPublicDir: false,
-    rolldownOptions: {
-      output: {
-        chunkFileNames(chunk) {
-          const ocr = chunk.moduleIds.some(id => /node_modules[/\\](?:tesseract\.js(?:-core)?[/\\]|@paddleocr[/\\]|@techstark[/\\]|onnxruntime-(?:web|common)[/\\]|clipper-lib[/\\])/.test(id))
-          return ocr && !chunk.name.startsWith('ocr-') ? 'assets/ocr-[name]-[hash].js' : 'assets/[name]-[hash].js'
-        },
-      },
-    },
-  },
+  define: { __EDEN_DIAGNOSTIC_4415__: JSON.stringify(!!diagnosticGrantForBuild(process.env)), __EDENOS_SITE_ARTWORK__: JSON.stringify(shipsSiteAssets(process.env)), __EDENOS_STAGING_BUILD__: JSON.stringify(stagingBuild) },
+  build: { copyPublicDir: false },
   plugins: [
     react(),
     tailwindcss(),
-    publishOcrRelease(ocrRelease),
+    // 白名单发布静态文件，避免旧工作树里未跟踪的模型、语言包混入构建。
+    {
+      name: 'site-public-assets',
+      writeBundle(options) {
+        if (!options.dir) return
+        for (const name of ['icons', '_redirects', 'THIRD_PARTY_NOTICES.txt', 'third-party/index.html']) {
+          cpSync(new URL('./public/' + name, import.meta.url), resolve(options.dir, name), { recursive: true })
+        }
+      },
+    },
     {
       name: 'staging-build-metadata',
       generateBundle() {
@@ -73,32 +71,11 @@ export default defineConfig({
         ],
       },
       workbox: {
-        importScripts: ocrRelease ? [ocrRelease.cacheWorker] : [],
         globPatterns: ['**/*.{html,js,css}', 'assets/eden-base-v1-*.webp', 'assets/eden-about-*.webp', 'assets/eden-treasurer-*.webp', 'assets/eden-archivist-*.webp', 'assets/eden-reflector-*.webp', 'assets/eden-watching-*.webp', 'assets/eden-swim-*.webp', 'assets/eden-boxing-*.webp', 'assets/eden-{tarot,iching,bazi,astrology,ziwei,ai-explorer}-static-*.webp'],
         // HLS playback already requires an online media source. Keep its large,
         // dynamically imported runtime out of the app-shell precache.
-        globIgnores: ['assets/hls-*.js', 'ocr-assets/**', 'ocr-cache-*.js', 'assets/ocr-*.js', 'assets/worker-entry-*.js'],
-        runtimeCaching: [{
-          urlPattern: ({ url, sameOrigin }) => sameOrigin &&
-            !url.search && (/^\/ocr-assets\/v1-[a-f0-9]{64}\/(?:lang|tess)\/.+\.(?:traineddata|tar|js|mjs|wasm)$/.test(url.pathname) ||
-              /^\/assets\/(?:ocr-|worker-entry-).+-[\w-]{8}\.js$/.test(url.pathname)),
-          handler: 'CacheFirst',
-          options: {
-            cacheName: 'edenos-ocr-immutable-v2',
-            expiration: { maxEntries: 96 },
-            plugins: [{
-              // A static-host SPA fallback must never become a cached model or worker.
-              cacheWillUpdate: async ({ response }) => {
-                const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
-                return response.status === 200 && !response.redirected &&
-                  !!mime && ['application/octet-stream', 'application/wasm', 'application/x-tar',
-                    'application/javascript', 'text/javascript'].includes(mime) ? response : null
-              },
-            }],
-          },
-        }],
+        globIgnores: ['assets/hls-*.js'],
         navigateFallback: 'index.html',
-        navigateFallbackDenylist: [/^\/ocr-assets\//],
         cleanupOutdatedCaches: true,
         clientsClaim: false,
         skipWaiting: false,

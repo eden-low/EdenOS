@@ -1,7 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ReceiptExtractionResponse } from '../../types/receipt'
-import { combineLocalReads, parseLocalReceipt } from '../../ocr/localReceipt'
 import { readReceiptImage } from '../../services/receiptOcrService'
 import { ReceiptCheck } from './ReceiptCheck'
 
@@ -72,27 +71,4 @@ it.each([
     expect(amount()).toBe(expected)
     expect(wire).toHaveBeenCalledOnce()
     expect(onPaid).not.toHaveBeenCalled()
-  })
-
-const local = (...text: string[]) => parseLocalReceipt(text.map((text, i) => ({
-  text, score: .99, regions: [{ text, score: .99, x: .1, y: .05 + i * .08, w: .6, h: .04 }],
-})), 'tess')
-
-it('keeps the local cashback worksheet separate from an ordinary payment, including disagreement', () => {
-  const result = local('TNG', '+RM0.01', credit, '状态：成功', '12/11/2026')
-  expect(result.context.direction).toBe('cashback')
-  expect(result.confirmedAmount).toEqual({ currency: 'MYR', amount: 1 })
-  expect(result.candidate.amountSen).toBeUndefined()
-  const expense = local('TNG', 'Merchant payment', 'Merchant: Synthetic Cafe', 'Total paid RM0.01', '12/11/2026')
-  for (const read of [combineLocalReads(expense, result), combineLocalReads(result, expense)]) {
-    expect(read.confirmedAmount).toBeUndefined()
-    expect(read.candidate.amountSen).toBeUndefined()
-  }
-})
-
-it.each(['积分 1', '余额 RM0.01', 'Transaction ID: 0001', 'Refund', 'Status: Failed', 'Payment pending'])(
-  'withholds a local cash credit with conflicting evidence %s', line => {
-    const result = local('TNG', '+RM0.01', credit, '状态：成功', '12/11/2026', line)
-    expect(result.confirmedAmount).toBeUndefined()
-    expect(result.candidate.amountSen).toBeUndefined()
   })

@@ -29,7 +29,6 @@ const bundle = await build({
       if (name.endsWith('/src/lib/firebase.ts')) return 'export const firebaseInitialization={status:"error"}'
       if (name.endsWith('/src/state/useGoalAllocations.ts')) return 'export const useGoalAllocations=()=>({allocations:[],status:"loaded"})'
       if (name.endsWith('/src/repositories/firestoreAnimeRepository.ts')) return 'export const createFirestoreAnimeRepository=()=>({searchTitles: async()=>[]})'
-      if (name.endsWith('/src/ocr/localReceipt.ts')) return 'export const recognizeLocalReceipt=()=>{throw Error("unexpected local recognition")}'
     },
   }],
   build: { write: false, lib: { name: 'PrivacyFixture', formats: ['iife'], entry: 'scripts/financialPrivacyHarness.jsx' } },

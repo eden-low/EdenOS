@@ -1,7 +1,3 @@
-import type { ReceiptRoute } from './useOcrMode'
-import type { LocalReceipt } from './localReceipt'
-import type { ReceiptOcrErrorCode } from '../services/receiptOcrService'
-
 export type TrialState = 'ready' | 'expired' | 'used'
 export type CloudObservation = {
   eligibility?: boolean | null
@@ -12,42 +8,14 @@ export type CloudObservation = {
   trial?: TrialState
 }
 export type ObserveCloud = (observation: CloudObservation) => void
-export type TakeoverReason = ReceiptOcrErrorCode | 'user' | 'offline' | 'cooldown'
-export const engines = {
-  gemini: 'Gemini · Cloud',
-  tess: 'Tesseract · On Device',
-  paddle: 'PaddleOCR · Enhanced',
-  both: 'Tesseract · On Device + PaddleOCR · Enhanced',
-} as const
-export type ReceiptEngine = keyof typeof engines
-export function localEngine(read: Pick<LocalReceipt, 'engine' | 'crossChecked'>): ReceiptEngine {
-  return read.crossChecked ? 'both' : read.engine
-}
+export const engines = { gemini: 'Gemini · Cloud' } as const
 export interface ReceiptRecognition extends CloudObservation {
   diagnostics?: import('../types/receipt').ReceiptCandidate['diagnostics']
   paymentConfirmedByUser?: boolean
-  engine?: ReceiptEngine
-  route: ReceiptRoute
+  engine?: 'gemini'
+  route?: 'cloud-first'
   elapsedMs?: number
-  takeover?: TakeoverReason
-}
-
-export function takeoverLabel(reason: TakeoverReason) {
-  switch (reason) {
-    case 'user': return 'User switched to device'
-    case 'offline': return 'Offline'
-    case 'cooldown': return 'Cloud cooldown'
-    case 'ai-timeout': return 'Cloud timeout'
-    case 'provider-unknown': return 'Cloud outcome unknown'
-    case 'ai-quota': return 'Cloud allowance unavailable'
-    case 'ai-busy': case 'request-in-progress': return 'Cloud busy'
-    case 'budget-unavailable': return 'Allowance check unavailable'
-    case 'auth': case 'ai-forbidden': return 'Cloud access not verified'
-    case 'network': return 'Network unavailable'
-    case 'request-processed': return 'Request already processed'
-    case 'ai-disabled': case 'not-configured': return 'Cloud unavailable'
-    default: return 'Cloud reading failed'
-  }
+  previousValidation?: boolean
 }
 
 // Only retain bounded, presentation-safe observations from our own response headers.

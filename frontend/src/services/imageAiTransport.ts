@@ -1,3 +1,4 @@
+import { reviewHeader, reviewIntent } from '../../shared/receiptIntent'
 import { receiptResponseEvidence, type ObserveCloud } from '../ocr/receiptRecognition'
 import { matchesTrialReceipt, receiptTrialHeader, receiptTrialName } from '../../shared/receiptTrial'
 import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
@@ -22,7 +23,7 @@ export const imageAiCodes = Object.keys(imageAiMessages) as ImageAiCode[]
 const requestKeys = new WeakMap<Blob, Map<string, string>>()
 const requestStates = ['not-sent', 'ended', 'running', 'unknown', 'retired'] as const
 export type ImageAiRequestState = typeof requestStates[number]
-export type ImageAiRequestMode = 'retry' | 'new' | {
+export type ImageAiRequestMode = 'confirmed-receipt' | 'retry' | 'new' | {
   validationIndex: number
   sample?: Sample
   onDiagnostic?: (value: import('../../shared/validationWindow').ValidationAmount, model?: string) => void
@@ -68,15 +69,17 @@ export function parseImageAiRetryAfter(header: string | null, now = Date.now()):
 
 // 仅当前图片/账户/操作的内存身份；不持久化图片、结果、Token 或策略。
 export async function requestImageAi(operation: string, image: Blob,
-  user: { uid: string; getIdToken(): Promise<string> }, parentSignal?: AbortSignal,
+  user: { uid: string; getIdToken(): Promise<string>; beforeDispatch?(): void }, parentSignal?: AbortSignal,
   mode: ImageAiRequestMode = 'retry', observe?: ObserveCloud): Promise<ImageAiResponse> {
   if (!user.uid) throw new Error('Missing image request identity')
+  const daily = mode === 'confirmed-receipt'
+  if (daily && operation !== 'receipt-ocr') throw Error('Unavailable')
   const validation = typeof mode === 'object'
   if (validation && (!stagingBuildInfo || operation !== 'receipt-ocr' || !Number.isInteger(mode.validationIndex) ||
     mode.validationIndex < 0 || mode.validationIndex >= 8)) throw Error('Unavailable')
-  if (diagnosticBuild && (!validation || !mode.sample || !samples.includes(mode.sample) ||
+  if (!daily && diagnosticBuild && (!validation || !mode.sample || !samples.includes(mode.sample) ||
     mode.validationIndex >= 5 || !mode.onDiagnostic)) throw Error('Unavailable')
-  if (stagingBuildInfo && !validation) {
+  if (stagingBuildInfo && !validation && !daily) {
     const denied = { ok: false, status: 403, value: { code: 'ai-forbidden' } }
     if (operation !== 'receipt-ocr' || !globalThis.crypto?.subtle) return denied
     const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await image.arrayBuffer()))
@@ -84,9 +87,9 @@ export async function requestImageAi(operation: string, image: Blob,
   }
   let partition = requestKeys.get(image)
   if (!partition) { partition = new Map(); requestKeys.set(image, partition) }
-  const identity = `${diagnosticBuild ? '4415.' : ''}${user.uid}\0${operation}`
+  const identity = `${daily ? 'review/' : ''}${diagnosticBuild && validation ? '4415.' : ''}${user.uid}\0${operation}`
   let key = partition.get(identity)
-  if (!key || mode === 'new') { key = `${diagnosticBuild ? '4415.' : ''}${Date.now()}.${crypto.randomUUID()}`; partition.set(identity, key) }
+  if (!key || mode === 'new') { key = `${diagnosticBuild && validation ? '4415.' : ''}${Date.now()}.${crypto.randomUUID()}`; partition.set(identity, key) }
   const controller = new AbortController()
   const abort = () => controller.abort()
   parentSignal?.addEventListener('abort', abort, { once: true })
@@ -104,12 +107,13 @@ export async function requestImageAi(operation: string, image: Blob,
     return await Promise.race([(async () => {
       const token = await user.getIdToken()
       if (controller.signal.aborted) throw new DOMException('Image request interrupted', 'AbortError')
+      user.beforeDispatch?.()
       const body = new FormData(); body.append('image', image, operation)
       // Calling fetch alone does not prove that any bytes reached the server.
       if (operation === 'receipt-ocr') observe?.({ sent: null })
       const response = await fetch(`/.netlify/functions/${operation}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
-          ...(stagingBuildInfo ? trialHeaders() : {}),
+          ...(daily ? { [reviewHeader]: reviewIntent } : stagingBuildInfo ? trialHeaders() : {}),
           ...(stagingBuildInfo && validation ? {
             [receiptTrialHeader]: (diagnosticBuild ? 'phase4415-' : 'phase446-') + mode.validationIndex,
             ...(diagnosticBuild && mode.sample ? { 'X-EdenOS-Sample-Type': mode.sample } : {}),

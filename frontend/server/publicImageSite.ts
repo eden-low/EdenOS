@@ -1,3 +1,4 @@
+import { dailyReceiptIntent, reviewHeader } from '../shared/receiptIntent'
 import { createNetlifyLegacyHandler } from './netlifyLegacyAdapter'
 import { createImageRequestTime } from './imageAiTiming'
 import { until } from './imageAiExecution'
@@ -11,7 +12,11 @@ const reserved = (keys: string[]) => keys.some(k => k.toLowerCase().startsWith('
 
 export const createImageAiFunction: typeof import('./imageAiFunction').createImageAiFunction =
   (handler, operation, runtime) => async (event, context) => {
-    if (imageAiBuildScope !== 'production' || reserved(Object.keys(event.headers))) {
+    const keys = Object.keys(event.headers)
+    const intent = keys.find(name => name.toLowerCase() === reviewHeader)
+    const daily = operation === 'receipt-ocr' && event.httpMethod === 'POST' && intent &&
+      dailyReceiptIntent(keys, event.headers[intent])
+    if (imageAiBuildScope !== 'production' || (reserved(keys) && !daily)) {
       return { statusCode: 404, headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8',
         'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }, body: '{"code":"not-found"}' }
     }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { prepareReceiptImage } from '../services/receiptImage'
 
 const fallback = 'Use Choose Image / Upload, or paste an image with Ctrl+V / Cmd+V.'
@@ -40,7 +40,7 @@ async function verifyImage(blob: Blob, signal: AbortSignal): Promise<Blob> {
   return prepared
 }
 
-export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: string) => void, onStart?: () => void, enabled = true) {
+export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: string) => void, onStart?: () => void, enabled = true, prepare = verifyImage) {
   const callbacks = useRef({ onImage, onError, onStart })
   useLayoutEffect(() => { callbacks.current = { onImage, onError, onStart } })
   const generation = useRef(0)
@@ -49,14 +49,14 @@ export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: 
 
   function cancelPaste() { generation.current += 1; decoding.current?.abort(); setPasting(false) }
 
-  async function accept(blob: Blob, request: number) {
+  const accept = useCallback(async (blob: Blob, request: number) => {
     if (request !== generation.current) return
     decoding.current?.abort()
     const controller = new AbortController()
     decoding.current = controller
     const timeout = setTimeout(() => controller.abort(), 10000)
     try {
-      const verified = await verifyImage(blob, controller.signal)
+      const verified = await prepare(blob, controller.signal)
       if (request === generation.current) callbacks.current.onImage(verified)
     } catch {
       if (request === generation.current) callbacks.current.onError(`Paste an image in JPEG, PNG, or WebP format that can be verified. ${fallback}`)
@@ -65,7 +65,7 @@ export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: 
       if (decoding.current === controller) decoding.current = null
       if (request === generation.current) setPasting(false)
     }
-  }
+  }, [prepare])
 
   function pasteImage() {
     callbacks.current.onStart?.()
@@ -122,7 +122,7 @@ export function useImagePaste(onImage: (blob: Blob) => void, onError: (message: 
     }
     document.addEventListener('paste', paste)
     return () => document.removeEventListener('paste', paste)
-  }, [enabled])
+  }, [enabled, accept])
 
   useLayoutEffect(() => () => { generation.current += 1; decoding.current?.abort() }, [])
 

@@ -1,3 +1,5 @@
+import { isReviewOnly, transactionTypes, type TransactionType } from '../../../shared/dailyReceipt'
+import { currencyDecimals } from '../../domain/currencyConversion'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { expenseCategoryOptions, isExpenseCategory } from '../../domain/expense'
 import { combineLocalDateTime, toLocalDateInput, toLocalTimeInput } from '../../lib/date'
@@ -44,11 +46,19 @@ export function ExpenseForm({
   submitError = null,
   onDirtyChange,
 }: ExpenseFormProps) {
+  const review = receiptCandidate?.review
+  const [type, setType] = useState<TransactionType>(review?.type ?? 'unknown')
+  const [paid, setPaid] = useState(false)
+  const protectedEvent = review && isReviewOnly(review.type, review.status)
+  const separate = review && (protectedEvent || type !== 'expense')
+  const needsPayment = review && !separate && review.status !== 'paid'
   const [initialValues] = useState(() => {
     const initialDate = new Date(initialData?.occurredAt ?? receiptCandidate?.occurredAt ?? Date.now())
     return {
       amount: initialData?.amountSen !== undefined
         ? (initialData.amountSen / 100).toFixed(2)
+        : review
+          ? review.pendingSen !== null && review.currency ? (review.pendingSen / 100).toFixed(currencyDecimals(review.currency)) : ''
         : receiptCandidate?.originalAmount !== undefined
           ? receiptCandidate.originalAmount
         : receiptCandidate?.currency && receiptCandidate.currency !== 'MYR'
@@ -100,7 +110,7 @@ export function ExpenseForm({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const nextErrors: FormErrors = {}
-    if (concealed || submitInFlight.current || isSubmitting) return
+    if (concealed || submitInFlight.current || isSubmitting || separate || (needsPayment && !paid)) return
     const amountSen = resolvedAmountSen(amount, conversion, date)
     const occurredAt = combineLocalDateTime(date, time)
 
@@ -130,10 +140,32 @@ export function ExpenseForm({
   // Keep controlled drafts in this mounted component, never in storage or hidden inputs.
   if (concealed) return null
 
+  const noteField = <div className="mt-4">
+        <label htmlFor="expense-note" className="form-label">Note <span className="font-normal text-[var(--text-muted)]">(optional)</span></label>
+        <textarea
+          id="expense-note"
+          name="note"
+          rows={3}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          placeholder="Add a detail"
+          className="form-control resize-none"
+        />
+      </div>
+
   return (
-    <form className={receiptCandidate || initialData?.source === 'photo' ? 'receipt-expense-editor' : undefined} onSubmit={handleSubmit} noValidate>
+    <form autoComplete={review ? 'off' : undefined} className={receiptCandidate || initialData?.source === 'photo' ? 'receipt-expense-editor' : undefined} onChange={needsPayment ? event => { if (!(event.target instanceof HTMLInputElement && event.target.type === 'checkbox')) setPaid(false) } : undefined} onSubmit={handleSubmit} noValidate>
       {recognition && <ReceiptRecognitionInfo recognition={recognition} />}
-      {receiptCandidate && <p className="text-sm font-semibold text-[var(--text-secondary)]">
+      {review && <p className="mb-4 text-sm leading-relaxed text-[var(--text-secondary)]" role="status">
+        {review.warning ? {
+          currency: 'The currency is missing or inconsistent. Choose the unit and enter the amount from the original.',
+          conflict: 'The amounts conflict. Enter the actual payment from the original.',
+          missing: 'No final amount was found. Enter it from the original.',
+          'not-principal': 'A balance, fee or adjustment may be shown. Check the transaction amount separately.',
+          unit: 'Check the amount and its units before entering a value.',
+        }[review.warning] : 'Amount to check · Confirm the currency and final amount against the original.'}
+      </p>}
+      {receiptCandidate && !review && <p className="text-sm font-semibold text-[var(--text-secondary)]">
         Expense{receiptCandidate.decision && [receiptCandidate.decision.platform, receiptCandidate.decision.service]
           .filter(value => value !== 'Unknown').map(value => <span key={value}> · {value}</span>)}
       </p>}
@@ -190,7 +222,7 @@ export function ExpenseForm({
           {errors.category && <p className="form-error">{errors.category}</p>}
         </div>
 
-        <div>
+        <div className={review ? 'order-first' : undefined}>
           <label htmlFor="expense-title" className="form-label">Merchant / title</label>
           <input
             id="expense-title"
@@ -235,26 +267,42 @@ export function ExpenseForm({
       </div>
       {errors.occurredAt && <p className="form-error">{errors.occurredAt}</p>}
 
-      <div className="mt-4">
-        <label htmlFor="expense-note" className="form-label">Note <span className="font-normal text-[var(--text-muted)]">(optional)</span></label>
-        <textarea
-          id="expense-note"
-          name="note"
-          rows={3}
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder="Add a detail"
-          className="form-control resize-none"
-        />
-      </div>
+      {review ? <details className="mt-4"><summary className="cursor-pointer text-sm font-medium">Add a note</summary>
+        {noteField}
+      </details> : noteField}
+
+      {review && <div className="mt-4 grid min-w-0 gap-3">
+        <label className="form-label" htmlFor="receipt-type">Transaction type</label>
+        <select id="receipt-type" className="form-control" value={type} onChange={event => {
+          setType(event.target.value as TransactionType)
+          setPaid(false)
+        }}>
+          {transactionTypes.map(kind => <option key={kind} value={kind}>{kind === 'unknown'
+            ? 'Choose transaction type' : kind[0].toUpperCase() + kind.slice(1)}</option>)}
+        </select>
+        <p className="text-sm text-[var(--text-secondary)]">Payment status · {review.status}</p>
+        {separate ? <p role="status" className="rounded-xl border border-[var(--border-subtle)] p-3 text-sm">
+          {type === 'unknown' && !protectedEvent ? 'Select a transaction type to continue.' :
+            'Separate review only. This transaction will not be saved as an expense.'}
+        </p> : needsPayment && <label className="flex items-start gap-3 text-sm font-semibold">
+          <input className="mt-0.5 size-5 shrink-0" type="checkbox" checked={paid} onChange={e => setPaid(e.target.checked)} />
+          I paid this amount. Delivery alone does not confirm payment.
+        </label>}
+        {(review.paymentMethod || review.platform) && <details className="text-sm text-[var(--text-secondary)]">
+          <summary className="cursor-pointer py-2 font-medium">Payment details</summary>
+          {review.paymentMethod && <p>Method · {review.paymentMethod}</p>}
+          {review.platform && <p>Platform · {review.platform}</p>}
+        </details>}
+      </div>}
 
       {submitError && <InlineError message={submitError} />}
 
       <div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <Button type="button" variant="ghost" onClick={onCancel} disabled={isSubmitting}>Back</Button>
-        <Button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? 'Saving…' : submitLabel}
-        </Button>
+        {separate ? <Button type="button" variant="secondary" onClick={onCancel}>Finish without saving</Button> :
+          <Button type="submit" disabled={isSubmitting || Boolean(needsPayment && !paid)}>
+            {isSubmitting ? 'Saving…' : submitLabel}
+          </Button>}
       </div>
     </form>
   )

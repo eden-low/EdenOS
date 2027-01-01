@@ -24,11 +24,10 @@ import { FitnessScreenshotCaptureForm } from './FitnessScreenshotCaptureForm'
 import { ReviewExercise } from './ReviewExercise'
 import { ReviewExpense } from './ReviewExpense'
 import type { ReceiptRecognition } from '../../ocr/receiptRecognition'
-import { ReceiptCaptureForm, type ReceiptRecognitionSource } from './ReceiptCaptureForm'
+import { ReceiptCaptureForm } from './ReceiptCaptureForm'
 import { useCaptureExit, useCapturePrivacy } from '../../privacy/useCapturePrivacy'
-import { useOcrSubject, useReceiptRoute } from '../../ocr/useOcrMode'
+import { useOcrSubject, useImagePreference } from '../../ocr/useOcrMode'
 import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
-import { diagnosticBuild } from '../../services/diagnosticAccess'
 import { TextCaptureForm } from './TextCaptureForm'
 
 type CaptureStep = 'menu' | 'expense' | 'expense-text' | 'expense-receipt' | 'expense-receipt-edit' | 'expense-receipt-manual-date' | 'expense-review' | 'exercise' | 'exercise-text' | 'exercise-screenshot' | 'exercise-review'
@@ -42,9 +41,8 @@ export function CaptureSheet(props: CaptureProps) {
 
 function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
   const privacy = useCapturePrivacy()
-  const [receiptRoute] = useReceiptRoute()
-  const diagnostic = diagnosticBuild && receiptRoute === 'cloud-first'
-  const deviceOnly = Boolean(stagingBuildInfo) || receiptRoute === 'manual' || receiptRoute === 'local-only'
+  const { enabled } = useImagePreference()
+  const deviceOnly = Boolean(stagingBuildInfo) || !enabled
   const {
     drafts,
     discardDraft,
@@ -65,8 +63,6 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
   const [hasUnsavedFormChanges, setHasUnsavedFormChanges] = useState(false)
   const [receiptCandidate, setReceiptCandidate] = useState<ReceiptCandidate | null>(null)
   const [recognition, setRecognition] = useState<ReceiptRecognition | null>(null)
-  const [receiptSource, setReceiptSource] = useState<ReceiptRecognitionSource | null>(null)
-  const stagingReceipt = Boolean(stagingBuildInfo && (receiptSource === 'gemini' || receiptSource === 'device-trial'))
   const [discardConfirmationOpen, setDiscardConfirmationOpen] = useState(false)
   const avatarAnchor = useMemo(() => open && sheetElement
     ? { owner: avatarOwner, sheet: sheetElement, suspended: discardConfirmationOpen }
@@ -116,7 +112,6 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
     setConfirmError(null)
     setHasUnsavedFormChanges(false)
     setReceiptCandidate(null)
-    setReceiptSource(null)
     setRecognition(null)
     setDiscardConfirmationOpen(false)
     setExerciseText('')
@@ -168,9 +163,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
   }
 
   function handleExpenseReview(data: ExpenseData) {
-    // 合成验收只检查编辑页，在草稿进入共享数据层之前就结束。
     if (privacy.concealed) return
-    if (stagingReceipt) { resetAndClose(); return }
     if (activeExpenseDraft) {
       updateExpenseDraft(activeExpenseDraft.id, data)
     } else {
@@ -227,7 +220,7 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
   }
 
   async function handleExpenseConfirm() {
-    if (privacy.concealed || stagingReceipt || !activeExpenseDraft || confirmInFlight.current) return
+    if (privacy.concealed || !activeExpenseDraft || confirmInFlight.current) return
 
     confirmInFlight.current = true
     setIsConfirming(true)
@@ -424,17 +417,14 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
 
         {step === 'expense-receipt' && (
           <>
-              <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-                {diagnostic ? 'Diagnostic Validation' : 'Receipt Capture'}
-              </DialogTitle>
-              <DialogDescription className={diagnostic ? 'sr-only' : 'mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]'}>
-                {diagnostic ? 'Review a redacted image without saving a transaction.' : 'Choose or paste one receipt image, then edit what was read.'}
-              </DialogDescription>
+            <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+              Receipt Capture
+            </DialogTitle>
+            <DialogDescription className="sr-only">Choose a receipt, confirm sharing and check every detail.</DialogDescription>
             <ReceiptCaptureForm
-              onContinue={(candidate, source, details) => {
+              onContinue={(candidate, details) => {
                 setRecognition(details)
                 setReceiptCandidate(candidate)
-                setReceiptSource(source)
                 setHasUnsavedFormChanges(true)
                 setStep('expense-receipt-edit')
               }}
@@ -444,7 +434,6 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
               }}
               onManual={(missingReceiptDate) => {
                 setReceiptCandidate(null)
-                setReceiptSource(null)
                 setRecognition(null)
                 setHasUnsavedFormChanges(false)
                 setStep(missingReceiptDate ? 'expense-receipt-manual-date' : 'expense')
@@ -457,30 +446,20 @@ function AccountCaptureSheet({ children, requireUnlock }: CaptureProps) {
         {step === 'expense-receipt-edit' && receiptCandidate && (
           <>
             <DialogTitle className="pr-12 text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-              Edit receipt expense
+              Review receipt
             </DialogTitle>
             <DialogDescription className="mt-2 mb-6 text-sm leading-6 text-[var(--text-secondary)]">
-              {stagingReceipt
-                ? 'Staging test only. Record the source, extracted fields and status, then finish. Saving is disabled.'
-                : 'Check every field before review.'} The receipt image is no longer kept.
+              Check every field before saving. The photo has been released.
             </DialogDescription>
-            {!privacy.concealed && receiptCandidate.amountIssue && (
-              <p className="mb-5 text-sm text-[var(--text-secondary)]">
-                {receiptCandidate.amountIssue === 'ambiguous'
-                  ? 'Several totals were found. Enter the correct amount.'
-                  : 'A clear total was not found. Enter the amount.'}
-              </p>
-            )}
             <ExpenseForm
               recognition={recognition}
               concealed={privacy.concealed}
               receiptCandidate={receiptCandidate}
               startWithEmptyDate={!receiptCandidate.occurredAt}
-              submitLabel={stagingReceipt ? 'Finish test without saving' : 'Review'}
+              submitLabel="Review expense"
               onSubmit={handleExpenseReview}
               onCancel={() => {
                 setReceiptCandidate(null)
-                setReceiptSource(null)
                 setRecognition(null)
                 setHasUnsavedFormChanges(false)
                 setStep('menu')

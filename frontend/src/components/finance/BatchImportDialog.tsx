@@ -23,7 +23,7 @@ import type { BatchTransactionCategory } from '../../domain/batchTransactions'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog'
 import { BatchScreenshotInput } from './BatchScreenshotInput'
-import { useReceiptRoute } from '../../ocr/useOcrMode'
+import { useImagePreference } from '../../ocr/useOcrMode'
 import { stagingBuildInfo } from '../../pwa/stagingBuildInfo'
 
 type Stage = 'input' | 'review'
@@ -60,8 +60,8 @@ function resultMap(results: BatchWriteResult[]): Map<string, BatchWriteResult> {
 }
 
 export function BatchImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [route] = useReceiptRoute()
-  const deviceOnly = Boolean(stagingBuildInfo) || route === 'manual' || route === 'local-only'
+  const { enabled } = useImagePreference()
+  const deviceOnly = Boolean(stagingBuildInfo) || !enabled
   const records = useRecords()
   const privacy = useCapturePrivacy()
   const [stage, setStage] = useState<Stage>('input')

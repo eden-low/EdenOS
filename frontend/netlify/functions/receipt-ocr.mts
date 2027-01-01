@@ -1,7 +1,6 @@
 import { createReceiptOcrHandler } from '../../server/receiptOcrHandler'
-import { createHybridReceiptOcrRuntime } from '../../server/receiptOcrRuntime'
-import { createImageAiFunction } from '../../server/imageAiBuildFeatures'
+import { createCloudReceiptRuntime } from '../../server/cloudReceipt'
+import { createImageAiFunction, staging } from '../../server/imageAiBuildFeatures'
 
-// Use the evaluated single-dispatch profile on both trusted sites.
-const runtime = createHybridReceiptOcrRuntime('C')
+const runtime = createCloudReceiptRuntime(staging?.reviewPreviousReceipt)
 export const handler = createImageAiFunction(createReceiptOcrHandler(runtime), 'receipt-ocr', runtime)

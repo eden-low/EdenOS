@@ -70,7 +70,7 @@ async function fixture(simulateDayRollover = false) {
     }
     return { admission, owner, proof, finish }
   }
-  return { access, read, admit, assertHistory, now, today: () => { offset = 0 } }
+  return { access, read, admit, adapter, assertHistory, now, today: () => { offset = 0 } }
 }
 
 const checks: Record<string, unknown>[] = []
@@ -159,6 +159,49 @@ try {
   await assertHistory()
   checks.push({ operation: 'final-slot', contenders: race.length, permits: finalists.length,
     used: reopened.used, remaining: reopened.remaining, historyUnchanged: true, chargesToday: lastDay?.stagingSpent })
+
+  // Recreate the closed-out four attempts with synthetic data and isolate an ordinary request.
+  const carried = await fixture(true)
+  const expiry = (await carried.access(open)).expiresAt
+  for (let index = 0; index < 4; index++) {
+    const previous = await carried.admit(index)
+    await previous.finish(index === 0 ? 'diagnostic-mismatch' : 'diagnostic-blank')
+    await carried.access(review(previous.proof, index === 0 ? 'Sample Mismatch' : 'Missing Amount'))
+  }
+  const paths = [diagnosticPath(), ...[0, 1, 2, 3].map(i => guardPath('req_' + diagnosticRequest(i)))]
+  const snapshots = () => Promise.all(paths.map(key => carried.read(key)))
+  const beforeDaily = await snapshots()
+  const todayBlocked = await carried.access()
+  assert.equal(todayBlocked.used, 4)
+  assert.equal(todayBlocked.failed, 3)
+  assert.equal(todayBlocked.mismatched, 1)
+  assert.equal(todayBlocked.remaining, 1)
+  assert.equal(todayBlocked.sendableNow, 0)
+  function ordinary() {
+    const input: ImageAdmission = { uid, scope: 'staging', operation: 'receipt-ocr', bodyHash: digest('ordinary'),
+      singleReceipt: true, key: carried.now() + '.' + randomUUID(), correlation: randomUUID() }
+    const owner = imageRequestOwner(input)
+    const budget = createImageAiBudget(carried.adapter())
+    return { begin: () => budget.admit(input, owner, singleReceiptModel, () => Date.now() + 20000),
+      end: () => budget.finish(owner, 'done', { latestAttempt: 1, confirmedAttempt: 1, admission: input, outcome: 'ended' }) }
+  }
+  await assert.rejects(ordinary().begin(), { code: 'ai-quota' })
+  carried.today()
+  const normal = ordinary()
+  await normal.begin()
+  await assert.rejects(carried.admit(4))
+  await normal.end()
+  await assert.rejects(normal.begin(), { code: 'request-processed' })
+  assert.deepEqual(await snapshots(), beforeDaily)
+  await carried.assertHistory()
+  const next = await carried.access()
+  assert.equal(next.sendableNow, 1)
+  assert.equal(next.expiresAt, expiry)
+  assert.equal(next.used, 4)
+  assert.equal(next.remaining, 1)
+  assert.equal(await carried.read(guardPath('req_' + diagnosticRequest(4))), undefined)
+  checks.push({ operation: 'ordinary-isolation', ordinaryCharged: 1, used: next.used, remaining: next.remaining,
+    previousAttemptsUnchanged: true, unchangedExpiry: true, duplicateDenied: true, finalUpload: false })
 
   const interrupted = await fixture()
   await interrupted.access(open)

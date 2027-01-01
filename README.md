@@ -154,23 +154,19 @@ provider configuration, dry runs, bounded first-run steps, and recovery.
 
 For Netlify, add the same six variables under **Site configuration > Environment variables**. Do not commit real Firebase configuration to this repository.
 
-### Site artwork, boot video and local OCR
+### Site artwork and boot video
 
 Staging and Production use the 16 entries in `frontend/shared/stagingArtwork.ts`. Keep image and video bytes outside Git and the public build directory. Each Netlify Blob in the site store named by `artworkStore` is keyed by its SHA-256 digest. Use the existing Netlify site binding and Node 24 when building the `@netlify/blobs` function. The Firebase Web project ID must be available to Functions as well as builds.
 
 Only the Staging and Production origins serve these files through `/.netlify/functions/eden-art`. All valid Firebase sessions, including Guest, have access. The browser requests only the active scene and screen variant using an ID token in the authorization header. It releases temporary URLs on unmount. The responses are private and uncached. Offline or missing files fall back to the built-in scene or Genesis animation. Existing manual media settings for other builds are unchanged.
 
-Netlify builds for branch-deploy/staging and production/main also verify the same pinned 22-file OCR manifest. Local recognition is available on demand. The app does not automatically send a photo to a cloud service when recognition fails.
-
 ### Receipt extraction configuration
 
-Hybrid OCR separates receipt routing from on-device reader strength. Smart starts locally. Cloud First requires an approved Google identity and explicit consent. Local Only and Manual also keep Fitness and Batch in manual or text entry. Cloud eligibility is checked without an image before a receipt upload. The actual request repeats authorization and atomic budget checks.
+In Capture, select Expense → Receipt. Choose, paste or photograph a receipt and review the re-encoded preview before selecting **Send to Gemini & recognize**. Cover personal details first. Google may review or retain submitted content under the terms for the associated API project. Avoid personal or confidential material. The browser discards the photo on completion, cancellation or lock. Dismissing an upload cannot recall a request already sent. Enter the details manually if its outcome is uncertain.
 
-The Phase 4.4.1 Staging trial is limited to one original synthetic Receipt A in Cloud First. It uses `gemini-3.5-flash-lite` with the existing receipt prompt, schema and image preparation. Fitness and Batch use manual or text entry during this trial. A Staging merge must explicitly enable the 24-hour trial. Eligibility uses a private, uncached GET and a verified, allowlisted Google account. The server checks the exact synthetic image and a single transactionally protected request across fresh browser keys. Trial results cannot create expense drafts. Timed, separately authorized clock samples use empty requests, with no Admin or model access. They report remaining invocation time and application budgets only.
+OCR & Camera controls whether image sharing is available. Existing Local Only and Manual choices keep it off until the user changes the preference. Every upload still requires a new confirmation. Install and startup do not load recognition models or launch OCR workers. An offline manual check stays in memory for an eligible session. It is never uploaded on reconnect.
 
-For an isolated walkthrough in this worktree, run `node --import tsx scripts/hybridPreview.mjs 5184` from `frontend` after `npm ci` and preparation of the pinned 22-file OCR package in `public/ocr-assets`. Open <http://127.0.0.1:5184/>. This entry uses a synthetic account and simulated cloud responses. The confirmation page never writes a record. The loopback preview is separate from the Netlify build. Use synthetic examples only.
-
-When explicitly selected, cloud receipt extraction sends a transient image to `/.netlify/functions/receipt-ocr`. The Netlify Function is in `frontend/netlify/functions/`; it verifies the user's Firebase ID token, then uses Gemini structured multimodal extraction. The returned fields are validated before becoming an editable Expense candidate. Only the existing Review and Confirm flow can save an Expense. Ordinary `npm run dev` serves only Vite, so use Netlify Dev when testing this endpoint locally.
+The receipt endpoint verifies the Google identity and checks the allowlist and shared image budget in the same request. A pending amount can be edited. Check its currency and transaction type, confirm payment if needed, review the draft, then select **Confirm expense**. Transfers, refunds, cashback and other protected results remain separate. An uncertain amount requires manual entry. A new explicit request can incur another charge.
 
 Receipt extraction suggests an existing Expense category from the merchant and dominant purchase context. Recognizable restaurants, grocers, petrol stations, pharmacies, and barbershops are checked against that context before accepting the model's category. An unknown or conflicting category stays unselected until the user chooses one; manual Expense entry retains its usual Food default. The user can change every suggested category before Review and Confirm.
 
@@ -178,9 +174,11 @@ For the intended Netlify deploy context, an operator must set these **Functions*
 
 1. `EDENOS_GOOGLE_SERVICE_ACCOUNT_JSON`: the Firebase project's server service-account JSON, with `project_id`, `client_email`, and `private_key`, for Firebase Admin ID-token verification and private image-AI budget transactions (verify existing Firestore IAM separately before enabling).
 2. `GEMINI_API_KEY`: server-side Gemini API key for receipt extraction.
-3. The code defaults to `RECEIPT_AI_PROVIDER=gemini` and `RECEIPT_GEMINI_PRIMARY_MODEL=gemini-3.6-flash`. The legacy comparison path retains `RECEIPT_GEMINI_FALLBACK_MODEL=gemini-2.5-flash`. Google [redirects that deprecated model to 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/deprecations#gemini-2.5-flash-models). Model changes require a separate regression evaluation.
+3. The server defaults to `RECEIPT_AI_PROVIDER=gemini` and `RECEIPT_GEMINI_PRIMARY_MODEL=gemini-3.5-flash-lite`. An unsupported model disables receipt reading. The daily receipt path has one dispatch permit with no fallback or SDK retry. Fitness and Batch retain their own existing model configuration.
 
-Keep both credentials out of `VITE_*`, Git, and browser storage. The hybrid Receipt endpoint allows one provider attempt per request. Missing configuration fails closed. On failure, Cloud First continues on device with the selected image. A sent request can still incur charges after cancellation. The browser prepares JPEG, PNG, or WebP in memory and rejects files still over the upload limit. EdenOS does not persist the image in Storage, Firestore, localStorage, IndexedDB, or the function filesystem. Preview object URLs are revoked when replaced, removed, or closed. Gemini's provider-side data handling and retention depend on the applicable Gemini API tier and Google policy.
+Keep credentials out of `VITE_*`, Git and browser storage. Retain the existing scope, Google allowlist, Policy v3, limits, request ledger, lease and cooldown.
+
+The previous Staging-only validation is isolated from daily capture. It requires its own signed-in owner, existing window, sample and confirmation. The existing expiry and remaining allowance still apply. New windows cannot be opened through the endpoint. There is no automatic upload or scoring.
 
 ### Weather configuration
 
