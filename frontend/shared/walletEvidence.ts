@@ -11,12 +11,14 @@ const cashback = /^(?:(?:tng(?: e-?wallet)?|e-?wallet|wallet) )?(?:(?:cash[ -]?b
 const cashbackWord = /\b(?:cash[ -]?back|rebate|cash rewards?|wallet rewards?|pulangan (?:wang )?tunai|rebat|ganjaran tunai)\b|回扣|返[现現]|(?:钱包|錢包)[奖獎][励勵]/iu
 const purchase = /\b(?:merchant payment|purchase|subtotal|discount|voucher|promotion|promo|earned|points?|grab\s*coins?|loyalty|order total|total paid|amount paid|sale receipt|payment to|grab(?:food|mart|car))\b|商户付款|商戶付款|购买|購買|优惠|優惠|折扣|小计|小計|实付|實付|已支付|[积積]分/iu
 const reference = /\b(?:order|transaction|receipt) (?:id|number|no)\b|\b(?:no(?:mbor)?\.? (?:rujukan|pesanan|transaksi))\b|(?:订单|訂單|交易)(?:编|編)?[号號]/iu
-const methodOnly = /^(?:payment method|kaedah pembayaran|付款方式|支付方式)\s*[:|]?\s*(?:(?:tng\s+)?(?:e-?wallet|wallet) balance|baki (?:e-?wallet|dompet)|(?:电子|電子)?(?:钱包|錢包)(?:余额|餘額))$/iu
+const methodOnly = /^(?:payment method|kaedah pembayaran|付款方式|支付方式)\s*[:|]?\s*(?:(?:tng\s+)?(?:e-?wallet|wallet) balance|baki (?:e-?wallet|(?:e-?)?dompet)|(?:电子|電子)?(?:钱包|錢包)(?:余额|餘額))$/iu
 const balance = /^(?:(?:(?:available|remaining|previous|current|wallet|e-?wallet|opening|closing) )*balance|baki(?: (?:e-?wallet|dompet|tersedia))?|(?:可用|剩余|剩餘|当前|當前|上次)?(?:电子|電子)?(?:钱包|錢包)?(?:余额|餘額|结余|結餘))$/iu
 const fee = /^(?:(?:(?:processing|service|transfer|transaction) )?fees?|caj(?: pemprosesan| perkhidmatan)?|(?:交易|转账|轉帳)?(?:手续费|手續費|服务费|服務費))$/iu
 const other = /\b(?:balance|baki|fees?|cashback|cash back|reference|ref|transaction id|points?|tax|discount|subtotal|rewards?|caj|duit syiling)\b|[余餘][额額]|手续费|手續費|返[现現]|回扣|折扣|[积積]分|税|稅|交易[编編][号號]|参考|參考/iu
 const methodLines = (text: string) => text.normalize('NFKC')
-  .split(/[\n;]|[ \t|]+(?=(?:付款方式|支付方式|转账至|轉帳至|狀態|状态|status|payment method|kaedah pembayaran)\s*:)/iu)
+  .replace(/(payment method|kaedah pembayaran|付款方式|支付方式)[ :|]*\n\s*/giu, '$1: ')
+  .replace(/[ \t]+(?=(?:交易类型|交易類型|付款方式|支付方式|状态|狀態)(?:\s|:))/gu, '\n')
+  .split(/[\n;]|[ \t|]+(?=(?:付款方式|支付方式|转账至|轉帳至|狀態|状态|status|payment method|kaedah pembayaran)(?:\s|:|\|))/iu)
   .map(line => line.trim().replace(/[ \t]+/gu, ' ').replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, ''))
 
 export function withoutBalanceMethod(text: string) {

@@ -84,9 +84,9 @@ export async function requestImageAi(operation: string, image: Blob,
   }
   let partition = requestKeys.get(image)
   if (!partition) { partition = new Map(); requestKeys.set(image, partition) }
-  const identity = `${diagnosticBuild ? '4413.' : ''}${user.uid}\0${operation}`
+  const identity = `${diagnosticBuild ? '4415.' : ''}${user.uid}\0${operation}`
   let key = partition.get(identity)
-  if (!key || mode === 'new') { key = `${diagnosticBuild ? '4413.' : ''}${Date.now()}.${crypto.randomUUID()}`; partition.set(identity, key) }
+  if (!key || mode === 'new') { key = `${diagnosticBuild ? '4415.' : ''}${Date.now()}.${crypto.randomUUID()}`; partition.set(identity, key) }
   const controller = new AbortController()
   const abort = () => controller.abort()
   parentSignal?.addEventListener('abort', abort, { once: true })
@@ -111,7 +111,7 @@ export async function requestImageAi(operation: string, image: Blob,
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key,
           ...(stagingBuildInfo ? trialHeaders() : {}),
           ...(stagingBuildInfo && validation ? {
-            [receiptTrialHeader]: (diagnosticBuild ? 'phase4413-' : 'phase446-') + mode.validationIndex,
+            [receiptTrialHeader]: (diagnosticBuild ? 'phase4415-' : 'phase446-') + mode.validationIndex,
             ...(diagnosticBuild && mode.sample ? { 'X-EdenOS-Sample-Type': mode.sample } : {}),
             'X-EdenOS-Consent': 'redacted-single-upload',
             ...(mode.onDiagnostic ? { 'X-EdenOS-Amount-View': 'session-only' } : {}) } : {}) },

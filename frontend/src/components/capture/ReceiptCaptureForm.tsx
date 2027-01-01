@@ -25,8 +25,8 @@ import { matchesTrialReceipt } from '../../../shared/receiptTrial'
 import { EnhancedResources, OcrCameraSettings } from './OcrCameraSettings'
 
 declare const __EDEN_VALIDATION_446__: boolean
-declare const __EDEN_DIAGNOSTIC_4413__: boolean
-const ValidationPanel = typeof __EDEN_DIAGNOSTIC_4413__ !== 'undefined' && __EDEN_DIAGNOSTIC_4413__
+declare const __EDEN_DIAGNOSTIC_4415__: boolean
+const ValidationPanel = typeof __EDEN_DIAGNOSTIC_4415__ !== 'undefined' && __EDEN_DIAGNOSTIC_4415__
   ? lazy(() => import('./DiagnosticValidationPanel'))
   : typeof __EDEN_VALIDATION_446__ !== 'undefined' && __EDEN_VALIDATION_446__
     ? lazy(() => import('./ReceiptValidationPanel')) : null

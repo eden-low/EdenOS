@@ -2,8 +2,8 @@ import { diagnosticReasons, diagnosticStates, samples, type DiagnosticAction, ty
 import { firebaseInitialization } from '../lib/firebase'
 import { stagingBuildInfo } from '../pwa/stagingBuildInfo'
 
-declare const __EDEN_DIAGNOSTIC_4413__: boolean
-export const diagnosticBuild = typeof __EDEN_DIAGNOSTIC_4413__ !== 'undefined' && __EDEN_DIAGNOSTIC_4413__ && stagingBuildInfo !== null
+declare const __EDEN_DIAGNOSTIC_4415__: boolean
+export const diagnosticBuild = typeof __EDEN_DIAGNOSTIC_4415__ !== 'undefined' && __EDEN_DIAGNOSTIC_4415__ && stagingBuildInfo !== null
 
 export function readDiagnosticStatus(value: unknown): DiagnosticStatus | undefined {
   if (!value || typeof value !== 'object') return
@@ -15,12 +15,14 @@ export function readDiagnosticStatus(value: unknown): DiagnosticStatus | undefin
     (sendableNow !== 0 && sendableNow !== 1) || (state === 'ready') !== (sendableNow === 1) ||
     (sendableNow && (!todayRemaining || !remaining || pending)) ||
     (state === 'held' && (!pending || !sample || !reason)) || (state === 'complete' && (remaining || pending)) ||
-    (state === 'waiting' && !!pending) || (state === 'ready' && reason !== undefined) ||
+    (state === 'waiting' && (!!pending || !remaining)) || (state === 'ready' && reason !== undefined) ||
+    (state === 'unopened' && (pending !== 0 || sample !== undefined || reason !== undefined)) ||
+    (state === 'held' && reason === 'technical' && !recoveryProof) ||
     (state === 'unopened' || state === 'halted' && expiresAt === null
       ? expiresAt !== null || used !== 0 : !Number.isSafeInteger(expiresAt) || !expiresAt) ||
     (sample !== undefined && !samples.includes(sample)) ||
     (reason !== undefined && !diagnosticReasons.includes(reason)) ||
-    (recoveryProof !== undefined && (state !== 'held' || reason !== 'blank' || !pending || typeof recoveryProof !== 'string' ||
+    (recoveryProof !== undefined && (state !== 'held' || !['blank', 'technical'].includes(reason ?? '') || !pending || typeof recoveryProof !== 'string' ||
       !/^[0-9a-f]{64}$/.test(recoveryProof)))) return
   return { state, used, remaining, passed, partial, failed, skipped, mismatched, pending, todayRemaining, sendableNow,
     expiresAt, sample, recoveryProof, reason }
@@ -42,7 +44,7 @@ export async function diagnosticAccess(uid: string, signal: AbortSignal, action?
   check()
   const response = await fetch('/.netlify/functions/receipt-eligibility', {
     method: action ? 'POST' : 'GET', cache: 'no-store', redirect: 'error', signal: scope,
-    headers: { Authorization: 'Bearer ' + token, 'X-EdenOS-Diagnostic': '4413',
+    headers: { Authorization: 'Bearer ' + token, 'X-EdenOS-Diagnostic': '4415',
       ...(action ? { 'Content-Type': 'application/json' } : {}) },
     ...(action ? { body: JSON.stringify(action) } : {}),
   })

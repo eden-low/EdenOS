@@ -43,6 +43,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
     let execution: ReturnType<typeof createImageExecution> | undefined
     let requestState: ImageRequestState | undefined
     let assessment: ValidationAssessment | undefined
+    let diagnostic = false
     let stage = 'auth', outcome: 'done' | 'failed' = 'failed'
     async function work() {
       const result = await (async () => {
@@ -63,8 +64,8 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
         if (trace) trace.requestMs.bodyStart = trace.elapsedMs()
         stage = 'body'
         const key = request.headers.get('Idempotency-Key') ?? ''
-        const diagnostic = !!sample && 'diagnostic' in sample.admission
-        if (!(diagnostic ? /^4413\.\d{13}\.[0-9a-f-]{36}$/i : /^\d{13}\.[0-9a-f-]{36}$/i).test(key)) {
+        diagnostic = !!sample && 'diagnostic' in sample.admission
+        if (!(diagnostic ? /^4415\.\d{13}\.[0-9a-f-]{36}$/i : /^\d{13}\.[0-9a-f-]{36}$/i).test(key)) {
           return json(400, { code: 'request-key' })
         }
         if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('multipart/form-data')) return json(415, { code: 'unsupported' })
@@ -106,6 +107,7 @@ export function createReceiptOcrHandler<T = ReceiptExtractionResult>(dependencie
       })().then((response) => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
       // 无论识别成功或失败都先结算；结算失败必须覆盖成功响应，不能带着未知预算继续。
       if (execution) {
+        if (diagnostic && !result.ok) assessment = staging?.technicalReceiptFailure(result.error, trace)
         const previousStage = stage
         stage = 'settlement'
         try {

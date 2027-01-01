@@ -30,6 +30,21 @@ function fixture() {
   return { db, store, calls, policy, budget, input, owner, start, request: guardPath('req_' + owner.requestId) }
 }
 
+it('reads four counters/lease records together after policy and dedup on a single receipt', async () => {
+  const { budget, input, calls, db } = fixture()
+  const single = { ...input, singleReceipt: true as const, receiptTrial: undefined }
+  const owner = imageRequestOwner(single)
+  const send = () => budget.admit(single, owner, 'gemini-3.5-flash-lite', () => Date.now() + 20000)
+  await send()
+  const req = guardPath('req_' + owner.requestId)
+  expect(calls[0].batches).toEqual([[guardPath('policy'), req],
+    [expect.stringContaining('/day_'), expect.stringContaining('/month_'), guardPath('leases'), expect.stringContaining('/uid_')]])
+  await budget.finish(owner, 'done', { latestAttempt: 1, confirmedAttempt: 1, outcome: 'ended', admission: single })
+  await expect(send()).rejects.toMatchObject({ code: 'request-processed' })
+  expect(db.docs.get(req)).toMatchObject({ started: 1, reserved: 0, inFlight: false, state: 'done' })
+  expect(calls.at(-1)?.batches).toEqual([[guardPath('policy'), req]])
+})
+
 it('only requests a current read-only SDK snapshot for eligibility, retaining write transaction retries', async () => {
   const calls: unknown[] = []
   const store = createFirestoreImageAiStore({

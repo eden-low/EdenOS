@@ -4,6 +4,7 @@ import { outcomes, samples, stopReasons, type DiagnosticAction, type DiagnosticS
 import type { ValidationAmount } from '../../../shared/validationWindow'
 import { diagnosticAccess } from '../../services/diagnosticAccess'
 import { toLocalDateInput } from '../../lib/date'
+import { parseRinggitToSen } from '../../lib/format'
 import { checkCloudFields } from '../../ocr/receiptReview'
 import { readCloudOnce } from '../../ocr/hybridReceipt'
 import { editPhoto, prepareCaptureImage, receiptImageError, uncropped } from '../../ocr/photo'
@@ -20,7 +21,7 @@ import { Button } from '../ui/button'
 
 const model = 'gemini-3.5-flash-lite'
 const select = 'form-control mt-1 min-w-0 !text-base'
-const box = 'grid min-w-0 grid-cols-1 gap-2 rounded-2xl border border-[var(--border-subtle)] p-3'
+const box = 'grid min-w-0 scroll-mt-3 grid-cols-1 gap-2 rounded-2xl border border-[var(--border-subtle)] p-3'
 const detail = 'text-xs text-[var(--text-secondary)]'
 const stopLabels: Record<StopReason, string> = {
   owner: 'End by choice', privacy: 'Privacy concern', amount: 'Incorrect review or prefill',
@@ -28,14 +29,35 @@ const stopLabels: Record<StopReason, string> = {
 }
 const statusDescription: Record<DiagnosticStatus['state'], string> = {
   unopened: 'Five uploads, shared across your devices. Opening starts one 72-hour window and sends no image.',
-  ready: 'Choose a new redacted image. Do not resend any previous sample.',
+  ready: 'Choose any sample type and a new redacted image. Never resend a previous sample.',
   waiting: 'Uploads unavailable. Check the allowance again later.',
-  held: 'Review required before another upload.',
+  held: 'Review this attempt before another upload.',
   complete: 'All five uploads have been reviewed.',
   expired: 'Window expired. No more uploads or reviews.',
   halted: 'Validation stopped. All remaining uploads are permanently blocked.',
 }
-const lostOptions: Outcome[] = ['Missing Amount', 'Sample Mismatch', 'Skipped']
+const lostOptions: Outcome[] = ['Missing Amount', 'Sample Mismatch', 'Skipped', 'Technical Failure']
+const statusHelp: Record<NonNullable<DiagnosticStatus['reason']>, string> = {
+  budget: 'Daily or monthly limit reached. Check again after the budget resets.',
+  busy: 'Another request or its cooldown is active. Wait and check again.',
+  settlement: 'The charge has not been verified. Do not resend this image.',
+  technical: 'The attempt settled without a usable result. Record a technical failure only after checking the attempt.',
+  blank: 'No verified amount was available. Compare the original before scoring.',
+  'original-required': 'This amount needs a separate check. You can record a quality issue.',
+  mismatch: 'Check whether the selected type matches this image.',
+  review: 'Check the original result and record your assessment.',
+  owner: 'The window was stopped manually.', privacy: 'Privacy concern reported.',
+  amount: 'An incorrect amount needs investigation.', direction: 'The transaction direction needs investigation.',
+  duplicate: 'Possible duplicate attempt.', billing: 'The charge needs investigation.',
+  identity: 'The account could not be verified.', unknown: 'This result requires investigation.',
+}
+const statusColour = (state?: string) => state === 'ready' ? 'text-[var(--accent-soft)]' :
+  state === 'halted' || state === 'unverified' ? 'text-rose-400' : 'text-[var(--text-primary)]'
+function jumpTo(id: string) {
+  const control = document.getElementById(id)
+  control?.focus({ preventScroll: true })
+  control?.scrollIntoView({ block: 'center', behavior: 'instant' })
+}
 const dangerMessage = 'This ends the entire diagnostic window. All remaining uploads will be blocked permanently. Used attempts and charges stay on record.'
 const originalProof = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i
 
@@ -72,6 +94,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
   const url = useRef('')
   const result = useRef<HTMLDivElement>(null)
   const top = useRef<HTMLElement>(null)
+  const preview = useRef<HTMLDivElement>(null)
   const sentOnce = useRef(false)
   const active = (task: AbortController) => job.current === task && !task.signal.aborted
   function begin() {
@@ -134,9 +157,11 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
     if (privacy.locked) protect()
   }, [privacy.locked])
   useEffect(() => {
-    if (review) result.current?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
-    else if (status) top.current?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
-  }, [review, status])
+    if (privacy.concealed || stage) return
+    const anchor = photo && previewReady && sample ? preview.current :
+      review || status?.pending || uncertain ? result.current : top.current
+    anchor?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
+  }, [review, status, previewReady, sample, stage, photo, uncertain, privacy.concealed])
   const expire = useEffectEvent(() => {
     if (status?.expiresAt && Date.now() >= status.expiresAt) {
       clear()
@@ -160,14 +185,16 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
   const recovery = !sent && status?.recoveryProof
   const proof = original ? review?.validationProof : recovery
   const canScore = status?.state === 'held' && !stage && !changed && !uncertain && !!proof &&
-    !!status.reason && ['blank', 'original-required', 'mismatch', 'review'].includes(status.reason)
+    !!status.reason && ['blank', 'original-required', 'mismatch', 'review', 'technical'].includes(status.reason)
   const protectedAmount = !!(diagnostic?.serverReviewSen || diagnostic?.serverExpenseSen ||
     review?.decision?.reviewSen || review?.amountSen || review?.diagnostics?.clientAmountCleared)
   const critical = outcome === 'Wrong Direction' || outcome === 'Unknown' ||
     outcome === 'Wrong Amount' && protectedAmount
   const hidden = privacy.concealed
   function permitted(value: Outcome) {
-    if (recovery) return lostOptions.includes(value) && (status?.reason !== 'mismatch' || value === 'Sample Mismatch')
+    if (status?.reason === 'technical') return !!recovery && value === 'Technical Failure'
+    if (recovery) return status?.reason === 'blank' && lostOptions.includes(value)
+    if (value === 'Technical Failure') return status?.reason === 'blank' && !protectedAmount
     if (value === 'Wrong Direction' || value === 'Unknown') return true
     if (status?.reason === 'mismatch') return value === 'Sample Mismatch'
     if (value === 'Passed') return status?.reason === 'review' && !!review?.decision?.reviewSen && !review.diagnostics?.clientAmountCleared
@@ -213,7 +240,9 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
       setSent(false)
       sentOnce.current = false
       setLocal(false)
-      if (action?.action === 'review' && next.state !== 'halted') setNotice('Review recorded. No transaction saved.')
+      if (action?.action === 'review' && next.state !== 'halted') {
+        setNotice('Review recorded · ' + action.outcome + '. No transaction saved.')
+      }
     } catch {
       if (active(task)) setUncertain(true)
     } finally {
@@ -340,13 +369,15 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
     } catch { /* Keep validation paused even if the on-device reader is unavailable. */ }
     finally { if (active(task)) { forgetPhoto(); job.current = null; setStage('') } }
   }
+  // 只在当前页面比较数值，不更新 A/B/C、原始证据或评分。
+  const comparison = parseRinggitToSen(manual)
   const stale = sent && status?.state === 'ready'
   const current = status?.pending ? status.used : status ? status.used + 1 : 0
-  const stateLabel = closed || status?.state === 'held' ? status?.state :
-    uncertain ? 'unverified' : stale ? 'checking' : status?.state
+  const stateLabel = closed ? status?.state : uncertain ? 'unverified' : stale ? 'checking' : status?.state
+  const unknownCounts = stale || uncertain && !closed
   const pendingSample = status?.pending ? status.sample : sample
 
-  return <div className="receipt-expense-editor grid min-w-0 grid-cols-1 gap-3 text-sm [overflow-wrap:anywhere]">
+  return <div className="receipt-expense-editor grid min-w-0 grid-cols-1 gap-3 pb-[max(1rem,env(safe-area-inset-bottom))] text-sm [overflow-wrap:anywhere]">
     {!privacy.locked && allowSelection &&
       <ReceiptFileInput disabled={!!stage} onOpen={() => setChecked(false)} onFile={file => void choose(file)} />}
     {hidden ? <div role="status">Receipt details hidden.
@@ -354,24 +385,30 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
     </div> : <>
       {status && <section ref={top} aria-label="Validation progress" className={box}>
         <div className="flex flex-wrap items-center justify-between gap-1 font-semibold text-[var(--accent-soft)]">
-          <p>Upload allowance</p>
-          <span className="rounded-full bg-[var(--surface-secondary)] px-2 py-1 text-xs capitalize">{stateLabel}</span>
+          <p>Final cloud validation</p>
+          <span className={'rounded-full bg-[var(--surface-secondary)] px-2.5 py-1 text-xs capitalize ' + statusColour(stateLabel)}>{stateLabel}</span>
         </div>
-        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs tabular-nums">
-          <span>Used · <strong>{stale ? 'Unknown' : status.used}</strong> / 5</span>
-          <span>Remaining · <strong>{stale ? 'Unknown' : status.remaining}</strong></span>
-          <span>Available today · <strong>{stale ? 'Unknown' : status.todayRemaining}</strong></span>
+        <div aria-label="Upload allowance" className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-xs tabular-nums">
+          <span className="text-sm">Used · <strong>{unknownCounts ? 'Unknown' : status.used}</strong> / 5</span>
+          <span className="text-sm">Remaining · <strong>{unknownCounts ? 'Unknown' : status.remaining}</strong></span>
+          <span>Available today · <strong>{unknownCounts ? 'Unknown' : status.todayRemaining}</strong></span>
           <span>Currently allowed · <strong>{allowSelection && !stage ? 1 : 0}</strong></span>
-          <span>Passed · {status.passed}</span><span>Partial · {status.partial}</span>
-          <span>Failed · {status.failed}</span><span>Pending review · {stale ? 'Unknown' : status.pending}</span>
-          {!!(status.skipped + status.mismatched) && <><span>Skipped · {status.skipped}</span><span>Mismatch · {status.mismatched}</span></>}
+          <span className="col-span-full">Pending review · {unknownCounts ? 'Unknown' : status.pending}</span>
         </div>
+        {!unknownCounts && <>
+          <div className="flex gap-1" aria-hidden="true">{Array.from({ length: 5 }, (_, i) =>
+            <span key={i} className={'h-1 flex-1 rounded-full ' + (i < status.used ? 'bg-[var(--accent-soft)]' : 'bg-[var(--border-subtle)]')} />)}</div>
+          <p className={detail}>Passed · {status.passed}　Partial · {status.partial}　Failed · {status.failed}
+            {!!(status.skipped + status.mismatched) && <>　Skipped · {status.skipped}　Mismatch · {status.mismatched}</>}</p>
+        </>}
         <p className={detail}>Expiry · {status.expiresAt ? new Date(status.expiresAt).toLocaleString(undefined, { timeZoneName: 'short' }) : status.state === 'unopened' ? '72 hours from opening' : 'Not opened'}</p>
         {!stale && (!uncertain || closed) && <p role="status">{statusDescription[status.state]}</p>}
-        {status.reason && (status.state === 'halted' || status.state === 'waiting' || status.state === 'held' && !canScore) &&
-          <p className={detail}>Server check · {status.reason.replaceAll('-', ' ')}</p>}
+        {status.reason && !unknownCounts && <p className={detail}>{statusHelp[status.reason]}</p>}
       </section>}
-      {notice && <p role="status">{notice}</p>}
+      {notice && <div className={box}>
+        <p role="status">{notice}</p>
+        {allowSelection && !stage && !sample && <Button type="button" onClick={() => jumpTo('diagnostic-sample')}>Next sample</Button>}
+      </div>}
       {stage && <p role="status" className="font-semibold">{stage}</p>}
       {status?.state === 'unopened' && !stage && !uncertain && (status.todayRemaining ?
         <Button type="button" onClick={() => void access({ action: 'open', confirm: true })}>Start 72-hour window</Button> :
@@ -389,36 +426,40 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
           </select>
         </label>
         <p className={detail}>Model · {model}</p>
-        <p>Hide names, phones, addresses, card and account numbers, order IDs, references, QR codes and maps. Keep amount, currency, merchant, date, payment status and transaction labels.</p>
+        <p className="leading-relaxed"><strong>Before choosing an image</strong><br />
+          Hide names, phones, addresses, card and account numbers, order IDs, references, QR codes and maps.
+          Keep the final amount, currency, merchant, date, payment status and transaction labels.</p>
         <p className={detail}>Google processes this image and response and may retain data for safety or legal purposes. No transaction is saved.</p>
         {!stage && <Button asChild variant="secondary"><label htmlFor="receipt-file">{photo ? 'Replace redacted image' : 'Choose redacted image'}</label></Button>}
         {imageError && <p role="alert">{imageError} Nothing was uploaded.</p>}
       </>}
-      {photo && allowSelection && <>
+      {photo && allowSelection && <div ref={preview} className={box}>
         <img key={photo.url} src={photo.url} alt="Redacted image preview"
           onLoad={() => { if (url.current === photo.url) setPreviewReady(true) }}
           onError={() => { if (url.current === photo.url) selectionFailed('Preview unavailable. Choose another image.') }}
-          className="mx-auto max-h-52 max-w-full rounded-lg object-contain" />
-        <p>{sample ? sample + ' · ' + model : 'Choose the sample type before confirming.'}</p>
-        <label className="flex items-start gap-2"><input type="checkbox" disabled={!previewReady || !sample} checked={checked} onChange={event => setChecked(event.target.checked)} />
+          className="mx-auto max-h-[min(35dvh,16rem)] max-w-full rounded-lg object-contain" />
+        <p className="font-semibold">{sample ? sample + ' · ' + model : 'Choose the sample type before confirming.'}</p>
+        <p className={detail}>Used {status.used} of 5 · {status.remaining} remaining · One confirmation sends one image.</p>
+        <label className="flex items-start gap-2"><input className="mt-0.5 size-5 shrink-0" type="checkbox" disabled={!previewReady || !sample} checked={checked} onChange={event => setChecked(event.target.checked)} />
           I checked this redacted preview. Send only this image. It is not a previous sample.</label>
-        <Button type="button" disabled={!sample || !previewReady || !checked} onClick={() => void send()}>Confirm one upload</Button>
-      </>}
+        <Button type="button" disabled={!sample || !previewReady || !checked || !!stage} onClick={() => void send()}>Confirm one upload</Button>
+      </div>}
       {allowSelection && !stage && (photo || sample) && <Button type="button" variant="ghost"
         onClick={() => { clear(); setNotice('Skipped before upload. No allowance used.') }}>Skip without uploading</Button>}
       {sent && stage && photo && !local && <Button type="button" onClick={() => void takeover()}>Use device now</Button>}
       {sent && photo && <p>A sent attempt may be charged. Switching or cancelling does not cancel a sent request.</p>}
-      <div ref={result} className="grid min-w-0 grid-cols-1 gap-2">
+      <div ref={result} className="grid min-w-0 scroll-mt-3 grid-cols-1 gap-2">
         {pendingSample && (sent || status?.pending === 1) && <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
           <p>Sample {current} · Selected {pendingSample}</p>
-          {canScore && <button type="button" className="text-[var(--accent-soft)] underline"
-            onClick={() => document.getElementById('diagnostic-outcome')?.focus()}>Score result</button>}
+          {canScore && <button type="button" className="min-h-11 px-1 text-[var(--accent-soft)] underline"
+            onClick={() => jumpTo('diagnostic-outcome')}>Score result</button>}
         </div>}
         {review && diagnostic && <ValidationAmountSummary model={diagnostic} checked={review} compact />}
         {review && <>
           <dl className={box}>
             {[
               ['Merchant / counterparty', review.title], ['Category', review.category],
+              ['Service', review.decision?.service], ['Platform', review.decision?.platform],
               ['Date', review.occurredAt && toLocalDateInput(new Date(review.occurredAt))],
               ['Direction', review.decision?.direction], ['Payment status', review.decision?.status],
               ['Actual model', local ? undefined : actualModel],
@@ -435,7 +476,7 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
       </div>
       {review && !local && !diagnostic && <p>Candidate unavailable or cleared on lock.</p>}
       {review && !diagnostic && <p>Review amount · {review.decision?.reviewSen == null ? 'None' : (review.decision.reviewSen / 100).toFixed(2) + ' ' + (review.currency || 'Unknown')}</p>}
-      {uncertain && !closed && !stage && <p role="alert">Status not confirmed. Do not resend. Check status to read the server record.</p>}
+      {uncertain && !closed && !stage && <p role="alert">Status not confirmed. Do not resend. Check your connection, then use Check status. This only reads the server record and never uploads another image.</p>}
       {!stage && !closed && (uncertain || !canScore && status?.state === 'held' && !changed || status?.state === 'waiting' ||
         status?.state === 'unopened' && !status.todayRemaining) &&
         <Button type="button" variant="secondary" onClick={() => void access()}>Check status</Button>}
@@ -445,11 +486,15 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
           <input autoComplete="off" inputMode="decimal" className={select} maxLength={16} value={manual}
             onChange={e => { setManual(e.target.value); setChanged(true); setVerified(false); setOutcome(undefined) }} />
         </label>
+        {manual && <p role="status">{comparison == null ? 'Enter a positive amount with up to two decimal places.' :
+          'Number comparison · ' + ([['A', diagnostic?.candidateSen], ['B', review.decision?.reviewSen], ['C', review.amountSen]] as const)
+            .map(([label, value]) => label + (value == null ? ' absent' : value === comparison ? ' matches' : ' differs')).join(' · ')}</p>}
         <p>Original results stay unchanged. Your correction is never submitted.</p>
       </details>}
       {changed && <Button type="button" variant="secondary" onClick={() => { setManual(''); setChanged(false) }}>Discard my edit to score the original</Button>}
       {canScore && proof && <section aria-label="Review original result" className={box}>
-        {recovery && <p>Original result no longer on screen. Only a limited review of the settled, empty result is available.</p>}
+        <h3 className="font-semibold">Score result</h3>
+        {recovery && <p>The original result is unavailable. Only a limited review of this settled attempt is possible.</p>}
         {status.reason === 'original-required' && <p>Only a quality issue can be recorded. A pass cannot be confirmed.</p>}
         {status.reason === 'mismatch' && <p>Sample does not match the detected type. Report a mismatch only if you selected the wrong material.</p>}
         <label>Review original result
@@ -460,11 +505,12 @@ export default function DiagnosticValidationPanel({ uid, privacy, onDirty, onExi
           </select>
         </label>
         {outcome === 'Wrong Amount' && !critical && <p>Only the unverified candidate is wrong. No review or expense amount was provided.</p>}
+        {outcome === 'Technical Failure' && <p>Record a settled attempt with no usable result. If the charge is unclear, stop the window instead.</p>}
         {outcome === 'Skipped' && <p>Skipping review cannot return a sent upload or undo a charge.</p>}
         {critical ? <p role="alert">{dangerMessage}</p> :
           <p className={detail}>Wrong prefill, direction, privacy or billing concern? Stop the window below.</p>}
         <label className="flex items-start gap-2">
-          <input type="checkbox" disabled={!outcome} checked={verified} onChange={e => setVerified(e.target.checked)} />
+          <input className="mt-0.5 size-5 shrink-0" type="checkbox" disabled={!outcome} checked={verified} onChange={e => setVerified(e.target.checked)} />
           {critical ? 'I understand this ends the window.' : 'I checked the original result and found no critical issue.'}
         </label>
         <Button type="button" disabled={!outcome || !verified} onClick={() => {

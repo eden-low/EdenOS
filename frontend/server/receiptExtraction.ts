@@ -97,7 +97,7 @@ export function validateReceiptExtraction(value: unknown, audit?: Pick<Validatio
   }
   const transaction = quote(fields.transactionEvidence, 80)
   const status = quote(fields.statusEvidence, 48)
-  const category = receiptCategory(merchant, purchaseContext, fields.category)
+  const category = receiptCategory(merchant, [purchaseContext, transaction].filter(Boolean).join('\n'), fields.category)
 
   if (fields.dateEvidence !== null &&
       (typeof fields.dateEvidence !== 'string' || fields.dateEvidence.length > 120)) dateIssue = true
@@ -119,6 +119,16 @@ export function validateReceiptExtraction(value: unknown, audit?: Pick<Validatio
   const context = [purchaseContext, date].filter(Boolean).join('\n')
   const assessment = assessReceipt(merchant, context, line, amountSen, ambiguous || !schemaValid,
     { transaction, status, date, purchase: purchaseContext ?? '' })
+  // Optional currency metadata may veto the printed unit, never supply a missing unit.
+  if (fields.currency != null && assessment.currency && (typeof fields.currency !== 'string' ||
+      fields.currency.trim().toUpperCase().replace(/^RM$/, 'MYR') !== assessment.currency)) {
+    assessment.currency = null
+    assessment.currencyConflict = true
+    assessment.decision.evidence = 'conflict'
+    delete assessment.decision.reviewSen
+    assessment.manualConfirmationRequired = false
+    assessment.detail = 'currency-conflict'
+  }
   if (audit) audit.detail = !schemaValid ? 'schema-invalid' : assessment.detail
   if (dateIssue) {
     schemaValid = false

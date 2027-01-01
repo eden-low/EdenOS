@@ -430,7 +430,7 @@ export function claimSample(input: ImageAdmission, data: GuardData | undefined, 
 export function createImageAiBudget(store: GuardStore) {
   function admitRequest(input: ImageAdmission, handle: ImageRequestOwner, remainingMs: number,
     preflight?: { deadline: number; check(): number }, model?: string) {
-    if (input.diagnostic && !input.key.startsWith('4413.')) closed()
+    if (input.diagnostic && !input.key.startsWith('4415.')) closed()
     const key = input.diagnostic ? input.key.slice(5) : input.key
     const match = key.match(/^(\d{13})\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i)
     if (!match) throw new ImageAiError('request-key', 400)
@@ -479,11 +479,15 @@ export function createImageAiBudget(store: GuardStore) {
         inFlight: false, deadline: now + remainingMs,
         leaseUntil: now + policy.applicationLease.durationMs }
       const paths = keys(r), dirty = new Set<string>()
-      const uidSnapshot = await tx.get(paths[2])
+      // Only after policy and request checks. A single receipt reads its independent
+      // counters and lease together. Keep the cheaper UID-first path for other operations.
+      const shared = [paths[0], paths[1], guardPath('leases')]
+      const batchCounters = diagnosis?.budgetReads ?? (input.singleReceipt ? await tx.getAll([...shared, paths[2]]) : undefined)
+      const uidSnapshot = batchCounters?.[3] ?? await tx.get(paths[2])
       const uid = counter(uidSnapshot.data, now, 35)
       // 已消费额度可以提前拒绝；预留额度要等可退役租约确认后再判断。
       if (uid.spent >= policy.limits.uidDaily || (r.scope === 'staging' && uid.stagingSpent >= policy.limits.stagingUidDaily)) throw new ImageAiError('ai-quota', 429)
-      const [dayDoc, monthDoc, leaseDoc] = await tx.getAll([paths[0], paths[1], guardPath('leases')])
+      const [dayDoc, monthDoc, leaseDoc] = batchCounters ?? await tx.getAll(shared)
       const snapshots = new Map([[paths[0], dayDoc], [paths[1], monthDoc], [paths[2], uidSnapshot]])
       const valuesByPath = new Map<string, Counter>([[paths[2], uid]])
       function readCounter(path: string, days: number, required = false) {
@@ -543,11 +547,11 @@ export function createImageAiBudget(store: GuardStore) {
         else r.preflightUntil = Math.min(preflightUntil, r.deadline)
       }
       if (next) r.deadline = Math.min(r.deadline, next.openedAt + validationMs)
-      if (diagnosis) r.deadline = Math.min(r.deadline, diagnosis.expiresAt)
+      if (diagnosis) r.deadline = Math.min(r.deadline, diagnosis.record.expiresAt)
       const permit = dispatchPermit(r, now)
       if (startsNow && permit.validForMs <= 0) throw new ImageAiError('ai-timeout', 504)
       if (next) tx.set(campaignPath(), { ...next })
-      if (diagnosis) tx.set(staging?.diagnosticPath() ?? closed(), { ...diagnosis })
+      if (diagnosis) tx.set(staging?.diagnosticPath() ?? closed(), { ...diagnosis.record })
       for (const path of dirty) tx.set(path, asData(valuesByPath.get(path)!))
       for (const { slot, old, cooled, reclaimed } of retirements) {
         tx.set(guardPath(`req_${old.requestId}`), asData(old))

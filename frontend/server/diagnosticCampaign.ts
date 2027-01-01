@@ -5,8 +5,9 @@ import { authorize, budgetWindow, campaign, concurrencyError, counter, digest, g
 import { outcomes, samples, stopReasons, type DiagnosticAction, type DiagnosticStatus,
   type Outcome, type Sample } from '../shared/diagnosticValidation'
 
-const campaignId = 'receipt_diagnostic_4413'
-const grantId = 'owner-five-v1'
+const campaignId = 'receipt_diagnostic_4415'
+const grantId = 'owner-final-five-v1'
+const previousId = 'receipt_diagnostic_4413'
 const capacity = 5
 const lifetime = 72 * 60 * 60 * 1000
 const hash = /^[a-f0-9]{64}$/
@@ -15,13 +16,13 @@ const indices = [0, 1, 2, 3, 4]
 const frozen = [0, 1, 2]
 type Reason = NonNullable<DiagnosticStatus['reason']>
 export type DiagnosticAssessment = 'diagnostic-purchase' | 'diagnostic-event' | 'diagnostic-review' |
-  'diagnostic-blank' | 'diagnostic-missing' | 'diagnostic-mismatch'
+  'diagnostic-blank' | 'diagnostic-missing' | 'diagnostic-mismatch' | 'diagnostic-technical'
 export interface DiagnosticBinding { index: number; grant: string; sample: Sample; proofHash: string }
 interface Attempt {
   image: string; key: string; sample: Sample; proofHash: string; at: number
   review?: { outcome: Outcome; at: number; actor: string; proof: string; binding: string }
 }
-interface Record4413 {
+interface Record4415 {
   id: string; grant: string; actor: string; history: string; openedAt: number; expiresAt: number
   attempts: Attempt[]
   stop?: { reason: Reason; at: number; actor: string; source: 'owner' | 'server' }
@@ -32,14 +33,17 @@ function requireSafe(condition: unknown): asserts condition { if (!condition) de
 export const diagnosticPath = () => guardPath(campaignId)
 export function diagnosticRequest(index: number) {
   requireSafe(indices.includes(index))
-  return digest('staging:phase4413:attempt:' + index)
+  return digest('staging:phase4415:attempt:' + index)
 }
-export function isDiagnosticRequest(id: string) { return indices.some(index => diagnosticRequest(index) === id) }
+export function isDiagnosticRequest(id: string) {
+  return indices.some(i => diagnosticRequest(i) === id || digest('staging:phase4413:attempt:' + i) === id)
+}
 const req = (id: string) => guardPath('req_' + id)
 const bind = (...parts: unknown[]) => digest(JSON.stringify([campaignId, grantId, ...parts]))
 const unique = (values: unknown[]) => new Set(values).size === values.length
 const settled = (r: ReturnType<typeof ledger>, raw: GuardData, now: number) =>
-  r.state === 'done' && r.terminalOutcome === 'ended' && r.started === 1 && !r.inFlight && r.reserved === 0 &&
+  (raw.assessment === 'diagnostic-technical' ? r.state === 'failed' : r.state === 'done') &&
+  r.terminalOutcome === 'ended' && r.started === 1 && !r.inFlight && r.reserved === 0 &&
   raw.lastModel === singleReceiptModel && raw.leaseRetiredAt === undefined && uuid.test(r.correlation) && uuid.test(r.owner) &&
   typeof raw.lastAttemptAt === 'number' && typeof raw.finishedAt === 'number' && raw.lastAttemptAt <= raw.finishedAt &&
   raw.finishedAt <= now && raw.finishedAt < r.deadline && raw.finishedAt < r.leaseUntil
@@ -49,9 +53,9 @@ function evidence(r: ReturnType<typeof ledger>, a: Attempt, finished: number, as
   return bind('settled', r.requestId, r.uidHash, r.owner, r.correlation, r.bodyHash, a.key, a.sample,
     a.proofHash, a.at, finished, r.day, r.month, r.deadline, r.leaseUntil, assessment)
 }
-function journal(data: GuardData | undefined, actor: string, now: number): Record4413 | undefined {
+function journal(data: GuardData | undefined, actor: string, now: number): Record4415 | undefined {
   if (!data) return
-  const c = data as unknown as Record4413
+  const c = data as unknown as Record4415
   requireSafe(c.id === campaignId && c.grant === grantId && c.actor === actor &&
     Number.isSafeInteger(c.openedAt) && c.openedAt <= now && c.expiresAt === c.openedAt + lifetime &&
     Array.isArray(c.attempts) && c.attempts.length <= capacity)
@@ -70,12 +74,31 @@ function journal(data: GuardData | undefined, actor: string, now: number): Recor
   return c
 }
 
+// 只使用已完成活动的受保护摘要防重，不续用旧授权，不依赖旧请求的 TTL 或样本答案。
+function completedHistory(data: GuardData | undefined, actor: string, now: number) {
+  requireSafe(data && data.id === previousId && data.actor === actor && data.stop === undefined &&
+    typeof data.openedAt === 'number' && Number.isSafeInteger(data.openedAt) && data.openedAt > 0 &&
+    data.expiresAt === data.openedAt + lifetime && Array.isArray(data.attempts) && data.attempts.length === capacity)
+  const attempts = data.attempts as Attempt[]
+  let earliest = data.openedAt
+  for (const a of attempts) {
+    requireSafe(a && hash.test(a.image) && hash.test(a.key) && hash.test(a.proofHash) &&
+      Number.isSafeInteger(a.at) && a.at >= earliest && a.review && a.review.actor === actor &&
+      Number.isSafeInteger(a.review.at) && a.review.at >= a.at && a.review.at <= now &&
+      a.review.at < data.expiresAt && hash.test(a.review.proof) && hash.test(a.review.binding))
+    earliest = a.review.at
+  }
+  return { images: attempts.map(a => a.image),
+    fingerprint: bind('archive', previousId, actor, data.openedAt,
+      attempts.map(a => [a.at, a.image, a.key, a.proofHash, a.sample, a.review?.binding, a.review?.outcome, a.review?.at])) }
+}
+
 function checkedBinding(input: ImageAdmission) {
   const b = input.diagnostic
   requireSafe(b && b.grant === grantId && indices.includes(b.index) && samples.includes(b.sample) &&
     hash.test(b.proofHash) && input.receiptTrial && input.singleReceipt && !input.validation &&
     input.scope === 'staging' && input.operation === 'receipt-ocr' && hash.test(input.bodyHash) &&
-    input.correlation && uuid.test(input.correlation) && input.key.startsWith('4413.'))
+    input.correlation && uuid.test(input.correlation) && input.key.startsWith('4415.'))
   return b
 }
 
@@ -84,7 +107,7 @@ type ReceiptProof = { latestAttempt: number; confirmedAttempt: number; outcome: 
 function risk(assessment: ValidationAssessment | undefined): Reason | undefined {
   switch (assessment) {
     case 'diagnostic-blank': case 'diagnostic-missing': case 'diagnostic-purchase':
-    case 'diagnostic-event': case 'diagnostic-review': case 'diagnostic-mismatch': return
+    case 'diagnostic-event': case 'diagnostic-review': case 'diagnostic-mismatch': case 'diagnostic-technical': return
     case 'direction-risk': return 'direction'
     case 'amount-risk': return 'amount'
     default: return 'unknown'
@@ -102,7 +125,8 @@ export async function settleDiagnostic(tx: GuardTransaction, r: ReturnType<typeo
     a.image === r.bodyHash && r.bodyHash === proof.admission.bodyHash && a.proofHash === b.proofHash &&
     r.correlation === proof.admission.correlation && !a.review)
   const complete = proof.latestAttempt === 1 && proof.confirmedAttempt === 1 && proof.outcome === 'ended' &&
-    r.state === 'done' && r.terminalOutcome === 'ended' && !r.inFlight && r.started === 1 && !r.reserved &&
+    (proof.assessment === 'diagnostic-technical' ? r.state === 'failed' : r.state === 'done') &&
+    r.terminalOutcome === 'ended' && !r.inFlight && r.started === 1 && !r.reserved &&
     at < r.deadline && at < r.leaseUntil
   const assessment = complete && proof.assessment ? proof.assessment : 'unverified'
   const reason = complete ? risk(assessment) : 'settlement'
@@ -120,16 +144,18 @@ async function inspect(tx: GuardTransaction, p: ImagePolicy, actor: string, now:
   authorize(p, 'staging', actor)
   requireSafe(p.scopes.staging.allowedUids.length === 1)
   // 旧活动只读。核对三次已结算许可和全部新请求，不用客户端计数，也不按部署重建时钟。
-  const [previous, doc, leaseDoc, ...requests] = await tx.getAll([guardPath('receipt_validation_446'), diagnosticPath(),
+  const [previous, archived, doc, leaseDoc, ...requests] = await tx.getAll([
+    guardPath('receipt_validation_446'), guardPath(previousId), diagnosticPath(),
     guardPath('leases'), ...frozen.map(i => req(validationRequest(i))), ...indices.map(i => req(diagnosticRequest(i)))])
   const prior = campaign(previous.data, actor, now, 1)
   requireSafe(prior?.halted && prior.used === 3 && prior.approved === 0 && prior.failures?.length === 2 &&
     prior.failures.every((f, i) => f.index === i))
+  const archive = completedHistory(archived.data, actor, now)
   const c = journal(doc.data, actor, now)
   const attempts = c?.attempts ?? []
   const active = slots(leaseDoc.data)
   const images = [...prior.images, ...attempts.map(a => a.image)]
-  requireSafe(unique(images) && unique([...prior.keys, ...attempts.map(a => a.key)]))
+  requireSafe(unique([...images, ...archive.images]) && unique([...prior.keys, ...attempts.map(a => a.key)]))
   const charges = new Map<string, number>()
   const ids: string[] = []
   let review: Reviewable | undefined
@@ -149,7 +175,7 @@ async function inspect(tx: GuardTransaction, p: ImagePolicy, actor: string, now:
     for (const k of keys(r)) charges.set(k, (charges.get(k) ?? 0) + 1)
     const ended = settled(r, raw, now) && !active.some(s => s.requestId === r.requestId)
     if (i < 0) {
-      requireSafe(ended && raw.lastAttemptAt >= prior.openedAt && raw.lastAttemptAt < prior.openedAt + lifetime)
+      requireSafe(ended && r.state === 'done' && raw.lastAttemptAt >= prior.openedAt && raw.lastAttemptAt < prior.openedAt + lifetime)
       history.push([r.requestId, r.correlation, r.bodyHash, raw.lastAttemptAt, raw.finishedAt, raw.assessmentBinding])
       continue
     }
@@ -166,8 +192,8 @@ async function inspect(tx: GuardTransaction, p: ImagePolicy, actor: string, now:
     requireSafe(raw.assessmentBinding === binding)
     const issue = risk(assessment)
     if (issue) problem = issue
-    const recoveryProof = ['diagnostic-blank','diagnostic-missing'].includes(assessment)
-      ? bind('blank-only', actor, binding) : undefined
+    const recoveryProof = assessment === 'diagnostic-technical' ? bind('technical-only', actor, binding) :
+      ['diagnostic-blank', 'diagnostic-missing'].includes(assessment) ? bind('blank-only', actor, binding) : undefined
     if (a.review) {
       requireSafe(!issue && a.review.at >= Number(raw.finishedAt) &&
         (a.review.proof === a.proofHash || (recoveryProof && a.review.proof === digest(recoveryProof))) &&
@@ -175,7 +201,7 @@ async function inspect(tx: GuardTransaction, p: ImagePolicy, actor: string, now:
     } else if (!issue) review = { binding, assessment, recoveryProof }
   }
   requireSafe(unique(ids))
-  const historyRef = bind('frozen', actor, prior.openedAt, prior.keys, prior.proofHash,
+  const historyRef = bind('frozen', actor, archive.fingerprint, prior.openedAt, prior.keys, prior.proofHash,
     prior.failures.map(f => [f.at, f.index, f.proofHash, f.ref, f.reason, f.kind, f.withheld]), history)
   if (c) requireSafe(c.history === historyRef)
   const current = { ...budgetWindow(now), uidHash: actor, requestId: '', operation: 'receipt-ocr' as const, scope: 'staging' as const, owner: '' }
@@ -191,18 +217,20 @@ async function inspect(tx: GuardTransaction, p: ImagePolicy, actor: string, now:
   const today = Math.max(0, remaining(p, values.slice(0, 3), 'staging'))
   // A cooled unrelated lease is retired only inside the subsequent budget transaction.
   const busy = !!concurrencyError(active.filter(s => now < s.until + leaseCooldownMs), p, current, 1, now)
-  return { c, historyRef, today, busy, review, problem, images, active }
+  // 当前交易内复用已核对的三项实时计数器和租约。快照不入账，不跨请求或事务重试缓存。
+  return { c, historyRef, today, busy, review, problem, images: [...images, ...archive.images], active,
+    budgetReads: [counters[0], counters[1], leaseDoc, counters[2]] }
 }
 
 // Same transaction as budget.admit. The selected sample never reaches the model.
 export async function claimDiagnostic(tx: GuardTransaction, p: ImagePolicy, input: ImageAdmission, actor: string, now: number, id: string) {
   const b = checkedBinding(input)
-  const { c, problem, images } = await inspect(tx, p, actor, now)
+  const { c, problem, images, budgetReads } = await inspect(tx, p, actor, now)
   requireSafe(c && !c.stop && !problem && now < c.expiresAt && id === diagnosticRequest(b.index) &&
     c.attempts.length === b.index && c.attempts.every(a => a.review) && !images.includes(input.bodyHash) &&
     !c.attempts.some(a => a.key === digest(input.key) || a.proofHash === b.proofHash))
   c.attempts.push({ key: digest(input.key), proofHash: b.proofHash, at: now, sample: b.sample, image: input.bodyHash })
-  return c
+  return { record: c, budgetReads }
 }
 
 // A bare status request cannot open a campaign, acknowledge a result or remove a stop.
@@ -227,7 +255,8 @@ export async function diagnosticAccess(store: GuardStore, scope: ImageScope, uid
       const passed = count('Passed'), partial = count('Partial'), mismatched = count('Sample Mismatch'), skipped = count('Skipped')
       const failed = used - pending - passed - partial - mismatched - skipped
       const reason = halt ?? (state === 'waiting' ? (busy ? 'busy' : 'budget') : state === 'held' ?
-        !review ? 'settlement' : review.recoveryProof ? 'blank' :
+        !review ? 'settlement' : review.assessment === 'diagnostic-technical' ? 'technical' :
+          review.recoveryProof ? 'blank' :
           review.assessment === 'diagnostic-mismatch' ? 'mismatch' :
           review.assessment === 'diagnostic-review' ? 'original-required' : 'review' : undefined)
       return { state, used, remaining: capacity - used, passed, partial, failed, mismatched, skipped, pending,
@@ -275,7 +304,9 @@ export async function diagnosticAccess(store: GuardStore, scope: ImageScope, uid
     if (outcome === 'Wrong Direction') return stop('direction')
     if (outcome === 'Unknown') return stop('unknown')
     if (outcome === 'Wrong Amount' && !review.recoveryProof) return stop('amount')
-    if (recovery) requireSafe(['Missing Amount', 'Sample Mismatch', 'Skipped'].includes(outcome))
+    if (recovery) requireSafe(['Missing Amount', 'Sample Mismatch', 'Skipped', 'Technical Failure'].includes(outcome))
+    if (outcome === 'Technical Failure') requireSafe(!!review.recoveryProof)
+    if (review.assessment === 'diagnostic-technical') requireSafe(recovery && outcome === 'Technical Failure')
     if (review.assessment === 'diagnostic-mismatch') requireSafe(outcome === 'Sample Mismatch')
     if (outcome === 'Passed') requireSafe(['diagnostic-purchase', 'diagnostic-event'].includes(review.assessment))
     if (outcome === 'Wrong Amount') requireSafe(review.assessment === 'diagnostic-blank')

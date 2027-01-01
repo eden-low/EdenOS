@@ -25,5 +25,16 @@ export function historicalDocs(uid: string, now: number): Map<string, GuardData>
   for (const key of ['day_' + day, 'month_' + month, 'uid_' + uidHash + '_' + day]) {
     docs.set(guardPath(key), { spent: 3, stagingSpent: 3, reserved: 0, stagingReserved: 0, retainUntilMs: now + 86400000 })
   }
+  // 已完成的上一轮仅留活动摘要。模拟其请求文档先于新窗口到期清理。
+  docs.set(guardPath('receipt_diagnostic_4413'), {
+    id: 'receipt_diagnostic_4413', actor: uidHash, grant: 'owner-five-v1',
+    openedAt: base, expiresAt: base + 72 * 3600000, history: digest('history'),
+    attempts: Array.from({ length: 5 }, (_, i) => ({
+      image: digest('archived-image-' + i), key: digest('archived-key-' + i), sample: 'Other',
+      proofHash: digest('archived-proof-' + i), at: base + i * 60000,
+      review: { actor: uidHash, outcome: 'Partial', at: base + i * 60000 + 10000,
+        proof: digest('archived-proof-' + i), binding: digest('archived-binding-' + i) },
+    })),
+  })
   return docs
 }

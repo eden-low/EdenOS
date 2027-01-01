@@ -8,11 +8,12 @@ export async function diagnosticFixture({ lab, options, counts, correlation, inv
   const used = state === 'complete' ? 5 : state === 'held' ? 1 : 0
   const quota = lab.quota ??= { state, used, remaining: 5 - used, passed: state === 'complete' ? 5 : 0,
     failed: 0, skipped: 0, mismatched: 0, partial: 0, pending: state === 'held' ? 1 : 0,
-    ...(state === 'held' && { reason: 'blank', sample: 'Refund', recoveryProof: 'f'.repeat(64) }),
+    ...(state === 'held' && { reason: options.has('technical') ? 'technical' : 'blank', sample: 'Refund', recoveryProof: 'f'.repeat(64) }),
     expiresAt: state === 'unopened' ? null : Date.now() + (state === 'expired' ? -1 : 72 * 3600000) }
   if (url === '/.netlify/functions/receipt-eligibility') {
     counts.checks++
-    if (headers.get('X-EdenOS-Diagnostic') !== '4413') return invalidRequest()
+    if (headers.get('X-EdenOS-Diagnostic') !== '4415') return invalidRequest()
+    if (options.has('offline-once') && counts.checks === 1) throw new Error('Synthetic network interruption')
     if (options.has('wrongUser')) return Response.json({ eligible: false }, { status: 403 })
     if (init.method === 'POST') {
       const body = JSON.parse(init.body)
@@ -47,8 +48,8 @@ export async function diagnosticFixture({ lab, options, counts, correlation, inv
   }
   const sample = headers.get('X-EdenOS-Sample-Type')
   if (url !== '/.netlify/functions/receipt-ocr' || init.method !== 'POST' || init.body.get('image')?.type !== 'image/jpeg' ||
-      !/^4413\.\d+\.[\da-f-]{36}$/.test(headers.get('Idempotency-Key')) ||
-      headers.get('X-EdenOS-Receipt-Trial') !== 'phase4413-' + quota.used ||
+      !/^4415\.\d+\.[\da-f-]{36}$/.test(headers.get('Idempotency-Key')) ||
+      headers.get('X-EdenOS-Receipt-Trial') !== 'phase4415-' + quota.used ||
       headers.get('X-EdenOS-Consent') !== 'redacted-single-upload' ||
       headers.get('X-EdenOS-Amount-View') !== 'session-only' || !samples.includes(sample) ||
       [...init.body.keys()].join() !== 'image' || quota.state !== 'ready' || counts.sends++) return invalidRequest()

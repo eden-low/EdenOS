@@ -39,7 +39,7 @@ const frozen = new Set([
 ])
 const bundle = await build({
   configFile: false, root: frontend, publicDir: false, envDir: false, logLevel: 'error',
-  define: { __EDEN_DIAGNOSTIC_4413__: JSON.stringify(diagnostic), __EDEN_VALIDATION_446__: JSON.stringify(validation),
+  define: { __EDEN_DIAGNOSTIC_4415__: JSON.stringify(diagnostic), __EDEN_VALIDATION_446__: JSON.stringify(validation),
     __EDENOS_STAGING_BUILD__: JSON.stringify(staging ? { schema: 1, sha: 'a'.repeat(40) } : null),
     'process.env.NODE_ENV': JSON.stringify('production') },
   plugins: [react(), tailwind(), {

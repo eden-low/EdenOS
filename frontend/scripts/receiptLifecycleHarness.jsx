@@ -66,7 +66,7 @@ URL.createObjectURL = blob => {
 URL.revokeObjectURL = url => { activeUrls.delete(url); return revoke(url) }
 
 window.confirm = message => {
-  if (__EDEN_DIAGNOSTIC_4413__) {
+  if (__EDEN_DIAGNOSTIC_4415__) {
     if (message.startsWith('Start the single 72-hour')) return !lab.declineOpen
     if (message.includes('blocked permanently')) return !lab.declineStop
   }
@@ -82,7 +82,7 @@ const correlation = 'c0ffeec0-1a2b-4abc-8123-0123456789ab'
 const invalidRequest = () => { counts.invalid++; throw Error('Invalid synthetic request') }
 window.fetch = async (url, init = {}) => {
   const headers = new Headers(init.headers)
-  if (__EDEN_DIAGNOSTIC_4413__) return diagnosticFixture({ lab, options, counts, correlation, invalidRequest, url, init, headers })
+  if (__EDEN_DIAGNOSTIC_4415__) return diagnosticFixture({ lab, options, counts, correlation, invalidRequest, url, init, headers })
   if (__EDEN_VALIDATION_446__) {
     if (headers.get('Authorization') !== 'Bearer synthetic-not-a-token' || init.cache !== 'no-store') return invalidRequest()
     if (url === '/.netlify/functions/receipt-eligibility') {

@@ -1,5 +1,23 @@
-import type { ValidationAmount } from '../../../shared/validationWindow'
+import { receiptReviewReason } from '../../ocr/receiptReviewReason'
+import type { EvidenceDetail, ValidationAmount } from '../../../shared/validationWindow'
 import type { ReceiptCandidate } from '../../types/receipt'
+
+const explanation: Record<EvidenceDetail, string> = {
+  'schema-invalid': 'One or more extracted fields have an invalid format.',
+  'model-ambiguous': 'The model could not identify a single amount.',
+  'context-money': 'Another number or reference appears in the transaction details.',
+  'wallet-conflict': 'The wallet details do not agree on the transaction amount.',
+  'competing-total': 'The transaction has conflicting amounts.',
+  'direction-conflict': 'The payment direction is inconsistent.',
+  'currency-conflict': 'Currency labels disagree.',
+  'multiple-numbers': 'More than one value appears in the amount evidence.',
+  'no-number': 'No printed amount was found to check against.',
+  'no-currency': 'The quoted amount lacks a supported currency.',
+  'number-mismatch': 'The candidate differs from the printed digits.',
+  'excluded-line': 'The sign or label could refer to a balance, fee or adjustment.',
+  'missing-anchor': 'No payment type or final total links the number to this transaction.',
+  'blocked-context': 'The surrounding details do not establish the transaction principal.',
+}
 
 function displayAmount(sen: number, currency?: string | null) {
   if (!currency) return String(sen) + ' minor units'
@@ -20,7 +38,8 @@ export function ValidationAmountSummary({ model, checked, compact = false }: {
   const candidate = model.candidateSen != null
     ? displayAmount(model.candidateSen, model.currency)
     : model.phase === 'missing' ? 'Missing' : 'Invalid'
-  const gate = flags?.amountRejectedReason
+  const reason = model.detail && checked.decision?.reviewSen == null && !flags?.clientAmountCleared
+    ? explanation[model.detail] : receiptReviewReason(checked, false)
   const rows = [
     ['A · Gemini candidate', candidate, model.phase === 'invalid' ? 'Unverified · Invalid value' : 'Unverified · Display only' + (compact && model.currency === 'MYR' && model.candidateSen != null ? ' · ' + model.candidateSen + ' sen' : '')],
     ['B · Review amount', checked.decision?.reviewSen != null
@@ -38,14 +57,19 @@ export function ValidationAmountSummary({ model, checked, compact = false }: {
     </div>
     <dl className="grid gap-2">
       {rows.map(([label, value, note]) =>
-        <div key={label} className={compact ? 'grid grid-cols-[auto_1fr] items-center gap-x-1 rounded-lg bg-[var(--surface-secondary)] p-2' : 'grid gap-1 rounded-xl bg-[var(--surface-secondary)] p-2.5'}>
+        <div key={label} className={compact ? 'grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-center gap-x-2 rounded-lg bg-[var(--surface-secondary)] p-2' : 'grid gap-1 rounded-xl bg-[var(--surface-secondary)] p-2.5'}>
           <dt className="text-sm">{label}</dt>
           <dd className="text-right text-base font-semibold tabular-nums">{value}</dd>
           <dd className="col-span-full text-xs font-medium text-[var(--text-secondary)]">{note}</dd>
         </div>)}
     </dl>
-    <p>Amount gate · {gate ?? 'Unknown'}</p>
-    {model.detail && <p>Evidence detail · {model.detail.replaceAll('-', ' ')}</p>}
+    {reason && <p className="text-sm font-medium">{reason}</p>}
+    {compact && <p className="text-xs text-[var(--text-secondary)]">Compare B with the original. C shows what a purchase draft would receive. This test cannot create a draft.</p>}
+    <details className="text-xs text-[var(--text-secondary)]">
+      <summary className="cursor-pointer py-1">Evidence checks</summary>
+      <p>Amount gate · {flags?.amountRejectedReason ?? 'Unknown'}</p>
+      {model.detail && <p>Evidence detail · {model.detail.replaceAll('-', ' ')}</p>}
+    </details>
     <p className="text-xs text-[var(--text-secondary)]">Private to this screen. The candidate is cleared on PIN lock. Nothing is saved.</p>
   </section>
 }
